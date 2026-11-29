@@ -200,30 +200,65 @@
         };
       },
 
-      loadAllData: async function() {
-        try {
-          const cachedAuctions = JSON.parse(localStorage.getItem("nusantara_cached_auctions") || "[]");
-          const cachedFreq = JSON.parse(localStorage.getItem("pibox_bidder_frequency_cache_v1") || "[]");
-          if (Array.isArray(cachedAuctions)) this.auctions = cachedAuctions;
-          if (Array.isArray(cachedFreq)) this.frequencies = cachedFreq;
-        } catch (_) {}
+      normalizeUsername: function(raw) {
+        if (raw === null || raw === undefined) return "";
+        return String(raw).trim().replace(/^@+/, "");
+      },
 
-        if (reportSupabase) {
+      getSessionWindowMs: function(sched) {
+        if (!sched || !sched.startDate) return null;
+        const startMs = Date.parse(`${sched.startDate}T${sched.startHour || "00:00"}:00+07:00`);
+        if (isNaN(startMs)) return null;
+        const durationHours = Math.max(1, parseInt(sched.durationHours, 10) || 1);
+        const endMs = startMs + durationHours * 3600 * 1000;
+        return { startMs, endMs };
+      },
+
+      isTimestampInActiveSession: function(timestampValue, sessionWindow) {
+        if (!sessionWindow || !timestampValue) return true;
+        const ts = Date.parse(timestampValue);
+        if (isNaN(ts)) return true;
+        return ts >= sessionWindow.startMs && ts <= sessionWindow.endMs;
+      },
+
+      loadAllData: async function() {
+        if (this.isFetching) return;
+        this.isFetching = true;
+
+        try {
           try {
-            const [aucRes, freqRes, schedRes] = await Promise.all([
+            const cachedAuctions = JSON.parse(localStorage.getItem("nusantara_cached_auctions") || "[]");
+            const cachedFreq = JSON.parse(localStorage.getItem("pibox_bidder_frequency_cache_v1") || "[]");
+            const cachedBids = JSON.parse(localStorage.getItem("pibox_bid_history_cache_v1") || "[]");
+            if (Array.isArray(cachedAuctions)) this.auctions = cachedAuctions;
+            if (Array.isArray(cachedFreq)) this.frequencies = cachedFreq;
+            if (Array.isArray(cachedBids)) this.bids = cachedBids;
+          } catch (_) {}
+
+          if (reportSupabase) {
+            const [aucRes, freqRes, bidsRes, schedRes] = await Promise.all([
               reportSupabase.from("auctions").select("*").order("created_at", { ascending: false }).limit(100),
               reportSupabase.from("auction_bidder_frequencies").select("*").order("sequence_number", { ascending: true }),
+              reportSupabase.from("auction_bids").select("*").order("created_at", { ascending: true }).limit(2000),
               reportSupabase.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle()
             ]);
 
             if (!aucRes.error && Array.isArray(aucRes.data)) this.auctions = aucRes.data;
             if (!freqRes.error && Array.isArray(freqRes.data)) this.frequencies = freqRes.data;
+            if (!bidsRes.error && Array.isArray(bidsRes.data)) {
+              this.bids = bidsRes.data;
+              try {
+                localStorage.setItem("pibox_bid_history_cache_v1", JSON.stringify(bidsRes.data));
+              } catch (_) {}
+            }
             if (!schedRes.error && schedRes.data && schedRes.data.value) this.schedule = schedRes.data.value;
-          } catch (_) {}
-        }
+          }
 
-        this.populateAssetFilter();
-        this.renderReport();
+          this.populateAssetFilter();
+          this.renderReport();
+        } finally {
+          this.isFetching = false;
+        }
       },
 
       populateAssetFilter: function() {
