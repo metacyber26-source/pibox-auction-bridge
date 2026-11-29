@@ -1790,9 +1790,187 @@ class="w-full bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-no
       }
     }
 
-    function openBidConfirmationPopup(auctionId, bidAmount, username, onConfirmOk) {
+    const AssetBidReportSync = {
+      tableName: 'asset_bid_reports',
+      cacheKey: 'pibox_asset_bid_reports_v1',
+      channelName: 'pibox_asset_bid_report_sync_v1',
+
+      normalizeUser: function(rawUser) {
+        return (rawUser || '').toString().trim().replace(/^@+/, '');
+      },
+
+      readCache: function() {
+        try {
+          const raw = localStorage.getItem(this.cacheKey);
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+          return [];
+        }
+      },
+
+      writeCache: function(rows) {
+        try {
+          localStorage.setItem(this.cacheKey, JSON.stringify(Array.isArray(rows) ? rows : []));
+        } catch (_) {}
+      },
+
+      getUserBidRoundForAsset: async function(auctionId, username) {
+        const cleanAuctionId = String(auctionId || '').trim();
+        const cleanUser = this.normalizeUser(username);
+        if (!cleanAuctionId || !cleanUser) return 0;
+
+        let localRound = 0;
+        const cached = this.readCache();
+        const hit = cached.find(
+          (r) => String(r.auction_id) === cleanAuctionId &&
+                 this.normalizeUser(r.username).toLowerCase() === cleanUser.toLowerCase()
+        );
+        if (hit) {
+          localRound = parseInt(hit.bid_round, 10) || 0;
+        }
+
+        if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+          try {
+            const { data, error } = await supabaseClient
+              .from(this.tableName)
+              .select('bid_round')
+              .eq('auction_id', cleanAuctionId)
+              .ilike('username', cleanUser)
+              .maybeSingle();
+
+            if (!error && data) {
+              const dbRound = parseInt(data.bid_round, 10) || 0;
+              return Math.max(localRound, dbRound);
+            }
+          } catch (_) {}
+        }
+
+        return localRound;
+      },
+
+      upsertAssetBidReport: async function({ auctionId, assetTitle, username, bidRound, bidAmount, serverFeePaid }) {
+        const cleanAuctionId = String(auctionId || '').trim();
+        const cleanUser = this.normalizeUser(username);
+        const cleanTitle = (assetTitle || 'Untitled').toString().trim();
+        const nextRound = Math.max(1, parseInt(bidRound, 10) || 1);
+        const amountVal = parseFloat(bidAmount) || 0;
+        const nowIso = new Date().toISOString();
+
+        const record = {
+          auction_id: cleanAuctionId,
+          asset_title: cleanTitle,
+          username: cleanUser,
+          bid_round: nextRound,
+          bid_amount: amountVal,
+          server_fee_paid: Boolean(serverFeePaid),
+          updated_at: nowIso
+        };
+
+        const currentCache = this.readCache().filter(
+          (r) => !(String(r.auction_id) === cleanAuctionId &&
+                   this.normalizeUser(r.username).toLowerCase() === cleanUser.toLowerCase())
+        );
+        currentCache.push(record);
+        this.writeCache(currentCache);
+
+        if (typeof supabaseClient !== 'undefined' && supabaseClient && cleanAuctionId && cleanUser) {
+          try {
+            const { error } = await supabaseClient
+              .from(this.tableName)
+              .upsert([record], { onConflict: 'auction_id,username' });
+            if (error) {
+              console.error('[AssetBidReportSync] Upsert error:', error.message);
+            }
+          } catch (err) {
+            console.error('[AssetBidReportSync] Upsert exception:', err);
+          }
+        }
+
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel(this.channelName);
+            bc.postMessage({ type: 'asset_bid_report_updated', record, ts: Date.now() });
+            bc.close();
+          }
+        } catch (_) {}
+
+        return record;
+      }
+    };
+
+    window.AssetBidReportSync = AssetBidReportSync;
+
+    async function openBidConfirmationPopup(auctionId, bidAmount, username, onConfirmOk) {
       const existing = document.getElementById('instantBidConfirmModal');
       if (existing) existing.remove();
+
+      const cleanUser = AssetBidReportSync.normalizeUser(username);
+      const formattedAmount = parseFloat(bidAmount);
+      const assetObj = Array.isArray(activeAuctionsList)
+        ? activeAuctionsList.find((a) => String(a.id) === String(auctionId))
+        : (selectedAuction || null);
+      const assetTitle = (assetObj && assetObj.title) ? String(assetObj.title) : 'Aset Lelang';
+
+      const prevRound = await AssetBidReportSync.getUserBidRoundForAsset(auctionId, cleanUser);
+      const nextBidRound = prevRound + 1;
+
+      const modal = document.createElement('div');
+      modal.id = 'instantBidConfirmModal';
+      modal.className = 'fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 z-[80]';
+      modal.innerHTML = `
+        <div class="bg-gray-950 border border-emerald-500/50 rounded-2xl p-4 w-full max-w-xs space-y-3 shadow-2xl text-xs">
+          <div class="flex items-center justify-between border-b border-gray-800 pb-2">
+            <h3 class="text-xs font-extrabold text-emerald-400 uppercase tracking-wider">Konfirmasi Penawaran</h3>
+            <button type="button" id="cancelBidPopupCloseBtn" class="text-gray-400 hover:text-white font-bold text-lg cursor-pointer">&times;</button>
+          </div>
+          <div class="bg-gray-900 border border-gray-800 rounded-xl p-3 space-y-1.5 font-mono">
+            <p class="text-gray-200">Nama Aset: <span class="text-white font-extrabold">${SecureShield.sanitizeHTML(assetTitle)}</span></p>
+            <p class="text-gray-200">Username: <span class="text-emerald-400 font-bold">@${SecureShield.sanitizeHTML(cleanUser)}</span></p>
+            <p class="text-gray-200">Tawaran ke: <span class="text-cyan-400 font-extrabold">${nextBidRound}</span></p>
+            <p class="text-gray-200">Nominal: <span class="text-yellow-400 font-extrabold">${formattedAmount} pi</span></p>
+          </div>
+          <div class="flex gap-2 pt-1">
+            <button type="button" id="cancelBidPopupBtn" class="flex-1 bg-gray-800 hover:bg-gray-700 text-gray-300 font-bold py-2 rounded-xl text-xs cursor-pointer">BATAL</button>
+            <button type="button" id="confirmBidPopupOkBtn" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-2 rounded-xl text-xs cursor-pointer shadow">OK</button>
+          </div>
+        </div>
+      `;
+
+      document.body.appendChild(modal);
+
+      const closeAndReturnPrevious = () => {
+        if (modal && modal.parentNode) modal.remove();
+        if (typeof _AutonomousLogicEngine !== 'undefined') {
+          _AutonomousLogicEngine.isProcessingBid = false;
+        }
+        const detailModal = document.getElementById('detailModal');
+        if (detailModal && detailModal.classList.contains('hidden') && selectedAuction && selectedAuction.id) {
+          openDetailModalWithData(selectedAuction.id);
+        }
+      };
+
+      document.getElementById('cancelBidPopupCloseBtn').onclick = closeAndReturnPrevious;
+      document.getElementById('cancelBidPopupBtn').onclick = closeAndReturnPrevious;
+      document.getElementById('confirmBidPopupOkBtn').onclick = async () => {
+        if (modal && modal.parentNode) modal.remove();
+        await AssetBidReportSync.upsertAssetBidReport({
+          auctionId: auctionId,
+          assetTitle: assetTitle,
+          username: cleanUser,
+          bidRound: nextBidRound,
+          bidAmount: formattedAmount,
+          serverFeePaid: nextBidRound === 1
+        });
+        if (typeof onConfirmOk === 'function') {
+          await onConfirmOk({
+            bidRound: nextBidRound,
+            isFirstBidOnAsset: nextBidRound === 1,
+            assetTitle: assetTitle
+          });
+        }
+      };
+    }
 
       const cleanUser = (username || '').toString().trim().replace(/^@/, '');
       const formattedAmount = parseFloat(bidAmount);
