@@ -4859,37 +4859,215 @@ class="w-full bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-no
     const _AutonomousLogicEngine = {
       isProcessingBid: false,
       activeAuctionIdForBid: null,
-      amountForBid: 0
+      amountForBid: 0,
+      minBuyerCollateralPi: 35,
+      serverBidFeePi: 0.2,
+
+      normalizeHandle: function(raw) {
+        if (!raw) return '';
+        return String(raw).trim().replace(/^@+/, '').toLowerCase();
+      },
+
+      showBidEligibilityPopup: function(options = {}) {
+        const existing = document.getElementById('bidEligibilityNoticeModal');
+        if (existing) existing.remove();
+
+        const title = options.title || 'Pemberitahuan Penawaran';
+        const message = options.message || 'Silakan periksa login Anda dan/atau saldo jaminan pembeli Anda.';
+        const deficitPi = typeof options.deficitPi === 'number' && options.deficitPi > 0 ? options.deficitPi : 0;
+        const showLoginAction = !!options.showLoginAction;
+        const showTopUpAction = !!options.showTopUpAction;
+
+        const modal = document.createElement('div');
+        modal.id = 'bidEligibilityNoticeModal';
+        modal.className = 'fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 z-[90]';
+        modal.innerHTML = `
+          <div class="bg-gray-950 border border-amber-500/50 rounded-2xl p-4 w-full max-w-sm space-y-3 shadow-2xl text-xs">
+            <div class="flex items-center justify-between border-b border-gray-800 pb-2">
+              <h3 class="text-xs font-extrabold text-amber-400 uppercase tracking-wider">${SecureShield.sanitizeHTML(title)}</h3>
+              <button type="button" id="closeBidEligibilityModalBtn" class="text-gray-400 hover:text-white font-bold text-lg cursor-pointer">&times;</button>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 rounded-xl p-3 space-y-2 text-gray-200 leading-relaxed">
+              <p>${SecureShield.sanitizeHTML(message)}</p>
+              ${deficitPi > 0 ? `<p class="text-amber-300 font-bold font-mono">Kekurangan jaminan pembeli: ${deficitPi} Pi (Minimal ${this.minBuyerCollateralPi} Pi)</p>` : ''}
+            </div>
+            <div class="flex flex-wrap gap-2 pt-1">
+              ${showLoginAction ? `<button type="button" id="eligibilityLoginBtn" class="flex-1 bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-extrabold py-2 px-3 rounded-xl text-xs cursor-pointer">Login Sekarang</button>` : ''}
+              ${showTopUpAction ? `<button type="button" id="eligibilityTopUpBtn" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-2 px-3 rounded-xl text-xs cursor-pointer">Top Up Jaminan (${deficitPi > 0 ? deficitPi : this.minBuyerCollateralPi} Pi)</button>` : ''}
+              <button type="button" id="eligibilityOkBtn" class="flex-1 bg-gray-800 hover:bg-gray-700 text-gray-200 font-bold py-2 px-3 rounded-xl text-xs cursor-pointer">Mengerti</button>
+            </div>
+          </div>
+        `;
+
+        document.body.appendChild(modal);
+
+        const cleanup = () => {
+          if (modal && modal.parentNode) modal.remove();
+        };
+
+        document.getElementById('closeBidEligibilityModalBtn').onclick = cleanup;
+        document.getElementById('eligibilityOkBtn').onclick = cleanup;
+
+        const loginBtn = document.getElementById('eligibilityLoginBtn');
+        if (loginBtn) {
+          loginBtn.onclick = () => {
+            cleanup();
+            if (typeof authenticatePiUser === 'function') authenticatePiUser(false);
+          };
+        }
+
+        const topUpBtn = document.getElementById('eligibilityTopUpBtn');
+        if (topUpBtn) {
+          topUpBtn.onclick = async () => {
+            cleanup();
+            if (typeof triggerHomeRoleCollateral === 'function') {
+              await triggerHomeRoleCollateral('buyer');
+            }
+          };
+        }
+      },
+
+      evaluateBidderEligibility: async function(rawUsername) {
+        const cleanUser = (rawUsername || '').toString().trim().replace(/^@+/, '');
+        if (!cleanUser) {
+          return {
+            ok: false,
+            reason: 'not_logged_in',
+            message: 'Periksa login Anda terlebih dahulu sebelum melakukan penawaran.',
+            deficitPi: this.minBuyerCollateralPi,
+            showLoginAction: true,
+            showTopUpAction: true
+          };
+        }
+
+        let buyerRecord = Array.isArray(buyersList)
+          ? buyersList.find(b => this.normalizeHandle(b.username) === this.normalizeHandle(cleanUser))
+          : null;
+
+        if (!buyerRecord && typeof supabaseClient !== 'undefined' && supabaseClient) {
+          try {
+            const { data } = await supabaseClient
+              .from('buyers')
+              .select('*')
+              .ilike('username', cleanUser)
+              .maybeSingle();
+            if (data) buyerRecord = data;
+          } catch (_) {}
+        }
+
+        const buyerDeposit = VerificationStandardCore.getBuyerDepositAmount(buyerRecord);
+        const rawStatusNorm = VerificationStandardCore.normalizeStatus(buyerRecord ? buyerRecord.status : '');
+        const isStatusActive = rawStatusNorm === VerificationStandardCore.APPROVED || !!isBuyerApproved;
+        const deficitPi = Math.max(0, Number((this.minBuyerCollateralPi - buyerDeposit).toFixed(2)));
+
+        if (isStatusActive && buyerDeposit >= this.minBuyerCollateralPi) {
+          return { ok: true, buyerDeposit, buyerRecord };
+        }
+
+        const parts = [];
+        if (!isStatusActive) {
+          parts.push('Status verifikasi pembeli Anda belum aktif.');
+        }
+        parts.push('Periksa login Anda dan/atau saldo jaminan pembeli Anda.');
+        if (deficitPi > 0) {
+          parts.push(`Saldo jaminan pembeli Anda kurang ${deficitPi} Pi dari minimal ${this.minBuyerCollateralPi} Pi; silakan isi kekurangan ${deficitPi} Pi.`);
+        }
+
+        return {
+          ok: false,
+          reason: deficitPi > 0 ? 'insufficient_collateral' : 'verification_inactive',
+          message: parts.join(' '),
+          deficitPi,
+          showLoginAction: false,
+          showTopUpAction: deficitPi > 0
+        };
+      },
+
+      hasPriorAssetBidByUser: function(auctionId, username) {
+        const cleanAuctionId = String(auctionId || '').trim();
+        const targetHandle = this.normalizeHandle(username);
+        if (!cleanAuctionId || !targetHandle) return false;
+
+        try {
+          const perAssetMap = JSON.parse(localStorage.getItem('pibox_user_asset_bid_map_v1') || '{}');
+          const userAssets = Array.isArray(perAssetMap[targetHandle]) ? perAssetMap[targetHandle] : [];
+          if (userAssets.includes(cleanAuctionId)) return true;
+        } catch (_) {}
+
+        if (getUserBidCount(cleanAuctionId, targetHandle) > 0) return true;
+        if (userBiddedAssets && userBiddedAssets[cleanAuctionId] && this.normalizeHandle(authenticatedPiUser?.username) === targetHandle) {
+          return true;
+        }
+        return false;
+      },
+
+      markAssetBidByUser: function(auctionId, username) {
+        const cleanAuctionId = String(auctionId || '').trim();
+        const targetHandle = this.normalizeHandle(username);
+        if (!cleanAuctionId || !targetHandle) return;
+
+        try {
+          const perAssetMap = JSON.parse(localStorage.getItem('pibox_user_asset_bid_map_v1') || '{}');
+          const existing = new Set(Array.isArray(perAssetMap[targetHandle]) ? perAssetMap[targetHandle] : []);
+          existing.add(cleanAuctionId);
+          perAssetMap[targetHandle] = Array.from(existing);
+          localStorage.setItem('pibox_user_asset_bid_map_v1', JSON.stringify(perAssetMap));
+        } catch (_) {}
+      }
     };
 
-    function placeBidOnAuction(auctionId) {
+    async function placeBidOnAuction(auctionId) {
       if (_AutonomousLogicEngine.isProcessingBid) return;
-      if (!authenticatedPiUser) {
-        alert(t('loginFirstAlert'));
-        authenticatePiUser();
+
+      const activeUserRaw = (authenticatedPiUser && authenticatedPiUser.username)
+        ? authenticatedPiUser.username
+        : (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' ? window.SessionGuard.readSession() : '');
+      const username = (activeUserRaw || '').toString().trim().replace(/^@+/, '');
+
+      if (!username) {
+        _AutonomousLogicEngine.showBidEligibilityPopup({
+          title: 'Login Diperlukan',
+          message: 'Periksa login Anda terlebih dahulu, dan periksa saldo jaminan pembeli Anda (minimal 35 Pi).',
+          deficitPi: _AutonomousLogicEngine.minBuyerCollateralPi,
+          showLoginAction: true,
+          showTopUpAction: true
+        });
         return;
       }
 
-      const username = authenticatedPiUser.username;
-      const isAdminOrDev = ADMIN_USERNAMES.includes(username);
+      const eligibility = await _AutonomousLogicEngine.evaluateBidderEligibility(username);
+      if (!eligibility.ok) {
+        _AutonomousLogicEngine.showBidEligibilityPopup({
+          title: 'Akses Penawaran Belum Aktif',
+          message: eligibility.message,
+          deficitPi: eligibility.deficitPi,
+          showLoginAction: eligibility.showLoginAction,
+          showTopUpAction: eligibility.showTopUpAction
+        });
+        return;
+      }
 
-      if (!isAdminOrDev) {
-        if (!isBuyerApproved && !window._Background_Security_Engine.verifyBidAccess(username, buyersList, ADMIN_USERNAMES)) {
-          alert("⚠️ Akses Ditolak: Anda harus terdaftar sebagai pembeli dan terverifikasi oleh Admin.");
-          return;
-        }
+      const asset = activeAuctionsList.find(a => String(a.id) === String(auctionId));
+      if (!asset) return;
+
+      const bidderHandle = _AutonomousLogicEngine.normalizeHandle(username);
+      const sellerHandle = _AutonomousLogicEngine.normalizeHandle(asset.seller);
+      if (bidderHandle && sellerHandle && bidderHandle === sellerHandle) {
+        alert('⛔ Tidak boleh menawar aset milik sendiri (username penjual sama dengan pembeli).');
+        return;
       }
 
       const amountInput = document.getElementById('bidAmountInput');
       const amount = parseFloat(amountInput ? amountInput.value : 0);
-      const asset = activeAuctionsList.find(a => String(a.id) === String(auctionId));
-      if (!asset) return;
+      const currentHighestBid = parseFloat(asset.highest_bid ?? asset.reserve_price ?? 0);
 
-      const currentPrice = parseFloat(asset.highest_bid || asset.reserve_price || 0);
-      if (isNaN(amount) || amount <= currentPrice) {
-        alert(`${t('minBidAlert')} ${currentPrice} Pi!`);
+      if (isNaN(amount) || amount <= currentHighestBid) {
+        alert(`${t('minBidAlert')} ${currentHighestBid} Pi!`);
         return;
       }
+
+      const isFirstBidOnThisAsset = !_AutonomousLogicEngine.hasPriorAssetBidByUser(auctionId, username);
+      const requiredBidFee = isFirstBidOnThisAsset ? _AutonomousLogicEngine.serverBidFeePi : 0;
 
       _AutonomousLogicEngine.isProcessingBid = true;
       _AutonomousLogicEngine.activeAuctionIdForBid = auctionId;
@@ -4897,15 +5075,27 @@ class="w-full bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-no
 
       openBidConfirmationPopup(auctionId, amount, username, async () => {
         try {
-          const isFirstTimeBiddingOnThisAsset = !userBiddedAssets[auctionId];
-          let requiredBidFee = 0;
-
-          if (!isAdminOrDev && isFirstTimeBiddingOnThisAsset) {
-            requiredBidFee = 0.2;
-          }
-
           const executeFinalBidInDB = async () => {
             if (!supabaseClient) return;
+
+            const { data: latestAsset, error: fetchErr } = await supabaseClient
+              .from('auctions')
+              .select('id, highest_bid, highest_bidder, seller')
+              .eq('id', auctionId)
+              .maybeSingle();
+
+            if (fetchErr) throw fetchErr;
+
+            const latestSeller = _AutonomousLogicEngine.normalizeHandle(latestAsset?.seller ?? asset.seller);
+            if (latestSeller && latestSeller === bidderHandle) {
+              throw new Error('Tidak boleh menawar aset milik sendiri.');
+            }
+
+            const latestHighest = parseFloat(latestAsset?.highest_bid ?? asset.highest_bid ?? asset.reserve_price ?? 0);
+            if (amount <= latestHighest) {
+              throw new Error(`${t('minBidAlert')} ${latestHighest} Pi!`);
+            }
+
             const { error } = await supabaseClient
               .from('auctions')
               .update({
@@ -4916,7 +5106,17 @@ class="w-full bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-no
 
             if (error) throw error;
 
+            try {
+              await supabaseClient.from('auction_bids').insert([{
+                auction_id: String(auctionId),
+                bidder: username,
+                bid_amount: amount,
+                created_at: new Date().toISOString()
+              }]);
+            } catch (_) {}
+
             incrementUserBidCount(auctionId, username);
+            _AutonomousLogicEngine.markAssetBidByUser(auctionId, username);
             userBiddedAssets[auctionId] = true;
             localStorage.setItem('nusantara_user_bidded_assets', JSON.stringify(userBiddedAssets));
 
@@ -4960,24 +5160,36 @@ class="w-full bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-no
 
             alert(t('bidSuccessAlert'));
             closeDetailModal();
-            fetchActiveAuctions();
+            await fetchActiveAuctions();
             updateActiveCounts();
           };
 
           if (requiredBidFee > 0) {
             const paymentData = {
               amount: requiredBidFee,
-              memo: `PIBOX-AUCTION: Bid Fee 0.2 Pi - ${asset.title} (@${username})`,
-              metadata: { type: 'bid_fee', auctionId: auctionId, username: username }
+              memo: `PIBOX-AUCTION: First Bid Server Fee 0.2 Pi - ${asset.title} (@${username})`,
+              metadata: { type: 'first_asset_bid_fee', auctionId: auctionId, username: username }
             };
 
             const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
             if (piInstance && typeof piInstance.createPayment === 'function') {
+              if (typeof piInstance.init === 'function') {
+                piInstance.init({ version: "2.0", sandbox: IS_TESTNET });
+              }
               piInstance.createPayment(paymentData, {
-                onReadyForServerApproval: async (pid) => { await fetch('/api/pi/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid }) }).catch(()=>{}); },
-                onReadyForServerCompletion: async (pid, txid) => { await fetch('/api/pi/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid, txid }) }).catch(()=>{}); await executeFinalBidInDB(); },
-                onCancel: () => { alert("Pembayaran biaya 0.2 Pi dibatalkan."); },
-                onError: () => { executeFinalBidInDB(); }
+                onReadyForServerApproval: async (pid) => {
+                  await fetch('/api/pi/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid }) }).catch(() => {});
+                },
+                onReadyForServerCompletion: async (pid, txid) => {
+                  await fetch('/api/pi/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid, txid }) }).catch(() => {});
+                  await executeFinalBidInDB();
+                },
+                onCancel: () => {
+                  alert("Pembayaran biaya server 0.2 Pi dibatalkan.");
+                },
+                onError: (err) => {
+                  alert(`Gagal memproses pembayaran Pi SDK: ${err?.message || 'Terjadi kesalahan.'}`);
+                }
               });
             } else {
               await executeFinalBidInDB();
