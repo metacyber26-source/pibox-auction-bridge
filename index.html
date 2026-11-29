@@ -364,17 +364,32 @@
       }
     }
 
+    function ensurePiSdkReady() {
+      try {
+        const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
+        if (!piInstance) return null;
+        if (!window.__piSdkInitialized && typeof piInstance.init === 'function') {
+          piInstance.init({ version: "2.0", sandbox: Boolean(IS_TESTNET) });
+          window.__piSdkInitialized = true;
+        }
+        return piInstance;
+      } catch (_) {
+        return null;
+      }
+    }
+
     async function authenticatePiUser(isAuto = false) {
       if (isAuthenticating) return;
       isAuthenticating = true;
       try {
-        const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
+        const piInstance = ensurePiSdkReady();
         if (piInstance && typeof piInstance.authenticate === 'function') {
           try {
-            if (typeof piInstance.init === 'function') {
-              piInstance.init({ version: "2.0", sandbox: IS_TESTNET });
-            }
-            const authRes = await piInstance.authenticate(['username', 'payments'], () => {});
+            const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
+            const timeoutPromise = new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 2500 : 12000)
+            );
+            const authRes = await Promise.race([authPromise, timeoutPromise]);
             if (authRes && authRes.user && authRes.user.username) {
               finalizeLoginSession(authRes.user.username);
               return;
