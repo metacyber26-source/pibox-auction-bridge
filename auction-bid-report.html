@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LAPORAN PENAWARAN LELANG — NFT GLOBAL MARKET</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    @media print {
+      @page { size: A4 portrait; margin: 12mm; }
+      body { background: #ffffff !important; color: #0f172a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .no-print { display: none !important; }
+      .report-sheet { box-shadow: none !important; border: 1.5px solid #1e293b !important; max-width: 100% !important; margin: 0 !important; }
+    }
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background-color: #0b0f17;
+      color: #f3f4f6;
+    }
+  </style>
+</head>
+<body class="min-h-screen py-4 px-2 sm:px-4">
+
+  <!-- TOP ACTION BAR (NO PRINT) -->
+  <div class="no-print max-w-3xl mx-auto mb-3 bg-gray-950 border border-gray-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 shadow-xl">
+    <div class="flex items-center gap-2">
+      <a href="index.html" class="bg-gray-900 hover:bg-gray-800 text-gray-200 border border-gray-700 font-bold text-xs px-3 py-2 rounded-xl transition flex items-center gap-1.5">
+        ← Kembali ke Lelang
+      </a>
+      <button type="button" onclick="AuctionReportEngine.refreshData()" class="bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 border border-yellow-500/40 font-bold text-xs px-3 py-2 rounded-xl transition cursor-pointer">
+        🔄 Segarkan Data
+      </button>
+    </div>
+
+    <div class="flex items-center gap-2 flex-wrap">
+      <!-- TOMBOL KHUSUS ADMIN: SHARE / COPY LINK LAPORAN -->
+      <button type="button" id="btnAdminShareReportLink" onclick="AuctionReportEngine.copyShareableReportLink()" class="hidden bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl shadow-lg transition cursor-pointer flex items-center gap-1.5">
+        🔗 Salin / Bagikan Link Laporan
+      </button>
+
+      <!-- TOMBOL CETAK / SIMPAN PDF DI BROWSER -->
+      <button type="button" onclick="window.print()" class="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl shadow-lg transition cursor-pointer flex items-center gap-1.5">
+        🖨️ Simpan / Cetak PDF
+      </button>
+    </div>
+  </div>
+
+  <!-- DOKUMEN LAPORAN PENAWARAN LELANG -->
+  <main id="reportDocumentContainer" class="report-sheet max-w-3xl mx-auto bg-white text-slate-900 rounded-2xl shadow-2xl border-2 border-slate-800 overflow-hidden">
+    <!-- KOP DOKUMEN -->
+    <header class="bg-slate-900 text-white px-5 py-4 border-b-4 border-amber-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div>
+        <p class="text-[10px] font-bold tracking-widest text-amber-400 uppercase">NFT GLOBAL MARKET & AUCTION ENGINE</p>
+        <h1 class="text-lg sm:text-xl font-black tracking-wide uppercase mt-0.5">LAPORAN PENAWARAN LELANG</h1>
+      </div>
+      <div class="text-left sm:text-right text-[11px] text-slate-300 font-mono">
+        <p id="reportDocId">DOC-ID: #- </p>
+        <p id="reportGeneratedAt">Dicetak: -</p>
+      </div>
+    </header>
+
+    <!-- RINGKASAN SESI LELANG (SESUAI FORMAT PERMINTAAN) -->
+    <section class="p-5 bg-slate-50 border-b border-slate-300">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div class="bg-white border border-slate-300 rounded-xl p-3 space-y-1.5">
+          <div class="flex justify-between border-b border-slate-200 pb-1">
+            <span class="font-bold text-slate-600">Lelang</span>
+            <span id="metaAuctionTitle" class="font-extrabold text-slate-900">Sesi Lelang Multi-Aset</span>
+          </div>
+          <div class="flex justify-between border-b border-slate-200 pb-1">
+            <span class="font-bold text-slate-600">Tanggal</span>
+            <span id="metaAuctionDate" class="font-mono font-bold text-slate-900">-</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="font-bold text-slate-600">Jam</span>
+            <span id="metaAuctionTimeRange" class="font-mono font-bold text-slate-900">.... sampai ....</span>
+          </div>
+        </div>
+
+        <div class="bg-white border border-slate-300 rounded-xl p-3 space-y-1.5">
+          <div class="flex justify-between border-b border-slate-200 pb-1">
+            <span class="font-bold text-slate-600">Total Penawar</span>
+            <span id="metaTotalBidders" class="font-extrabold text-emerald-700">0 User</span>
+          </div>
+          <div class="flex justify-between border-b border-slate-200 pb-1">
+            <span class="font-bold text-slate-600">Total Frekuensi Tawaran</span>
+            <span id="metaTotalBidFrequency" class="font-mono font-bold text-slate-900">0x Tawaran</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="font-bold text-slate-600">Total Aset Dilelang</span>
+            <span id="metaTotalAssets" class="font-mono font-bold text-slate-900">0 Aset</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- FILTER ASET (UNTUK MULTI-ASET) -->
+      <div class="no-print mt-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        <label for="assetReportFilter" class="text-[11px] font-bold text-slate-700">Filter Tampilan Aset:</label>
+        <select id="assetReportFilter" onchange="AuctionReportEngine.renderReport()" class="flex-1 bg-white border border-slate-400 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:outline-none">
+          <option value="all">🌐 Tampilkan Semua Aset Lelang</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- DETAIL PER ASET & TABEL PENAWAR -->
+    <section id="assetsReportListContainer" class="p-5 space-y-6">
+      <div class="text-center py-10 text-slate-500 text-xs">Memuat data laporan penawaran lelang...</div>
+    </section>
+
+    <!-- FOOTER VALIDASI DOKUMEN -->
+    <footer class="bg-slate-100 border-t border-slate-300 px-5 py-3 flex flex-col sm:flex-row justify-between items-center gap-2 text-[10px] text-slate-600">
+      <span>Validasi Resmi Sistem PiBox Multi-Asset Auction Bridge</span>
+      <span id="reportStatusFooter" class="font-mono font-bold text-emerald-700">STATUS: TERVERIFIKASI REAL-TIME</span>
+    </footer>
+  </main>
+
+  <script>
+    const REPORT_SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
+    const REPORT_SUPABASE_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
+    const REPORT_ADMIN_LIST = ["Ful21", "s9t9munah", "Muhammadefendi123", "SIREP74", "jokocahyono23"];
+
+    let reportSupabase = null;
+    try {
+      if (window.supabase) {
+        reportSupabase = window.supabase.createClient(REPORT_SUPABASE_URL, REPORT_SUPABASE_KEY);
+      }
+    } catch (_) {}
+
+    const AuctionReportEngine = {
+      auctions: [],
+      frequencies: [],
+      schedule: null,
+      activeUser: "",
+
+      sanitizeHTML: function(str) {
+        if (str === null || str === undefined) return "";
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      },
+
+      resolveCurrentUser: function() {
+        const params = new URLSearchParams(window.location.search);
+        const urlUser = (params.get("user") || "").trim().replace(/^@/, "");
+        if (urlUser) return urlUser;
+
+        try {
+          const rawSession = localStorage.getItem("pibox_active_session_v1") || sessionStorage.getItem("pibox_active_session_v1");
+          if (rawSession) {
+            const parsed = JSON.parse(rawSession);
+            if (parsed && parsed.username) return String(parsed.username).trim().replace(/^@/, "");
+          }
+        } catch (_) {}
+        return "";
+      },
+
+      checkAdminVisibility: function() {
+        this.activeUser = this.resolveCurrentUser();
+        const isAdmin = REPORT_ADMIN_LIST.includes(this.activeUser);
+        const shareBtn = document.getElementById("btnAdminShareReportLink");
+        if (shareBtn) {
+          if (isAdmin) {
+            shareBtn.classList.remove("hidden");
+          } else {
+            shareBtn.classList.add("hidden");
+          }
+        }
+      },
+
+      formatTimeRange: function(sched) {
+        if (!sched || !sched.startDate) {
+          const now = new Date();
+          return {
+            dateStr: now.toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" }),
+            timeStr: "00:00 WIB sampai 23:59 WIB"
+          };
+        }
+        const dateObj = new Date(`${sched.startDate}T${sched.startHour || "00:00"}:00`);
+        const durationHours = parseInt(sched.durationHours, 10) || 1;
+        const endObj = new Date(dateObj.getTime() + durationHours * 3600 * 1000);
+
+        const pad = (n) => String(n).padStart(2, "0");
+        const startStr = `${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())} WIB`;
+        const endStr = `${pad(endObj.getHours())}:${pad(endObj.getMinutes())} WIB`;
+        const dateFormatted = isNaN(dateObj.getTime())
+          ? sched.startDate
+          : dateObj.toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" });
+
+        return {
+          dateStr: dateFormatted,
+          timeStr: `${startStr} sampai ${endStr}`
+        };
+      },
+
+      loadAllData: async function() {
+        const params = new URLSearchParams(window.location.search);
+        const encodedSnapshot = params.get("snapshot");
+        if (encodedSnapshot) {
+          try {
+            const decoded = JSON.parse(decodeURIComponent(escape(atob(encodedSnapshot))));
+            if (decoded && Array.isArray(decoded.auctions)) {
+              this.auctions = decoded.auctions;
+              this.frequencies = Array.isArray(decoded.frequencies) ? decoded.frequencies : [];
+              this.schedule = decoded.schedule || null;
+              this.populateAssetFilter();
+              this.renderReport();
+              return;
+            }
+          } catch (_) {}
+        }
+
+        try {
+          const cachedAuctions = JSON.parse(localStorage.getItem("nusantara_cached_auctions") || "[]");
+          const cachedFreq = JSON.parse(localStorage.getItem("pibox_bidder_frequency_cache_v1") || "[]");
+          if (Array.isArray(cachedAuctions)) this.auctions = cachedAuctions;
+          if (Array.isArray(cachedFreq)) this.frequencies = cachedFreq;
+        } catch (_) {}
+
+        if (reportSupabase) {
+          try {
+            const [aucRes, freqRes, schedRes] = await Promise.all([
+              reportSupabase.from("auctions").select("*").order("created_at", { ascending: false }).limit(100),
+              reportSupabase.from("auction_bidder_frequencies").select("*").order("sequence_number", { ascending: true }),
+              reportSupabase.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle()
+            ]);
+
+            if (!aucRes.error && Array.isArray(aucRes.data)) this.auctions = aucRes.data;
+            if (!freqRes.error && Array.isArray(freqRes.data)) this.frequencies = freqRes.data;
+            if (!schedRes.error && schedRes.data && schedRes.data.value) this.schedule = schedRes.data.value;
+          } catch (_) {}
+        }
+
+        this.populateAssetFilter();
+        this.renderReport();
+      },
+
+      populateAssetFilter: function() {
+        const select = document.getElementById("assetReportFilter");
+        if (!select) return;
+        const currentVal = select.value || "all";
+        let optionsHtml = `<option value="all">🌐 Tampilkan Semua Aset Lelang (${this.auctions.length} Aset)</option>`;
+        this.auctions.forEach((item, idx) => {
+          const safeId = this.sanitizeHTML(item.id);
+          const safeTitle = this.sanitizeHTML(item.title || `Aset #${idx + 1}`);
+          optionsHtml += `<option value="${safeId}">${idx + 1}. ${safeTitle}</option>`;
+        });
+        select.innerHTML = optionsHtml;
+        if ([...select.options].some(o => o.value === currentVal)) {
+          select.value = currentVal;
+        }
+      },
+
+      buildBiddersForAsset: function(asset) {
+        const assetIdStr = String(asset.id || "");
+        const matched = this.frequencies.filter(f => String(f.auction_id || "") === assetIdStr);
+        const sourceRows = matched.length > 0 ? matched : this.frequencies;
+
+        const grouped = new Map();
+        sourceRows.forEach((row) => {
+          const cleanUser = (row.username || "").toString().trim().replace(/^@/, "");
+          if (!cleanUser) return;
+          const key = cleanUser.toLowerCase();
+          const clicks = Math.max(1, parseInt(row.ok_clicks ?? row.bid_count ?? 1, 10) || 1);
+          const bidVal = parseFloat(row.last_bid_amount ?? row.bid_amount ?? 0) || 0;
+
+          if (!grouped.has(key)) {
+            grouped.set(key, {
+              username: cleanUser,
+              bidCount: clicks,
+              lastBid: bidVal,
+              updatedAt: row.updated_at || row.created_at || ""
+            });
+          } else {
+            const existing = grouped.get(key);
+            existing.bidCount += clicks;
+            if (bidVal > 0) existing.lastBid = Math.max(existing.lastBid, bidVal);
+          }
+        });
+
+        if (asset.highest_bidder) {
+          const topUser = String(asset.highest_bidder).trim().replace(/^@/, "");
+          const topKey = topUser.toLowerCase();
+          const topAmount = parseFloat(asset.highest_bid || asset.reserve_price || 0) || 0;
+          if (!grouped.has(topKey)) {
+            grouped.set(topKey, {
+              username: topUser,
+              bidCount: 1,
+              lastBid: topAmount,
+              updatedAt: asset.created_at || ""
+            });
+          } else {
+            const existing = grouped.get(topKey);
+            if (topAmount > existing.lastBid) existing.lastBid = topAmount;
+          }
+        }
+
+        return Array.from(grouped.values()).sort((a, b) => b.lastBid - a.lastBid);
+      },
+
+      renderReport: function() {
+        const container = document.getElementById("assetsReportListContainer");
+        if (!container) return;
+
+        const filterVal = document.getElementById("assetReportFilter")?.value || "all";
+        const targetAssets = filterVal === "all"
+          ? this.auctions
+          : this.auctions.filter(a => String(a.id) === String(filterVal));
+
+        const scheduleInfo = this.formatTimeRange(this.schedule);
+        const uniqueUsers = new Set();
+        let totalFreq = 0;
+
+        this.frequencies.forEach(f => {
+          const u = (f.username || "").trim().replace(/^@/, "");
+          if (u) uniqueUsers.add(u.toLowerCase());
+          totalFreq += Math.max(1, parseInt(f.ok_clicks ?? 1, 10) || 1);
+        });
+        this.auctions.forEach(a => {
+          if (a.highest_bidder) uniqueUsers.add(String(a.highest_bidder).trim().replace(/^@/, "").toLowerCase());
+        });
+
+        document.getElementById("reportDocId").innerText = `DOC-ID: RPT-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, "0")}`;
+        document.getElementById("reportGeneratedAt").innerText = `Diperbarui: ${new Date().toLocaleString("id-ID")} WIB`;
+        document.getElementById("metaAuctionDate").innerText = scheduleInfo.dateStr;
+        document.getElementById("metaAuctionTimeRange").innerText = scheduleInfo.timeStr;
+        document.getElementById("metaTotalBidders").innerText = `${uniqueUsers.size} User`;
+        document.getElementById("metaTotalBidFrequency").innerText = `${totalFreq}x Tawaran`;
+        document.getElementById("metaTotalAssets").innerText = `${targetAssets.length} Aset`;
+
+        if (targetAssets.length === 0) {
+          container.innerHTML = `<div class="text-center py-8 text-slate-500 text-xs border border-dashed border-slate-300 rounded-xl">Belum ada data aset lelang yang tercatat.</div>`;
+          return;
+        }
+
+        const blocksHtml = targetAssets.map((asset, index) => {
+          const title = this.sanitizeHTML(asset.title || `Aset Lelang #${index + 1}`);
+          const seller = this.sanitizeHTML((asset.seller || "-").replace(/^@/, ""));
+          const reservePrice = parseFloat(asset.reserve_price || 0);
+          const highestBid = parseFloat(asset.highest_bid || asset.reserve_price || 0);
+          const highestBidder = asset.highest_bidder ? `@${this.sanitizeHTML(String(asset.highest_bidder).replace(/^@/, ""))}` : "Belum Ada Penawar";
+          const statusLabel = (asset.status || "active").toUpperCase();
+          const assetBidders = this.buildBiddersForAsset(asset);
+
+          const rowsHtml = assetBidders.length === 0
+            ? `<tr><td colspan="4" class="border border-slate-400 p-3 text-center text-slate-500 italic">Belum ada riwayat penawaran pada aset ini.</td></tr>`
+            : assetBidders.map((b, bIdx) => `
+                <tr class="${bIdx % 2 === 0 ? "bg-white" : "bg-slate-50"}">
+                  <td class="border border-slate-400 px-3 py-2 text-center font-mono font-bold text-slate-700">${bIdx + 1}</td>
+                  <td class="border border-slate-400 px-3 py-2 font-mono font-bold text-slate-900">@${this.sanitizeHTML(b.username)}</td>
+                  <td class="border border-slate-400 px-3 py-2 text-center font-mono font-semibold text-indigo-700">${b.bidCount}x</td>
+                  <td class="border border-slate-400 px-3 py-2 text-right font-mono font-extrabold text-emerald-700">${b.lastBid > 0 ? `${b.lastBid} Pi` : `${highestBid} Pi`}</td>
+                </tr>
+              `).join("");
+
+          return `
+            <article class="border-2 border-slate-800 rounded-xl overflow-hidden shadow-sm break-inside-avoid">
+              <div class="bg-slate-800 text-white px-4 py-2 flex justify-between items-center">
+                <span class="text-xs font-extrabold uppercase tracking-wider">ASET #${index + 1} — ${title}</span>
+                <span class="text-[10px] font-mono bg-amber-500 text-slate-950 font-black px-2 py-0.5 rounded">${statusLabel}</span>
+              </div>
+
+              <!-- TABEL RINGKASAN ASET (SESUAI GAMBAR REFERENSI) -->
+              <table class="w-full text-xs border-collapse">
+                <tbody>
+                  <tr>
+                    <td class="border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-bold text-slate-700 w-44">Nama Aset:</td>
+                    <td class="border-b border-slate-300 px-3 py-1.5 font-extrabold text-slate-900">${title}</td>
+                  </tr>
+                  <tr>
+                    <td class="border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-bold text-slate-700">Penjual:</td>
+                    <td class="border-b border-slate-300 px-3 py-1.5 font-mono font-bold text-slate-900">@${seller}</td>
+                  </tr>
+                  <tr>
+                    <td class="border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-bold text-slate-700">Harga Awal:</td>
+                    <td class="border-b border-slate-300 px-3 py-1.5 font-mono font-bold text-slate-900">${reservePrice} Pi</td>
+                  </tr>
+                  <tr>
+                    <td class="border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-bold text-slate-700">Harga Tawaran Terakhir:</td>
+                    <td class="border-b border-slate-300 px-3 py-1.5 font-mono font-extrabold text-emerald-700">${highestBid} Pi</td>
+                  </tr>
+                  <tr>
+                    <td class="border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-bold text-slate-700">Penawar Tertinggi:</td>
+                    <td class="border-b border-slate-300 px-3 py-1.5 font-mono font-extrabold text-indigo-700">${highestBidder}</td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <!-- SUB-HEADER DETAIL -->
+              <div class="bg-slate-200 border-b border-slate-400 py-1.5 text-center text-xs font-extrabold text-slate-800 uppercase tracking-wider">
+                Detail:
+              </div>
+
+              <!-- TABEL RINCIAN PENAWAR PER ASET -->
+              <div class="overflow-x-auto">
+                <table class="w-full text-xs border-collapse">
+                  <thead class="bg-slate-100 text-slate-800 font-bold">
+                    <tr>
+                      <th class="border border-slate-400 px-3 py-2 text-center w-14">No:</th>
+                      <th class="border border-slate-400 px-3 py-2 text-left">Username</th>
+                      <th class="border border-slate-400 px-3 py-2 text-center">Berapakali menawar</th>
+                      <th class="border border-slate-400 px-3 py-2 text-right">Tawaran terakhir</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${rowsHtml}
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          `;
+        }).join("");
+
+        container.innerHTML = blocksHtml;
+      },
+
+      copyShareableReportLink: function() {
+        if (!REPORT_ADMIN_LIST.includes(this.activeUser)) {
+          alert("⛔ Akses Ditolak: Tombol bagikan link laporan hanya untuk Admin.");
+          return;
+        }
+
+        const baseUrl = window.location.href.split("?")[0];
+        const shareUrl = `${baseUrl}?mode=public_report`;
+
+        const scheduleInfo = this.formatTimeRange(this.schedule);
+        const totalBiddersText = document.getElementById("metaTotalBidders")?.innerText || "0 User";
+        const totalAssetsText = document.getElementById("metaTotalAssets")?.innerText || "0 Aset";
+
+        const formattedShareMessage =
+          `📊 *LAPORAN PENAWARAN LELANG RESMI*\n` +
+          `📅 Tanggal: ${scheduleInfo.dateStr}\n` +
+          `⏰ Jam: ${scheduleInfo.timeStr}\n` +
+          `👥 Total Penawar: ${totalBiddersText}\n` +
+          `📦 Total Aset: ${totalAssetsText}\n\n` +
+          `🔗 *Buka & Download Laporan di Browser (Chrome):*\n` +
+          `${shareUrl}`;
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(formattedShareMessage).then(() => {
+            alert("📋 Link Laporan Penawaran Lelang berhasil disalin!\n\n" + formattedShareMessage);
+          }).catch(() => {
+            prompt("Salin link laporan di bawah ini:", formattedShareMessage);
+          });
+        } else {
+          prompt("Salin link laporan di bawah ini:", formattedShareMessage);
+        }
+      },
+
+      refreshData: async function() {
+        await this.loadAllData();
+      },
+
+      init: async function() {
+        this.checkAdminVisibility();
+        await this.loadAllData();
+        setInterval(() => {
+          this.loadAllData();
+        }, 5000);
+      }
+    };
+
+    document.addEventListener("DOMContentLoaded", () => {
+      AuctionReportEngine.init();
+    });
+  </script>
+</body>
+</html>
