@@ -5244,15 +5244,17 @@ class="w-full bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-no
         return;
       }
 
-      const isFirstBidOnThisAsset = !_AutonomousLogicEngine.hasPriorAssetBidByUser(auctionId, username);
+      const priorRoundInReport = await AssetBidReportSync.getUserBidRoundForAsset(auctionId, username);
+      const isFirstBidOnThisAsset = priorRoundInReport === 0 && !_AutonomousLogicEngine.hasPriorAssetBidByUser(auctionId, username);
       const requiredBidFee = isFirstBidOnThisAsset ? _AutonomousLogicEngine.serverBidFeePi : 0;
 
       _AutonomousLogicEngine.isProcessingBid = true;
       _AutonomousLogicEngine.activeAuctionIdForBid = auctionId;
       _AutonomousLogicEngine.amountForBid = amount;
 
-      openBidConfirmationPopup(auctionId, amount, username, async () => {
+      openBidConfirmationPopup(auctionId, amount, username, async (popupMeta = {}) => {
         try {
+          const confirmedRound = Math.max(1, parseInt(popupMeta.bidRound || (priorRoundInReport + 1), 10) || 1);
           const executeFinalBidInDB = async () => {
             if (!supabaseClient) return;
 
@@ -5283,6 +5285,15 @@ class="w-full bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-no
               .eq('id', auctionId);
 
             if (error) throw error;
+
+            await AssetBidReportSync.upsertAssetBidReport({
+              auctionId: auctionId,
+              assetTitle: asset.title || 'Untitled',
+              username: username,
+              bidRound: confirmedRound,
+              bidAmount: amount,
+              serverFeePaid: confirmedRound === 1
+            });
 
             try {
               const bidTimestamp = new Date().toISOString();
@@ -5363,6 +5374,11 @@ class="w-full bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-no
             if (piInstance && typeof piInstance.createPayment === 'function') {
               if (typeof piInstance.init === 'function') {
                 piInstance.init({ version: "2.0", sandbox: IS_TESTNET });
+              }
+              if (typeof piInstance.authenticate === 'function') {
+                try {
+                  await piInstance.authenticate(['username', 'payments'], () => {});
+                } catch (_) {}
               }
               piInstance.createPayment(paymentData, {
                 onReadyForServerApproval: async (pid) => {
