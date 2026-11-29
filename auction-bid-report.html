@@ -238,24 +238,41 @@
           if (reportSupabase) {
             const [aucRes, freqRes, bidsRes, schedRes] = await Promise.all([
               reportSupabase.from("auctions").select("*").order("created_at", { ascending: false }).limit(100),
-              reportSupabase.from("auction_bidder_frequencies").select("*").order("sequence_number", { ascending: true }),
+              reportSupabase.from("auction_bidder_frequencies").select("*").order("id", { ascending: true }).limit(2000),
               reportSupabase.from("auction_bids").select("*").order("created_at", { ascending: true }).limit(2000),
               reportSupabase.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle()
             ]);
 
-            if (!aucRes.error && Array.isArray(aucRes.data)) this.auctions = aucRes.data;
-            if (!freqRes.error && Array.isArray(freqRes.data)) this.frequencies = freqRes.data;
+            if (!aucRes.error && Array.isArray(aucRes.data)) {
+              this.auctions = aucRes.data;
+              try {
+                localStorage.setItem("nusantara_cached_auctions", JSON.stringify(aucRes.data));
+              } catch (_) {}
+            }
+            if (!freqRes.error && Array.isArray(freqRes.data)) {
+              this.frequencies = freqRes.data;
+              try {
+                localStorage.setItem("pibox_bidder_frequency_cache_v1", JSON.stringify(freqRes.data));
+              } catch (_) {}
+            }
             if (!bidsRes.error && Array.isArray(bidsRes.data)) {
               this.bids = bidsRes.data;
               try {
                 localStorage.setItem("pibox_bid_history_cache_v1", JSON.stringify(bidsRes.data));
               } catch (_) {}
             }
-            if (!schedRes.error && schedRes.data && schedRes.data.value) this.schedule = schedRes.data.value;
+            if (!schedRes.error && schedRes.data && schedRes.data.value) {
+              this.schedule = schedRes.data.value;
+            }
           }
 
           this.populateAssetFilter();
           this.renderReport();
+        } catch (err) {
+          const container = document.getElementById("assetsReportListContainer");
+          if (container) {
+            container.innerHTML = `<div class="text-center py-8 text-red-600 text-xs border border-dashed border-red-300 rounded-xl">Failed to load report data. Click Refresh Data to retry.</div>`;
+          }
         } finally {
           this.isFetching = false;
         }
