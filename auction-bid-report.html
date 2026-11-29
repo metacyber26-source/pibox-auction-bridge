@@ -581,12 +581,59 @@
         await this.loadAllData();
       },
 
+      setupRealtimeSync: function() {
+        if (!reportSupabase) return;
+        if (this.realtimeChannel) {
+          try {
+            reportSupabase.removeChannel(this.realtimeChannel);
+          } catch (_) {}
+        }
+
+        this.realtimeChannel = reportSupabase
+          .channel("auction-bid-report-live")
+          .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => {
+            this.loadAllData();
+          })
+          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bids" }, () => {
+            this.loadAllData();
+          })
+          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => {
+            this.loadAllData();
+          })
+          .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, () => {
+            this.loadAllData();
+          })
+          .subscribe();
+      },
+
       init: async function() {
         this.checkAdminVisibility();
         await this.loadAllData();
-        setInterval(() => {
-          this.loadAllData();
+        this.setupRealtimeSync();
+
+        if (this.refreshTimer) clearInterval(this.refreshTimer);
+        this.refreshTimer = setInterval(() => {
+          if (!document.hidden) this.loadAllData();
         }, 5000);
+
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) {
+            this.checkAdminVisibility();
+            this.loadAllData();
+          }
+        });
+
+        window.addEventListener("storage", (event) => {
+          if (
+            event.key === "nusantara_cached_auctions" ||
+            event.key === "pibox_bidder_frequency_cache_v1" ||
+            event.key === "pibox_bid_history_cache_v1" ||
+            event.key === "pibox_active_session_v1"
+          ) {
+            this.checkAdminVisibility();
+            this.loadAllData();
+          }
+        });
       }
     };
 
