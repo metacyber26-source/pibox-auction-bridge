@@ -237,18 +237,21 @@
         try {
           try {
             const cachedAuctions = JSON.parse(localStorage.getItem("nusantara_cached_auctions") || "[]");
+            const cachedAssetReports = JSON.parse(localStorage.getItem("pibox_asset_bid_reports_v1") || "[]");
             const cachedFreq = JSON.parse(localStorage.getItem("pibox_bidder_frequency_cache_v1") || "[]");
             const cachedBids = JSON.parse(localStorage.getItem("pibox_bid_history_cache_v1") || "[]");
             if (Array.isArray(cachedAuctions)) this.auctions = cachedAuctions;
+            if (Array.isArray(cachedAssetReports)) this.assetReports = cachedAssetReports;
             if (Array.isArray(cachedFreq)) this.frequencies = cachedFreq;
             if (Array.isArray(cachedBids)) this.bids = cachedBids;
           } catch (_) {}
 
           if (reportSupabase) {
-            const [aucRes, freqRes, bidsRes, schedRes] = await Promise.all([
-              reportSupabase.from("auctions").select("*").order("created_at", { ascending: false }).limit(100),
-              reportSupabase.from("auction_bidder_frequencies").select("*").order("id", { ascending: true }).limit(2000),
-              reportSupabase.from("auction_bids").select("*").order("created_at", { ascending: true }).limit(2000),
+            const [aucRes, assetRepRes, freqRes, bidsRes, schedRes] = await Promise.all([
+              reportSupabase.from("auctions").select("*").order("created_at", { ascending: false }).limit(200),
+              reportSupabase.from("asset_bid_reports").select("*").order("created_at", { ascending: true }).limit(5000),
+              reportSupabase.from("auction_bidder_frequencies").select("*").order("id", { ascending: true }).limit(5000),
+              reportSupabase.from("auction_bids").select("*").order("created_at", { ascending: true }).limit(5000),
               reportSupabase.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle()
             ]);
 
@@ -256,6 +259,12 @@
               this.auctions = aucRes.data;
               try {
                 localStorage.setItem("nusantara_cached_auctions", JSON.stringify(aucRes.data));
+              } catch (_) {}
+            }
+            if (!assetRepRes.error && Array.isArray(assetRepRes.data)) {
+              this.assetReports = assetRepRes.data;
+              try {
+                localStorage.setItem("pibox_asset_bid_reports_v1", JSON.stringify(assetRepRes.data));
               } catch (_) {}
             }
             if (!freqRes.error && Array.isArray(freqRes.data)) {
@@ -304,11 +313,12 @@
       },
 
       extractAssetBidHistory: function(asset) {
-        const assetIdStr = String(asset.id || "");
+        const assetIdStr = String(asset.id || "").trim();
         const assetTitleNorm = String(asset.title || "").trim().toLowerCase();
-        const rawEntries = [];
+        const grouped = new Map();
 
         const matchesAsset = (row) => {
+          if (!row || typeof row !== "object") return false;
           const rowAucId = String(row.auction_id ?? row.asset_id ?? row.item_id ?? "").trim();
           if (rowAucId && assetIdStr) return rowAucId === assetIdStr;
           const rowTitle = String(row.auction_title ?? row.asset_title ?? row.title ?? "").trim().toLowerCase();
@@ -316,121 +326,159 @@
           return false;
         };
 
-        // 1. Primary source: granular per-asset bid logs from `auction_bids`
-        this.bids.forEach((row) => {
+        const parseTimeMs = (ts) => {
+          if (!ts) return Number.MAX_SAFE_INTEGER;
+          const parsed = Date.parse(ts);
+          return isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
+        };
+
+        const upsertBidderRecord = ({ username, bidRound = 0, bidIncrement = 0, amount = 0, timestamp = "" }) => {
+          const cleanUser = this.normalizeUsername(username);
+          if (!cleanUser) return;
+          const key = cleanUser.toLowerCase();
+          const numericAmount = parseFloat(amount) || 0;
+          const numericRound = Math.max(0, parseInt(bidRound, 10) || 0);
+          const tsMs = parseTimeMs(timestamp);
+
+          if (!grouped.has(key)) {
+            grouped.set(key, {
+              username: cleanUser,
+              bidCount: Math.max(1, numericRound, bidIncrement),
+              lastBid: numericAmount,
+              firstTimestamp: timestamp || "",
+              firstTimeMs: tsMs,
+              lastTimestamp: timestamp || ""
+            });
+          } else {
+            const acc = grouped.get(key);
+            if (bidIncrement > 0) {
+              acc.bidCount += bidIncrement;
+            }
+            if (numericRound > acc.bidCount) {
+              acc.bidCount = numericRound;
+            }
+            if (numericAmount >= acc.lastBid && numericAmount > 0) {
+              acc.lastBid = numericAmount;
+              if (timestamp) acc.lastTimestamp = timestamp;
+            }
+            if (tsMs < acc.firstTimeMs) {
+              acc.firstTimeMs = tsMs;
+              acc.firstTimestamp = timestamp || acc.firstTimestamp;
+            }
+          }
+        };
+
+        // 1. Primary aggregated per-asset bidder table (`asset_bid_reports`)
+        this.assetReports.forEach((row) => {
           if (!matchesAsset(row)) return;
-          const user = this.normalizeUsername(row.bidder ?? row.username ?? row.user);
-          const amount = parseFloat(row.bid_amount ?? row.amount ?? row.price ?? 0) || 0;
-          if (!user || amount <= 0) return;
-          rawEntries.push({
-            username: user,
-            amount: amount,
-            timestamp: row.created_at || row.updated_at || "",
-            source: "bid_log"
+          upsertBidderRecord({
+            username: row.username ?? row.bidder,
+            bidRound: row.bid_round ?? row.bid_count ?? 1,
+            amount: row.bid_amount ?? row.last_bid_amount ?? 0,
+            timestamp: row.created_at || row.updated_at || ""
           });
         });
 
-        // 2. Embedded JSON bid history on the asset record itself (if present)
+        // 2. Granular per-asset bid logs (`auction_bids`)
+        const logCountByUser = new Map();
+        const logMaxBidByUser = new Map();
+        const logFirstTsByUser = new Map();
+        const logLastTsByUser = new Map();
+
+        this.bids.forEach((row) => {
+          if (!matchesAsset(row)) return;
+          const cleanUser = this.normalizeUsername(row.bidder ?? row.username ?? row.user);
+          const amount = parseFloat(row.bid_amount ?? row.amount ?? row.price ?? 0) || 0;
+          if (!cleanUser || amount <= 0) return;
+          const key = cleanUser.toLowerCase();
+          const ts = row.created_at || row.updated_at || "";
+
+          logCountByUser.set(key, {
+            username: cleanUser,
+            count: (logCountByUser.get(key)?.count || 0) + 1
+          });
+          if (amount >= (logMaxBidByUser.get(key) || 0)) {
+            logMaxBidByUser.set(key, amount);
+            if (ts) logLastTsByUser.set(key, ts);
+          }
+          if (!logFirstTsByUser.has(key) && ts) {
+            logFirstTsByUser.set(key, ts);
+          }
+        });
+
+        logCountByUser.forEach((info, key) => {
+          upsertBidderRecord({
+            username: info.username,
+            bidRound: info.count,
+            amount: logMaxBidByUser.get(key) || 0,
+            timestamp: logFirstTsByUser.get(key) || logLastTsByUser.get(key) || ""
+          });
+          if (grouped.has(key) && logLastTsByUser.get(key)) {
+            grouped.get(key).lastTimestamp = logLastTsByUser.get(key);
+          }
+        });
+
+        // 3. Embedded JSON bid history on the asset record itself (if present)
         const embeddedList = Array.isArray(asset.bid_history)
           ? asset.bid_history
           : (Array.isArray(asset.bids) ? asset.bids : []);
+        const embCount = new Map();
+        const embMax = new Map();
+        const embTs = new Map();
+
         embeddedList.forEach((entry) => {
-          const user = this.normalizeUsername(entry.bidder ?? entry.username ?? entry.user);
+          const cleanUser = this.normalizeUsername(entry.bidder ?? entry.username ?? entry.user);
           const amount = parseFloat(entry.bid_amount ?? entry.amount ?? entry.price ?? 0) || 0;
-          if (!user || amount <= 0) return;
-          rawEntries.push({
-            username: user,
-            amount: amount,
-            timestamp: entry.created_at || entry.timestamp || "",
-            source: "embedded"
+          if (!cleanUser || amount <= 0) return;
+          const key = cleanUser.toLowerCase();
+          embCount.set(key, { username: cleanUser, count: (embCount.get(key)?.count || 0) + 1 });
+          if (amount >= (embMax.get(key) || 0)) embMax.set(key, amount);
+          if (!embTs.has(key) && (entry.created_at || entry.timestamp)) {
+            embTs.set(key, entry.created_at || entry.timestamp);
+          }
+        });
+
+        embCount.forEach((info, key) => {
+          upsertBidderRecord({
+            username: info.username,
+            bidRound: info.count,
+            amount: embMax.get(key) || 0,
+            timestamp: embTs.get(key) || ""
           });
         });
 
-        // 3. Asset-scoped rows in `auction_bidder_frequencies` (strictly matched by auction_id / asset_id)
-        const freqByUser = new Map();
+        // 4. Asset-scoped frequency table (`auction_bidder_frequencies`)
         this.frequencies.forEach((row) => {
           if (!matchesAsset(row)) return;
-          const user = this.normalizeUsername(row.username ?? row.bidder);
-          if (!user) return;
-          const key = user.toLowerCase();
-          const clicks = Math.max(1, parseInt(row.ok_clicks ?? row.bid_count ?? 1, 10) || 1);
-          const amount = parseFloat(row.last_bid_amount ?? row.bid_amount ?? row.amount ?? 0) || 0;
-          const existing = freqByUser.get(key);
-          if (!existing) {
-            freqByUser.set(key, {
-              username: user,
-              bidCount: clicks,
-              lastBid: amount,
-              timestamp: row.updated_at || row.created_at || ""
-            });
-          } else {
-            existing.bidCount += clicks;
-            if (amount > existing.lastBid) existing.lastBid = amount;
-          }
+          upsertBidderRecord({
+            username: row.username ?? row.bidder,
+            bidRound: row.ok_clicks ?? row.bid_count ?? 1,
+            amount: row.last_bid_amount ?? row.bid_amount ?? row.amount ?? 0,
+            timestamp: row.created_at || row.updated_at || ""
+          });
         });
 
-        const grouped = new Map();
-
-        // Aggregate granular bid logs strictly per asset
-        rawEntries.forEach((item) => {
-          const key = item.username.toLowerCase();
-          if (!grouped.has(key)) {
-            grouped.set(key, {
-              username: item.username,
-              bidCount: 1,
-              lastBid: item.amount,
-              lastTimestamp: item.timestamp
-            });
-          } else {
-            const acc = grouped.get(key);
-            acc.bidCount += 1;
-            if (item.amount >= acc.lastBid) {
-              acc.lastBid = item.amount;
-              acc.lastTimestamp = item.timestamp || acc.lastTimestamp;
-            }
-          }
-        });
-
-        // Merge asset-scoped frequency records without bleeding across different assets
-        freqByUser.forEach((fItem, key) => {
-          if (!grouped.has(key)) {
-            grouped.set(key, {
-              username: fItem.username,
-              bidCount: fItem.bidCount,
-              lastBid: fItem.lastBid,
-              lastTimestamp: fItem.timestamp
-            });
-          } else {
-            const acc = grouped.get(key);
-            acc.bidCount = Math.max(acc.bidCount, fItem.bidCount);
-            if (fItem.lastBid > acc.lastBid) acc.lastBid = fItem.lastBid;
-          }
-        });
-
-        // Ensure recorded highest_bidder for this specific asset is always represented with exact asset highest_bid
+        // 5. Fallback guarantee: highest_bidder recorded on the asset row
         if (asset.highest_bidder) {
           const topUser = this.normalizeUsername(asset.highest_bidder);
-          const topKey = topUser.toLowerCase();
           const topAmount = parseFloat(asset.highest_bid || 0) || 0;
           if (topUser && topAmount > 0) {
-            if (!grouped.has(topKey)) {
-              grouped.set(topKey, {
-                username: topUser,
-                bidCount: 1,
-                lastBid: topAmount,
-                lastTimestamp: asset.updated_at || asset.created_at || ""
-              });
-            } else {
-              const acc = grouped.get(topKey);
-              if (topAmount > acc.lastBid) acc.lastBid = topAmount;
-            }
+            upsertBidderRecord({
+              username: topUser,
+              bidRound: 1,
+              amount: topAmount,
+              timestamp: asset.updated_at || asset.created_at || ""
+            });
           }
         }
 
-        // Filter out invalid/zero bids so no unverified placeholder amounts appear
+        // Order bidders from earliest participant to latest, breaking ties by highest bid
         return Array.from(grouped.values())
-          .filter(b => b.username && b.lastBid > 0)
-          .sort((a, b) => b.lastBid - a.lastBid);
+          .filter((b) => b.username && b.lastBid > 0)
+          .sort((a, b) => {
+            if (a.firstTimeMs !== b.firstTimeMs) return a.firstTimeMs - b.firstTimeMs;
+            return b.lastBid - a.lastBid;
+          });
       },
 
       renderReport: function() {
