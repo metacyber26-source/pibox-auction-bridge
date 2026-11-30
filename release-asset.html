@@ -303,20 +303,68 @@
       });
     }
 
+    function resolvePiSandboxMode() {
+      const networkParam = new URLSearchParams(window.location.search).get("network");
+      if (networkParam) {
+        return networkParam.trim().toLowerCase() === "testnet";
+      }
+      // Default ke production (false) agar pembayaran Pi Browser Mainnet tidak gagal; gunakan ?network=testnet untuk sandbox
+      return false;
+    }
+
     function initPiSdkSafely() {
       if (!window.Pi || typeof window.Pi.init !== "function") {
         console.warn("Pi SDK not loaded yet.");
-        return;
+        return false;
       }
 
-      const networkParam = new URLSearchParams(window.location.search).get("network");
-      const sandboxMode = networkParam ? networkParam.toLowerCase() === "testnet" : true;
+      const sandboxMode = resolvePiSandboxMode();
       window.Pi.init({ version: "2.0", sandbox: sandboxMode });
+      return true;
+    }
+
+    async function waitForPiSdk(maxWaitMs = 2500) {
+      if (initPiSdkSafely()) return true;
+      const start = Date.now();
+      while (Date.now() - start < maxWaitMs) {
+        await new Promise((r) => setTimeout(r, 150));
+        if (initPiSdkSafely()) return true;
+      }
+      return false;
+    }
+
+    async function handleIncompletePiPayment(incompletePayment) {
+      const paymentId = incompletePayment?.identifier;
+      if (!paymentId) return;
+
+      const txid =
+        incompletePayment?.transaction?.txid ||
+        incompletePayment?.txid ||
+        null;
+
+      try {
+        await supabaseClient.from("pi_payments").upsert(
+          {
+            payment_id: paymentId,
+            txid: txid,
+            amount: Number(incompletePayment?.amount || SERVER_FEE_AMOUNT),
+            purpose: incompletePayment?.metadata?.purpose || "asset_release_server_fee",
+            payer_username: normalizeUsername(
+              incompletePayment?.user_uid || currentPiUser?.username || ""
+            ),
+            status: txid ? "incomplete_tx_detected" : "incomplete_detected",
+            updated_at: new Date().toISOString()
+          },
+          { onConflict: "payment_id" }
+        );
+      } catch (err) {
+        console.warn("Failed logging incomplete payment:", err?.message || err);
+      }
     }
 
     async function ensurePiAuthenticated() {
-      initPiSdkSafely();
-      if (!window.Pi || typeof window.Pi.authenticate !== "function") {
+      const sdkReady = await waitForPiSdk();
+      if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
         throw new Error("Pi SDK tidak tersedia di browser ini. Buka melalui Pi Browser.");
       }
 
@@ -324,11 +372,10 @@
         return currentPiUser;
       }
 
-      const authResult = await window.Pi.authenticate(["username", "payments"], async (incompletePayment) => {
-        if (incompletePayment?.identifier) {
-          console.warn("Incomplete Pi payment detected:", incompletePayment.identifier);
-        }
-      });
+      const authResult = await window.Pi.authenticate(
+        ["username", "payments"],
+        handleIncompletePiPayment
+      );
 
       if (!authResult?.user?.username) {
         throw new Error("Autentikasi Pi gagal atau dibatalkan.");
@@ -340,60 +387,6 @@
       return currentPiUser;
     }
 
-    function checkReleaseFormCompletion() {
-      const mainImage = document.getElementById("imageFileInput")?.files?.[0];
-      const title = document.getElementById("assetTitleInput")?.value.trim();
-      const priceRaw = document.getElementById("reservePriceInput")?.value.trim();
-      const price = parseFloat(priceRaw);
-      const realSeller = document.getElementById("realSellerUsernameInput")?.value.trim();
-      const wallet = document.getElementById("piboxWalletInput")?.value.trim();
-      const disclaimer = document.getElementById("legalDisclaimerCheckbox")?.checked;
-      const btnPay = document.getElementById("btnPayServerFee");
-      const btnRelease = document.getElementById("btnReleaseGallery");
-
-      if (!btnPay) return;
-
-      const isFormValid = Boolean(
-        isAssetReleaseEnabled &&
-          mainImage &&
-          title &&
-          !Number.isNaN(price) &&
-          price > 0 &&
-          realSeller &&
-          wallet &&
-          disclaimer
-      );
-
-      if (hasCompletedServerFee && isAssetReleaseEnabled) {
-        btnPay.disabled = true;
-        btnPay.textContent = "✅ Biaya Server 0.2 Pi Terbayar";
-        btnPay.className =
-          "w-full bg-emerald-900/60 border border-emerald-500/40 text-emerald-300 text-xs font-bold py-2.5 px-4 rounded-xl cursor-default";
-      } else if (isFormValid && !isPaymentInFlight && !isSubmittingAsset) {
-        btnPay.disabled = false;
-        btnPay.textContent = "💳 Bayar 0.2 Pi (Biaya Server)";
-        btnPay.className =
-          "w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer shadow-lg";
-      } else {
-        btnPay.disabled = true;
-        if (!isPaymentInFlight) {
-          btnPay.textContent = "💳 Bayar 0.2 Pi (Biaya Server)";
-        }
-        btnPay.className =
-          "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed";
-      }
-
-      if (btnRelease) {
-        const canRelease = Boolean(
-          isAssetReleaseEnabled && hasCompletedServerFee && isFormValid && !isSubmittingAsset
-        );
-        btnRelease.disabled = !canRelease;
-        btnRelease.className = canRelease
-          ? "w-full bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer shadow-lg"
-          : "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed";
-      }
-    }
-
     async function payServerFeeAndProceed() {
       if (!isAssetReleaseEnabled) {
         alert("Rilis aset sedang dinonaktifkan oleh admin.");
@@ -403,12 +396,19 @@
 
       checkReleaseFormCompletion();
       const payBtn = document.getElementById("btnPayServerFee");
+      if (payBtn && payBtn.disabled) return;
+
       const title = document.getElementById("assetTitleInput")?.value.trim() || "Aset";
       const seller = normalizeUsername(document.getElementById("realSellerUsernameInput")?.value || "");
 
       isPaymentInFlight = true;
-      payBtn.disabled = true;
-      payBtn.textContent = "⏳ Memproses Pembayaran 0.2 Pi via Pi SDK...";
+      if (payBtn) {
+        payBtn.disabled = true;
+        payBtn.textContent = "⏳ Memproses Pembayaran 0.2 Pi via Pi SDK...";
+      }
+      applyAssetReleaseLockState();
+
+      const PAYMENT_TIMEOUT_MS = 120000;
 
       try {
         const piUser = await ensurePiAuthenticated();
@@ -417,68 +417,18 @@
           throw new Error("Pi.createPayment tidak tersedia pada Pi SDK.");
         }
 
+        const amountValue = Number(SERVER_FEE_AMOUNT.toFixed(2));
         const paymentData = {
-          amount: SERVER_FEE_AMOUNT,
-          memo: `Biaya Server Rilis Aset (0.2 Pi) - ${title.slice(0, 28)}`,
+          amount: amountValue,
+          memo: `Biaya Server Rilis Aset (${amountValue} Pi) - ${title.slice(0, 25)}`,
           metadata: {
             purpose: "asset_release_server_fee",
-            feePi: SERVER_FEE_AMOUNT,
+            feePi: amountValue,
             payerUsername: normalizeUsername(piUser.username),
             sellerUsername: seller,
             timestamp: Date.now()
           }
         };
-
-        const paymentCallbacks = {
-          onReadyForServerApproval: async (paymentId) => {
-            try {
-              await supabaseClient.from("pi_payments").upsert(
-                {
-                  payment_id: paymentId,
-                  amount: SERVER_FEE_AMOUNT,
-                  purpose: "asset_release_server_fee",
-                  payer_username: normalizeUsername(piUser.username),
-                  seller_username: seller,
-                  status: "ready_for_approval",
-                  updated_at: new Date().toISOString()
-                },
-                { onConflict: "payment_id" }
-              );
-            } catch (err) {
-              console.warn("Server approval record warning:", err.message);
-            }
-          },
-          onReadyForServerCompletion: async (paymentId, txid) => {
-            try {
-              await supabaseClient.from("pi_payments").upsert(
-                {
-                  payment_id: paymentId,
-                  txid: txid,
-                  amount: SERVER_FEE_AMOUNT,
-                  purpose: "asset_release_server_fee",
-                  payer_username: normalizeUsername(piUser.username),
-                  seller_username: seller,
-                  status: "completed",
-                  completed_at: new Date().toISOString()
-                },
-                { onConflict: "payment_id" }
-              );
-            } catch (err) {
-              console.warn("Server completion record warning:", err.message);
-            }
-          },
-          onCancel: (_paymentId) => {
-            throw new Error("Pembayaran 0.2 Pi dibatalkan.");
-          },
-          onError: (error, _payment) => {
-            throw new Error(error?.message || "Terjadi kesalahan pada pembayaran Pi SDK.");
-          }
-        };
-
-        cons
-          
-        
-        const PAYMENT_TIMEOUT_MS = 90000;
 
         const completedPayment = await new Promise((resolve, reject) => {
           let isSettled = false;
@@ -509,40 +459,66 @@
             const maybePromise = window.Pi.createPayment(paymentData, {
               onReadyForServerApproval: async (paymentId) => {
                 try {
-                  await paymentCallbacks.onReadyForServerApproval(paymentId);
+                  await supabaseClient.from("pi_payments").upsert(
+                    {
+                      payment_id: paymentId,
+                      amount: amountValue,
+                      purpose: "asset_release_server_fee",
+                      payer_username: normalizeUsername(piUser.username),
+                      seller_username: seller,
+                      status: "ready_for_approval",
+                      updated_at: new Date().toISOString()
+                    },
+                    { onConflict: "payment_id" }
+                  );
                 } catch (cbErr) {
-                  console.warn("onReadyForServerApproval non-blocking warning:", cbErr);
+                  console.warn("onReadyForServerApproval warning:", cbErr?.message || cbErr);
                 }
               },
               onReadyForServerCompletion: async (paymentId, txid) => {
                 try {
-                  await paymentCallbacks.onReadyForServerCompletion(paymentId, txid);
+                  await supabaseClient.from("pi_payments").upsert(
+                    {
+                      payment_id: paymentId,
+                      txid: txid || null,
+                      amount: amountValue,
+                      purpose: "asset_release_server_fee",
+                      payer_username: normalizeUsername(piUser.username),
+                      seller_username: seller,
+                      status: "completed",
+                      completed_at: new Date().toISOString()
+                    },
+                    { onConflict: "payment_id" }
+                  );
                 } catch (cbErr) {
-                  console.warn("onReadyForServerCompletion non-blocking warning:", cbErr);
+                  console.warn("onReadyForServerCompletion warning:", cbErr?.message || cbErr);
                 }
-                settleResolve({ identifier: paymentId, txid });
+                settleResolve({ identifier: paymentId, txid: txid || null });
               },
               onCancel: (_paymentId) => {
                 settleReject(new Error("Pembayaran 0.2 Pi dibatalkan oleh pengguna."));
               },
               onError: (error, payment) => {
-                settleReject(
-                  new Error(
-                    error?.message || payment?.status || "Gagal memproses pembayaran 0.2 Pi."
-                  )
-                );
+                const detail =
+                  error?.message ||
+                  (typeof error === "string" ? error : "") ||
+                  payment?.status ||
+                  "Gagal memproses pembayaran 0.2 Pi di Pi SDK.";
+                settleReject(new Error(detail));
               }
             });
 
             if (maybePromise && typeof maybePromise.then === "function") {
-              maybePromise.then((res) => {
-                if (res && (res.identifier || res.txid)) {
-                  settleResolve({
-                    identifier: res.identifier || `pi_${Date.now()}`,
-                    txid: res.txid || null
-                  });
-                }
-              }).catch(settleReject);
+              maybePromise
+                .then((res) => {
+                  if (res && (res.identifier || res.txid)) {
+                    settleResolve({
+                      identifier: res.identifier || `pi_${Date.now()}`,
+                      txid: res.txid || null
+                    });
+                  }
+                })
+                .catch(settleReject);
             }
           } catch (syncErr) {
             settleReject(syncErr);
@@ -567,7 +543,7 @@
 
         if (isPiBrowserMissing) {
           alert(
-            "⚠️ Pembayaran Pi SDK hanya dapat berjalan penuh di dalam Pi Browser. Jika Anda sedang menguji di browser biasa, buka tautan ini di Pi Browser."
+            "⚠️ Pembayaran Pi SDK hanya dapat berjalan penuh di dalam Pi Browser. Buka tautan ini di Pi Browser."
           );
         } else {
           alert("❌ Pembayaran gagal: " + msg);
@@ -578,6 +554,7 @@
           payBtn.disabled = false;
           payBtn.textContent = "💳 Bayar 0.2 Pi (Biaya Server)";
         }
+        applyAssetReleaseLockState();
         checkReleaseFormCompletion();
       }
     }
