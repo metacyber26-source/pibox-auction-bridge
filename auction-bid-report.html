@@ -493,35 +493,35 @@
         const scheduleInfo = this.formatTimeRange(this.schedule);
         const sessionWindow = this.getSessionWindowMs(this.schedule);
 
-        // Compute active bidders during the open auction session across all valid per-asset bids
-        const activeSessionBidders = new Set();
+        // Compute all unique bidders and total bid frequency across all auction assets
+        const allAuctionBidders = new Set();
         let totalValidBidFrequency = 0;
 
         this.auctions.forEach((asset) => {
           const assetBidders = this.extractAssetBidHistory(asset);
           assetBidders.forEach((b) => {
             totalValidBidFrequency += b.bidCount;
-            if (this.isTimestampInActiveSession(b.lastTimestamp, sessionWindow)) {
-              activeSessionBidders.add(b.username.toLowerCase());
-            }
+            allAuctionBidders.add(b.username.toLowerCase());
           });
         });
 
-        // Include active session bid logs directly if timestamped within the open session window
+        this.assetReports.forEach((row) => {
+          const user = this.normalizeUsername(row.username ?? row.bidder);
+          const amount = parseFloat(row.bid_amount ?? row.last_bid_amount ?? 0) || 0;
+          if (user && amount > 0) allAuctionBidders.add(user.toLowerCase());
+        });
+
         this.bids.forEach((row) => {
           const user = this.normalizeUsername(row.bidder ?? row.username ?? row.user);
           const amount = parseFloat(row.bid_amount ?? row.amount ?? row.price ?? 0) || 0;
-          if (!user || amount <= 0) return;
-          if (this.isTimestampInActiveSession(row.created_at || row.updated_at, sessionWindow)) {
-            activeSessionBidders.add(user.toLowerCase());
-          }
+          if (user && amount > 0) allAuctionBidders.add(user.toLowerCase());
         });
 
         document.getElementById("reportDocId").innerText = `DOC-ID: RPT-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, "0")}`;
         document.getElementById("reportGeneratedAt").innerText = `Updated: ${new Date().toLocaleString("en-US")} WIB`;
         document.getElementById("metaAuctionDate").innerText = scheduleInfo.dateStr;
         document.getElementById("metaAuctionTimeRange").innerText = scheduleInfo.timeStr;
-        document.getElementById("metaTotalBidders").innerText = `${activeSessionBidders.size} Users`;
+        document.getElementById("metaTotalBidders").innerText = `${allAuctionBidders.size} Users`;
         document.getElementById("metaTotalBidFrequency").innerText = `${totalValidBidFrequency}x Bids`;
         document.getElementById("metaTotalAssets").innerText = `${targetAssets.length} Assets`;
 
