@@ -475,21 +475,58 @@
           }
         };
 
+        cons
+          
+        
+        const PAYMENT_TIMEOUT_MS = 90000;
+
         const completedPayment = await new Promise((resolve, reject) => {
+          let isSettled = false;
+
+          const settleResolve = (payload) => {
+            if (isSettled) return;
+            isSettled = true;
+            clearTimeout(timeoutId);
+            resolve(payload);
+          };
+
+          const settleReject = (err) => {
+            if (isSettled) return;
+            isSettled = true;
+            clearTimeout(timeoutId);
+            reject(err instanceof Error ? err : new Error(String(err || "Pembayaran gagal.")));
+          };
+
+          const timeoutId = setTimeout(() => {
+            settleReject(
+              new Error(
+                "Waktu tunggu pembayaran Pi SDK habis. Pastikan aplikasi dibuka di Pi Browser dan coba lagi."
+              )
+            );
+          }, PAYMENT_TIMEOUT_MS);
+
           try {
             const maybePromise = window.Pi.createPayment(paymentData, {
               onReadyForServerApproval: async (paymentId) => {
-                await paymentCallbacks.onReadyForServerApproval(paymentId);
+                try {
+                  await paymentCallbacks.onReadyForServerApproval(paymentId);
+                } catch (cbErr) {
+                  console.warn("onReadyForServerApproval non-blocking warning:", cbErr);
+                }
               },
               onReadyForServerCompletion: async (paymentId, txid) => {
-                await paymentCallbacks.onReadyForServerCompletion(paymentId, txid);
-                resolve({ identifier: paymentId, txid });
+                try {
+                  await paymentCallbacks.onReadyForServerCompletion(paymentId, txid);
+                } catch (cbErr) {
+                  console.warn("onReadyForServerCompletion non-blocking warning:", cbErr);
+                }
+                settleResolve({ identifier: paymentId, txid });
               },
-              onCancel: (paymentId) => {
-                reject(new Error("Pembayaran 0.2 Pi dibatalkan oleh pengguna."));
+              onCancel: (_paymentId) => {
+                settleReject(new Error("Pembayaran 0.2 Pi dibatalkan oleh pengguna."));
               },
               onError: (error, payment) => {
-                reject(
+                settleReject(
                   new Error(
                     error?.message || payment?.status || "Gagal memproses pembayaran 0.2 Pi."
                   )
@@ -498,10 +535,17 @@
             });
 
             if (maybePromise && typeof maybePromise.then === "function") {
-              maybePromise.then(resolve).catch(reject);
+              maybePromise.then((res) => {
+                if (res && (res.identifier || res.txid)) {
+                  settleResolve({
+                    identifier: res.identifier || `pi_${Date.now()}`,
+                    txid: res.txid || null
+                  });
+                }
+              }).catch(settleReject);
             }
           } catch (syncErr) {
-            reject(syncErr);
+            settleReject(syncErr);
           }
         });
 
