@@ -663,6 +663,9 @@
           .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => {
             this.loadAllData();
           })
+          .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => {
+            this.loadAllData();
+          })
           .on("postgres_changes", { event: "*", schema: "public", table: "auction_bids" }, () => {
             this.loadAllData();
           })
@@ -680,10 +683,22 @@
         await this.loadAllData();
         this.setupRealtimeSync();
 
+        try {
+          if (typeof BroadcastChannel !== "undefined") {
+            if (this.broadcastChannel) {
+              try { this.broadcastChannel.close(); } catch (_) {}
+            }
+            this.broadcastChannel = new BroadcastChannel("pibox_asset_bid_report_sync_v1");
+            this.broadcastChannel.onmessage = () => {
+              this.loadAllData();
+            };
+          }
+        } catch (_) {}
+
         if (this.refreshTimer) clearInterval(this.refreshTimer);
         this.refreshTimer = setInterval(() => {
           if (!document.hidden) this.loadAllData();
-        }, 5000);
+        }, 4000);
 
         document.addEventListener("visibilitychange", () => {
           if (!document.hidden) {
@@ -695,8 +710,10 @@
         window.addEventListener("storage", (event) => {
           if (
             event.key === "nusantara_cached_auctions" ||
+            event.key === "pibox_asset_bid_reports_v1" ||
             event.key === "pibox_bidder_frequency_cache_v1" ||
             event.key === "pibox_bid_history_cache_v1" ||
+            event.key === "pibox_live_bid_sync_v1" ||
             event.key === "pibox_active_session_v1"
           ) {
             this.checkAdminVisibility();
