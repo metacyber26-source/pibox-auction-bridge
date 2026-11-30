@@ -1,318 +1,849 @@
 <!DOCTYPE html>
 <html lang="id">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Rekapitulasi Laporan Lelang Per Sesi - NFT Global Market</title>
-<!-- Tailwind CSS CDN -->
-<script src="https://cdn.tailwindcss.com"></script>
-<!-- Supabase JS Client -->
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<style>
-body {
-background-color: #0b0f17;
-color: #f3f4f6;
-font-family: system-ui, -apple-system, sans-serif;
-}
-.custom-scrollbar::-webkit-scrollbar { width: 4px; }
-.custom-scrollbar::-webkit-scrollbar-track { background: #111827; }
-.custom-scrollbar::-webkit-scrollbar-thumb { background: #374151; border-radius: 4px; }
-</style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Laporan Pertanggungjawaban Pelaksanaan Lelang - PiBox Bridge</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    body {
+      background-color: #0b0f17;
+      color: #f3f4f6;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    .custom-scrollbar::-webkit-scrollbar { width: 5px; height: 5px; }
+    .custom-scrollbar::-webkit-scrollbar-track { background: #111827; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #374151; border-radius: 4px; }
+    @media print {
+      body { background: #ffffff !important; color: #111827 !important; }
+      .no-print { display: none !important; }
+      .print-card { background: #ffffff !important; border: 1px solid #d1d5db !important; color: #111827 !important; box-shadow: none !important; }
+      .print-text-dark { color: #111827 !important; }
+    }
+  </style>
 </head>
-<body class="p-4 sm:p-8 flex flex-col items-center min-h-screen">
-<div class="w-full max-w-2xl bg-gray-900 border border-gray-800 rounded-2xl shadow-2xl overflow-hidden p-5 space-y-6">
-<!-- Header -->
-<div class="flex justify-between items-center border-b border-gray-800 pb-4">
-<div>
-<h1 class="text-base sm:text-lg font-bold text-yellow-400">📊 Laporan Lelang Per Sesi On-Chain</h1>
-<p class="text-[11px] text-gray-400">Format Waktu Sesi: YYYY-MM-DD / hh:mm:ss</p>
-</div>
-<a href="index.html" class="bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs font-semibold px-3 py-1.5 rounded-xl transition">
-← Kembali ke Market
-</a>
-</div>
+<body class="min-h-screen p-3 sm:p-5 flex flex-col items-center">
 
-<!-- Filter Sesi Lelang & Tombol Generate -->
-<div class="bg-gray-950 p-4 rounded-xl border border-gray-800 flex flex-col gap-3">
-<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-<div>
-<label class="block text-xs text-gray-400 font-semibold mb-1">Mulai Sesi Lelang:</label>
-<input type="datetime-local" id="filterStartInput" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2.5 text-xs text-yellow-400 focus:outline-none focus:border-yellow-500 font-mono">
-</div>
-<div>
-<label class="block text-xs text-gray-400 font-semibold mb-1">Akhir Sesi Lelang:</label>
-<input type="datetime-local" id="filterEndInput" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2.5 text-xs text-yellow-400 focus:outline-none focus:border-yellow-500 font-mono">
-</div>
-</div>
-<div class="flex items-end pt-1">
-<button onclick="fetchAndGenerateReport()" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold px-5 py-2.5 rounded-xl text-xs transition shadow cursor-pointer">
-🔍 Generate Laporan Sesi Lelang
-</button>
-</div>
-</div>
+  <!-- ACCESS DENIED OVERLAY (STRICT ADMIN GUARD) -->
+  <div id="accessDeniedScreen" class="hidden w-full max-w-md bg-gray-900 border border-red-500/50 rounded-2xl p-6 text-center space-y-4 shadow-2xl mt-10">
+    <div class="w-14 h-14 mx-auto rounded-full bg-red-950 border border-red-500/40 flex items-center justify-center text-2xl">⛔</div>
+    <h1 class="text-base font-extrabold text-red-400 uppercase tracking-wider">Akses Ditolak (Admin Only)</h1>
+    <p class="text-xs text-gray-300 leading-relaxed">
+      Dokumen <strong>Laporan Pertanggungjawaban Pelaksanaan Lelang & Keuangan (Pi Coin)</strong> bersifat rahasia dan hanya dapat diakses oleh Administrator terverifikasi.
+    </p>
+    <p id="deniedUserInfo" class="text-[11px] font-mono text-gray-400 bg-gray-950 p-2 rounded-lg border border-gray-800">Akun aktif: Tidak terdeteksi</p>
+    <a href="index.html" class="inline-block w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-extrabold py-2.5 px-4 rounded-xl text-xs transition shadow">
+      ← Kembali ke Halaman Utama
+    </a>
+  </div>
 
-<!-- Kontainer Hasil Rekapitulasi -->
-<div id="reportResultContainer" class="space-y-4 hidden">
-<!-- Kartu Ringkasan Metrik Utama -->
-<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-<div class="bg-gray-950 border border-gray-800 p-3 rounded-xl">
-<p class="text-[10px] text-gray-400">Total Aset Sesi</p>
-<p id="statTotalAssets" class="text-base font-bold text-yellow-400">0</p>
-</div>
-<div class="bg-gray-950 border border-gray-800 p-3 rounded-xl">
-<p class="text-[10px] text-gray-400">Total Penawar</p>
-<p id="statTotalBuyers" class="text-base font-bold text-blue-400">0</p>
-</div>
-<div class="bg-gray-950 border border-gray-800 p-3 rounded-xl">
-<p class="text-[10px] text-gray-400">Aset Terjual</p>
-<p id="statWinningBuyers" class="text-base font-bold text-emerald-400">0</p>
-</div>
-<div class="bg-gray-950 border border-gray-800 p-3 rounded-xl">
-<p class="text-[10px] text-gray-400">Total Volume Pi</p>
-<p id="statTotalPi" class="text-base font-bold text-purple-400">0 Pi</p>
-</div>
-</div>
+  <!-- MAIN ADMIN REPORT CONTAINER -->
+  <div id="adminReportMainContainer" class="hidden w-full max-w-5xl space-y-4">
 
-<!-- Detail Teks Laporan & Keuangan -->
-<div class="bg-gray-950 border border-gray-800 rounded-xl p-4 space-y-3">
-<h3 class="text-xs font-bold text-gray-200 uppercase tracking-wider border-b border-gray-800 pb-2">Detail Sesi, Jam, Tanggal & Jumlah Penawar</h3>
-<div id="reportDetailText" class="font-mono text-[11px] text-gray-300 whitespace-pre-wrap max-h-80 overflow-y-auto custom-scrollbar p-2 bg-gray-900 rounded-lg">
-Memuat data sesi...
-</div>
-</div>
+    <!-- Top Navigation & Control Bar -->
+    <div class="no-print bg-gray-900 border border-gray-800 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xl">
+      <div class="flex items-center gap-2.5">
+        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+        <div>
+          <h1 class="text-xs sm:text-sm font-extrabold text-yellow-400 uppercase tracking-wider">Laporan Pertanggungjawaban Lelang & Keuangan Pi</h1>
+          <p class="text-[10px] text-gray-400">Administrator: <span id="activeAdminBadge" class="text-emerald-400 font-mono font-bold">-</span> • Sinkronisasi Real-Time</p>
+        </div>
+      </div>
 
-<!-- Tombol Aksi Ekspor -->
-<div class="flex flex-col sm:flex-row gap-2 pt-2">
-<button onclick="copyReportText()" class="flex-1 bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold py-2.5 rounded-xl text-xs transition shadow flex items-center justify-center gap-1.5 cursor-pointer">
-📋 Salin Laporan Sesi ke Clipboard
-</button>
-<button onclick="downloadReportHTML()" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2.5 rounded-xl text-xs transition shadow flex items-center justify-center gap-1.5 cursor-pointer">
-🌐 Download Laporan Sesi (HTML Format)
-</button>
-</div>
-</div>
+      <div class="flex flex-wrap items-center gap-2">
+        <input type="month" id="reportPeriodInput" onchange="refreshAccountabilityReport()" class="bg-gray-950 border border-gray-700 rounded-xl px-3 py-1.5 text-xs text-yellow-400 font-mono focus:outline-none focus:border-yellow-500">
+        <button type="button" onclick="refreshAccountabilityReport()" class="bg-gray-800 hover:bg-gray-700 text-gray-200 font-bold px-3 py-1.5 rounded-xl text-xs transition cursor-pointer">🔄 Segarkan</button>
+        <button type="button" onclick="exportReportToPDF()" class="bg-red-600 hover:bg-red-500 text-white font-bold px-3 py-1.5 rounded-xl text-xs transition shadow cursor-pointer">📄 Export PDF</button>
+        <button type="button" onclick="downloadReportSnapshotHTML()" class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-3 py-1.5 rounded-xl text-xs transition shadow cursor-pointer">🌐 Unduh HTML</button>
+        <button type="button" onclick="saveAuditSnapshotToSupabase()" id="btnSaveSnapshot" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-1.5 rounded-xl text-xs transition shadow cursor-pointer">💾 Arsipkan ke DB</button>
+        <a href="index.html" class="bg-gray-950 hover:bg-gray-800 border border-gray-800 text-gray-300 font-bold px-3 py-1.5 rounded-xl text-xs transition">← Beranda</a>
+      </div>
+    </div>
 
-<div id="reportLoadingState" class="text-center py-12 text-gray-500 text-xs">
-Silakan tentukan rentang waktu sesi lelang, lalu klik "Generate Laporan Sesi Lelang".
-</div>
-</div>
+    <!-- Kop Laporan Resmi -->
+    <div class="print-card bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl space-y-2">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-gray-800 pb-3 gap-2">
+        <div>
+          <span class="text-[10px] font-bold uppercase tracking-widest text-purple-400">NFT GLOBAL MARKET & AUCTION ENGINE • PIBOX BRIDGE</span>
+          <h2 class="print-text-dark text-base sm:text-lg font-black text-white mt-0.5">BERITA ACARA & LAPORAN PERTANGGUNGJAWABAN PELAKSANAAN LELANG</h2>
+        </div>
+        <div class="text-left sm:text-right text-[11px] font-mono text-gray-400">
+          <p>Periode Laporan: <span id="headerPeriodLabel" class="text-yellow-400 font-bold">-</span></p>
+          <p>Waktu Cetak: <span id="headerGeneratedAt">-</span></p>
+          <p>No. Dokumen: <span id="headerDocRef" class="text-emerald-400">-</span></p>
+        </div>
+      </div>
+      <p class="text-xs text-gray-300 leading-relaxed">
+        Dokumen ini memuat pertanggungjawaban operasional penyelenggaraan lelang aset, partisipasi peserta (penjual & penawar), penyelesaian sengketa/status listing, serta pembukuan arus kas keuangan berbasis <strong>Pi Coin (π)</strong> termasuk biaya server (0.2 Pi), dana jaminan (35 Pi), biaya administrasi/gas fee pengembalian (1 Pi), dan volume transaksi lelang.
+      </p>
+    </div>
 
-<!-- Script Supabase & Sistem Logika Terintegrasi di Balik Layar -->
-<script>
-const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co"; 
-const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
-let supabaseClient = null;
+    <!-- BAGIAN I: RINGKASAN KEUANGAN PI COIN (LEDGER SUMMARY) -->
+    <div class="print-card bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl space-y-3">
+      <h3 class="text-xs font-extrabold text-yellow-400 uppercase tracking-wider border-b border-gray-800 pb-2">
+        I. Ikhtisar Keuangan & Pembukuan Pi Coin (π)
+      </h3>
 
-// Sistem Penjaga & Pengaman Logika di Belakang Layar (Otonom & Konsisten)
-const _SystemGuardianCoreEngine = {
-  version: "10.0.0-autonomous-session-engine",
-  formatDateTime: function(isoString) {
-    if (!isoString) return "-";
-    const d = new Date(isoString);
-    if (isNaN(d.getTime())) return isoString;
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const hh = String(d.getHours()).padStart(2, '0');
-    const min = String(d.getMinutes()).padStart(2, '0');
-    const ss = String(d.getSeconds()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd} / ${hh}:${min}:${ss}`;
-  },
-  extractDateAndHour: function(isoString) {
-    if (!isoString) return { date: "-", time: "-" };
-    const d = new Date(isoString);
-    if (isNaN(d.getTime())) return { date: "-", time: "-" };
-    const date = d.toISOString().split('T')[0];
-    const time = d.toTimeString().split(' ')[0];
-    return { date, time };
-  },
-  auditSessionBiddersData: function(auctionItem) {
-    let biddersMap = {};
-    let totalBidsCount = 0;
-    if (auctionItem.bids_history && Array.isArray(auctionItem.bids_history)) {
-      auctionItem.bids_history.forEach(b => {
-        const usr = b.username || b.user || 'Unknown';
-        if (!biddersMap[usr]) {
-          biddersMap[usr] = { count: 0, lastBid: 0 };
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-3">
+          <p class="text-[10px] text-gray-400">Pendapatan Biaya Server (0.2 π)</p>
+          <p id="kpiServerFeeRevenue" class="text-base font-black text-emerald-400 font-mono mt-1">0.00 π</p>
+          <p id="kpiServerFeeCount" class="text-[10px] text-gray-500 mt-0.5">0 transaksi terverifikasi</p>
+        </div>
+
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-3">
+          <p class="text-[10px] text-gray-400">Dana Jaminan Tertahan (Escrow)</p>
+          <p id="kpiActiveCollateral" class="text-base font-black text-amber-400 font-mono mt-1">0.00 π</p>
+          <p id="kpiCollateralHolders" class="text-[10px] text-gray-500 mt-0.5">Pembeli & Penjual aktif</p>
+        </div>
+
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-3">
+          <p class="text-[10px] text-gray-400">Jaminan Dikembalikan & Fee Gas</p>
+          <p id="kpiRefundedAmount" class="text-base font-black text-purple-400 font-mono mt-1">0.00 π</p>
+          <p id="kpiAdminGasFee" class="text-[10px] text-emerald-400 mt-0.5">Fee Admin/Gas (1 π): 0.00 π</p>
+        </div>
+
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-3">
+          <p class="text-[10px] text-gray-400">Total Volume Transaksi Lelang</p>
+          <p id="kpiTotalAuctionVolume" class="text-base font-black text-cyan-400 font-mono mt-1">0.00 π</p>
+          <p id="kpiVolumeBreakdown" class="text-[10px] text-gray-500 mt-0.5">Market: 0 π | P2P: 0 π</p>
+        </div>
+      </div>
+
+      <!-- Tabel Neraca Arus Kas Pi Coin -->
+      <div class="overflow-x-auto border border-gray-800 rounded-xl">
+        <table class="w-full text-left text-xs text-gray-300 border-collapse">
+          <thead class="bg-gray-950 text-gray-400 uppercase text-[10px] border-b border-gray-800">
+            <tr>
+              <th class="p-2.5">Pos Keuangan Pi Coin</th>
+              <th class="p-2.5">Keterangan Akuntansi</th>
+              <th class="p-2.5 text-right">Debit / Masuk (π)</th>
+              <th class="p-2.5 text-right">Kredit / Keluar (π)</th>
+              <th class="p-2.5 text-right">Saldo Bersih (π)</th>
+            </tr>
+          </thead>
+          <tbody id="financialLedgerTableBody" class="divide-y divide-gray-800 bg-gray-900/60 font-mono text-[11px]">
+            <tr><td colspan="5" class="p-4 text-center text-gray-500">Menghitung neraca Pi Coin...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- BAGIAN II: PERTANGGUNGJAWABAN OPERASIONAL & PARTISIPASI LELANG -->
+    <div class="print-card bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl space-y-3">
+      <h3 class="text-xs font-extrabold text-yellow-400 uppercase tracking-wider border-b border-gray-800 pb-2">
+        II. Statistik Pelaksanaan Lelang & Partisipasi Pengguna
+      </h3>
+
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center text-xs">
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-2.5">
+          <p class="text-[10px] text-gray-400">Total Aset Masuk</p>
+          <p id="statTotalAssets" class="text-sm font-black text-white font-mono mt-0.5">0</p>
+        </div>
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-2.5">
+          <p class="text-[10px] text-gray-400">Lelang Aktif / Selesai</p>
+          <p id="statActiveEndedAssets" class="text-sm font-black text-emerald-400 font-mono mt-0.5">0 / 0</p>
+        </div>
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-2.5">
+          <p class="text-[10px] text-gray-400">Pending / Dibatalkan</p>
+          <p id="statPendingCancelledAssets" class="text-sm font-black text-amber-400 font-mono mt-0.5">0 / 0</p>
+        </div>
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-2.5">
+          <p class="text-[10px] text-gray-400">Penjual / Penawar Unik</p>
+          <p id="statUniqueParticipants" class="text-sm font-black text-cyan-400 font-mono mt-0.5">0 / 0</p>
+        </div>
+        <div class="bg-gray-950 border border-gray-800 rounded-xl p-2.5">
+          <p class="text-[10px] text-gray-400">Total Frekuensi Bid</p>
+          <p id="statTotalBidFrequency" class="text-sm font-black text-purple-400 font-mono mt-0.5">0x</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- BAGIAN III: RINCIAN OBJEK LELANG & HASIL PENAWARAN -->
+    <div class="print-card bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-2">
+        <h3 class="text-xs font-extrabold text-yellow-400 uppercase tracking-wider">
+          III. Rincian Pelaksanaan Lelang Per Aset
+        </h3>
+        <input type="text" id="assetTableSearch" oninput="renderAssetReportTable()" placeholder="Filter aset / penjual / pemenang..." class="no-print bg-gray-950 border border-gray-800 rounded-lg px-2.5 py-1 text-[11px] text-white focus:outline-none focus:border-yellow-500">
+      </div>
+
+      <div class="overflow-x-auto border border-gray-800 rounded-xl max-h-80 custom-scrollbar">
+        <table class="w-full text-left text-[11px] text-gray-300 border-collapse">
+          <thead class="bg-gray-950 text-gray-400 uppercase text-[9px] border-b border-gray-800 sticky top-0 z-10">
+            <tr>
+              <th class="p-2.5">No</th>
+              <th class="p-2.5">Nama Aset & Kategori</th>
+              <th class="p-2.5">Penjual</th>
+              <th class="p-2.5">Penawar Tertinggi / Pemenang</th>
+              <th class="p-2.5 text-right">Harga Awal (π)</th>
+              <th class="p-2.5 text-right">Harga Akhir (π)</th>
+              <th class="p-2.5 text-center">Jalur</th>
+              <th class="p-2.5 text-center">Status</th>
+            </tr>
+          </thead>
+          <tbody id="assetDetailTableBody" class="divide-y divide-gray-800 bg-gray-900/50">
+            <tr><td colspan="8" class="p-4 text-center text-gray-500">Memuat rincian aset...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- BAGIAN IV: MUTASI DANA JAMINAN & LOG PEMBAYARAN PI -->
+    <div class="print-card bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl space-y-3">
+      <h3 class="text-xs font-extrabold text-yellow-400 uppercase tracking-wider border-b border-gray-800 pb-2">
+        IV. Log Mutasi Jaminan (35 Pi), Pengembalian (34 Pi) & Fee Server (0.2 Pi)
+      </h3>
+
+      <div class="overflow-x-auto border border-gray-800 rounded-xl max-h-72 custom-scrollbar">
+        <table class="w-full text-left text-[11px] text-gray-300 border-collapse">
+          <thead class="bg-gray-950 text-gray-400 uppercase text-[9px] border-b border-gray-800 sticky top-0 z-10">
+            <tr>
+              <th class="p-2.5">Waktu</th>
+              <th class="p-2.5">Username</th>
+              <th class="p-2.5">Jenis Transaksi</th>
+              <th class="p-2.5 text-right">Nominal (π)</th>
+              <th class="p-2.5">Keterangan / Memo / TxID</th>
+            </tr>
+          </thead>
+          <tbody id="depositLogTableBody" class="divide-y divide-gray-800 bg-gray-900/50 font-mono text-[10px]">
+            <tr><td colspan="5" class="p-4 text-center text-gray-500">Memuat log transaksi keuangan...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- BAGIAN V: CATATAN EVALUASI & PENGESAHAN ADMIN -->
+    <div class="print-card bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl space-y-4">
+      <h3 class="text-xs font-extrabold text-yellow-400 uppercase tracking-wider border-b border-gray-800 pb-2">
+        V. Catatan Evaluasi, Kendala & Pengesahan Pertanggungjawaban
+      </h3>
+
+      <div class="space-y-2">
+        <label class="block text-[11px] font-semibold text-gray-300">Catatan Evaluasi & Tindak Lanjut Pengelola Lelang:</label>
+        <textarea id="adminEvaluationNotes" rows="3" placeholder="Tuliskan catatan kendala teknis, penyelesaian sengketa P2P, atau rekomendasi periode berikutnya..." class="w-full bg-gray-950 border border-gray-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-yellow-500"></textarea>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-gray-800 text-center text-xs">
+        <div class="bg-gray-950/70 border border-gray-800 rounded-xl p-3 space-y-6">
+          <p class="text-[10px] text-gray-400 uppercase">Disusun Oleh (System Admin)</p>
+          <div>
+            <p id="signAdminName" class="font-bold text-yellow-400 font-mono">@Ful21</p>
+            <p class="text-[10px] text-gray-500">Administrator Sistem & Lelang</p>
+          </div>
+        </div>
+        <div class="bg-gray-950/70 border border-gray-800 rounded-xl p-3 space-y-6">
+          <p class="text-[10px] text-gray-400 uppercase">Diverifikasi Keuangan (Bendahara)</p>
+          <div>
+            <p class="font-bold text-emerald-400 font-mono">@SIREP74</p>
+            <p class="text-[10px] text-gray-500">Bendahara & Pengawas Escrow Pi</p>
+          </div>
+        </div>
+        <div class="bg-gray-950/70 border border-gray-800 rounded-xl p-3 space-y-6">
+          <p class="text-[10px] text-gray-400 uppercase">Diketahui Oleh (Ketua Umum)</p>
+          <div>
+            <p class="font-bold text-purple-400 font-mono">@Muhammadefendi123</p>
+            <p class="text-[10px] text-gray-500">Ketua Pelaksana Lelang</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
+    const supabaseClient = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+
+    const ADMIN_USERNAMES = ["Ful21", "s9t9munah"];
+    const SERVER_FEE_UNIT_PI = 0.2;
+    const COLLATERAL_UNIT_PI = 35.0;
+    const REFUND_ADMIN_FEE_PI = 1.0;
+
+    let currentVerifiedAdmin = "";
+    let reportState = {
+      period: new Date().toISOString().slice(0, 7),
+      auctions: [],
+      buyers: [],
+      depositsLog: [],
+      piPayments: [],
+      bidderFrequencies: [],
+      assetBidReports: [],
+      metrics: {}
+    };
+
+    function sanitizeHTML(str) {
+      if (str === null || str === undefined) return "";
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    function normalizeUsername(raw) {
+      return String(raw || "").trim().replace(/^@+/, "");
+    }
+
+    function isAuthorizedAdmin(username) {
+      const clean = normalizeUsername(username).toLowerCase();
+      if (!clean) return false;
+      return ADMIN_USERNAMES.some(adm => adm.toLowerCase() === clean);
+    }
+
+    function resolveAuthenticatedAdmin() {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = params.get("user") || params.get("username") || "";
+
+      let fromSessionGuard = "";
+      try {
+        const raw = localStorage.getItem("pibox_active_session_v1") || sessionStorage.getItem("pibox_active_session_v1");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          fromSessionGuard = parsed?.username || "";
         }
-        biddersMap[usr].count += 1;
-        biddersMap[usr].lastBid = Math.max(biddersMap[usr].lastBid, parseFloat(b.amount || 0));
-        totalBidsCount++;
+      } catch (_) {}
+
+      const fromStorage =
+        localStorage.getItem("pibox_username") ||
+        localStorage.getItem("pi_username") ||
+        sessionStorage.getItem("pibox_username") ||
+        "";
+
+      const candidates = [fromQuery, fromSessionGuard, fromStorage]
+        .map(normalizeUsername)
+        .filter(Boolean);
+
+      for (const candidate of candidates) {
+        if (isAuthorizedAdmin(candidate)) {
+          return ADMIN_USERNAMES.find(a => a.toLowerCase() === candidate.toLowerCase()) || candidate;
+        }
+      }
+      return candidates[0] || "";
+    }
+
+    function enforceAdminAccessGate() {
+      const detectedUser = resolveAuthenticatedAdmin();
+      const deniedScreen = document.getElementById("accessDeniedScreen");
+      const mainContainer = document.getElementById("adminReportMainContainer");
+
+      if (!isAuthorizedAdmin(detectedUser)) {
+        if (mainContainer) mainContainer.classList.add("hidden");
+        if (deniedScreen) {
+          deniedScreen.classList.remove("hidden");
+          const infoEl = document.getElementById("deniedUserInfo");
+          if (infoEl) {
+            infoEl.innerText = `Akun aktif: ${detectedUser ? "@" + detectedUser : "Belum Login / Tamu"}`;
+          }
+        }
+        return false;
+      }
+
+      currentVerifiedAdmin = detectedUser;
+      if (deniedScreen) deniedScreen.classList.add("hidden");
+      if (mainContainer) mainContainer.classList.remove("hidden");
+
+      const badgeEl = document.getElementById("activeAdminBadge");
+      const signEl = document.getElementById("signAdminName");
+      if (badgeEl) badgeEl.innerText = `@${currentVerifiedAdmin}`;
+      if (signEl) signEl.innerText = `@${currentVerifiedAdmin}`;
+      return true;
+    }
+
+    function isWithinSelectedPeriod(dateStr, periodYYYYMM) {
+      if (!dateStr) return true;
+      const dt = new Date(dateStr);
+      if (Number.isNaN(dt.getTime())) return true;
+      const yyyy = dt.getFullYear();
+      const mm = String(dt.getMonth() + 1).padStart(2, "0");
+      return `${yyyy}-${mm}` === periodYYYYMM;
+    }
+
+    async function fetchAllReportSources() {
+      if (!supabaseClient) return;
+
+      const [
+        auctionsRes,
+        buyersRes,
+        depositsLogRes,
+        piPaymentsRes,
+        bidFreqRes,
+        bidReportsRes
+      ] = await Promise.all([
+        supabaseClient.from("auctions").select("*").order("created_at", { ascending: false }).limit(500),
+        supabaseClient.from("buyers").select("*").order("username", { ascending: true }).limit(500),
+        supabaseClient.from("auction_deposits_log").select("*").order("created_at", { ascending: false }).limit(500),
+        supabaseClient.from("pi_payments").select("*").order("updated_at", { ascending: false }).limit(500),
+        supabaseClient.from("auction_bidder_frequencies").select("*").order("sequence_number", { ascending: true }).limit(500),
+        supabaseClient.from("asset_bid_reports").select("*").order("updated_at", { ascending: false }).limit(500)
+      ]);
+
+      reportState.auctions = Array.isArray(auctionsRes.data) ? auctionsRes.data : [];
+      reportState.buyers = Array.isArray(buyersRes.data) ? buyersRes.data : [];
+      reportState.depositsLog = Array.isArray(depositsLogRes.data) ? depositsLogRes.data : [];
+      reportState.piPayments = Array.isArray(piPaymentsRes.data) ? piPaymentsRes.data : [];
+      reportState.bidderFrequencies = Array.isArray(bidFreqRes.data) ? bidFreqRes.data : [];
+      reportState.assetBidReports = Array.isArray(bidReportsRes.data) ? bidReportsRes.data : [];
+    }
+
+    function computeAccountabilityMetrics() {
+      const period = reportState.period;
+      const periodAuctions = reportState.auctions.filter(a => isWithinSelectedPeriod(a.created_at, period));
+      const periodDeposits = reportState.depositsLog.filter(d => isWithinSelectedPeriod(d.created_at, period));
+      const periodPiPayments = reportState.piPayments.filter(p => isWithinSelectedPeriod(p.completed_at || p.updated_at || p.created_at, period));
+
+      let marketVolume = 0;
+      let p2pVolume = 0;
+      let activeCount = 0;
+      let endedCount = 0;
+      let pendingCount = 0;
+      let cancelledCount = 0;
+      const sellersSet = new Set();
+      const biddersSet = new Set();
+
+      periodAuctions.forEach(ast => {
+        const st = String(ast.status || "active").toLowerCase();
+        if (st === "active") activeCount++;
+        else if (st === "finished" || st === "ended") endedCount++;
+        else if (st === "pending") pendingCount++;
+        else if (st === "cancelled") cancelledCount++;
+
+        if (ast.seller) sellersSet.add(normalizeUsername(ast.seller).toLowerCase());
+        if (ast.highest_bidder) biddersSet.add(normalizeUsername(ast.highest_bidder).toLowerCase());
+
+        const finalPrice = parseFloat(ast.highest_bid || ast.reserve_price || 0) || 0;
+        const mode = String(ast.transaction_mode || "p2p").toLowerCase();
+        if (st !== "cancelled") {
+          if (mode === "market") marketVolume += finalPrice;
+          else p2pVolume += finalPrice;
+        }
       });
-    } else if (auctionItem.highest_bidder) {
-      const usr = auctionItem.highest_bidder;
-      biddersMap[usr] = { count: 1, lastBid: parseFloat(auctionItem.highest_bid || auctionItem.reserve_price || 0) };
-      totalBidsCount = 1;
+
+      const completedFeePayments = periodPiPayments.filter(p => String(p.status || "").toLowerCase() === "completed");
+      const uniqueFirstBidPairs = new Set(
+        reportState.assetBidReports
+          .filter(r => isWithinSelectedPeriod(r.updated_at || r.created_at, period) && r.server_fee_paid)
+          .map(r => `${r.auction_id}:${normalizeUsername(r.username).toLowerCase()}`)
+      );
+
+      const estimatedReleaseCount = periodAuctions.length;
+      const serverFeeTxCount = Math.max(
+        completedFeePayments.length,
+        estimatedReleaseCount + uniqueFirstBidPairs.size
+      );
+      const serverFeeRevenue = completedFeePayments.length > 0
+        ? completedFeePayments.reduce((acc, p) => acc + (parseFloat(p.amount) || SERVER_FEE_UNIT_PI), 0)
+        : Number((serverFeeTxCount * SERVER_FEE_UNIT_PI).toFixed(2));
+
+      let activeEscrowBalance = 0;
+      let activeBuyerHolders = 0;
+      let activeSellerHolders = 0;
+
+      reportState.buyers.forEach(b => {
+        const bBal = parseFloat(b.buyer_deposit_balance ?? 0) || 0;
+        const sBal = parseFloat(b.seller_deposit_balance ?? 0) || 0;
+        const totBal = parseFloat(b.deposit_balance ?? 0) || 0;
+        if (bBal > 0 || sBal > 0) {
+          activeEscrowBalance += (bBal + sBal);
+          if (bBal > 0) activeBuyerHolders++;
+          if (sBal > 0) activeSellerHolders++;
+        } else if (totBal > 0) {
+          activeEscrowBalance += totBal;
+          activeBuyerHolders++;
+        }
+      });
+
+      const collateralDepositsIn = periodDeposits
+        .filter(d => String(d.type || "").includes("collateral") || String(d.type || "") === "deposit")
+        .reduce((sum, d) => sum + (parseFloat(d.amount) || 0), 0);
+
+      const withdrawalLogs = periodDeposits.filter(d => String(d.type || "").toLowerCase().includes("withdraw") || String(d.type || "").toLowerCase().includes("refund"));
+      const refundedTotalPi = withdrawalLogs.reduce((sum, d) => sum + (parseFloat(d.amount) || 0), 0);
+      const adminGasFeeRevenue = Number((withdrawalLogs.length * REFUND_ADMIN_FEE_PI).toFixed(2));
+
+      const totalBidFreq = reportState.bidderFrequencies.reduce((sum, f) => sum + (parseInt(f.ok_clicks, 10) || 0), 0);
+      reportState.bidderFrequencies.forEach(f => {
+        if (f.username) biddersSet.add(normalizeUsername(f.username).toLowerCase());
+      });
+
+      reportState.metrics = {
+        periodAuctions,
+        periodDeposits,
+        marketVolume: Number(marketVolume.toFixed(2)),
+        p2pVolume: Number(p2pVolume.toFixed(2)),
+        totalAuctionVolume: Number((marketVolume + p2pVolume).toFixed(2)),
+        activeCount,
+        endedCount,
+        pendingCount,
+        cancelledCount,
+        uniqueSellers: sellersSet.size,
+        uniqueBidders: biddersSet.size,
+        totalBidFreq,
+        serverFeeTxCount,
+        serverFeeRevenue: Number(serverFeeRevenue.toFixed(2)),
+        activeEscrowBalance: Number(activeEscrowBalance.toFixed(2)),
+        activeBuyerHolders,
+        activeSellerHolders,
+        collateralDepositsIn: Number(collateralDepositsIn.toFixed(2)),
+        refundedTotalPi: Number(refundedTotalPi.toFixed(2)),
+        refundCount: withdrawalLogs.length,
+        adminGasFeeRevenue
+      };
     }
-    const uniqueBiddersCount = Object.keys(biddersMap).length;
-    return { biddersMap, totalBidsCount, uniqueBiddersCount };
-  }
-};
 
-try {
-  if (window.supabase) {
-    supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  }
-} catch (e) {
-  console.error("Supabase Init Error:", e);
-}
+    function renderAccountabilityUI() {
+      const m = reportState.metrics;
+      const nowStr = new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) + " WIB";
 
-document.addEventListener("DOMContentLoaded", () => {
-  const now = new Date();
-  const oneHourAgo = new Date(now.getTime() - (60 * 60 * 1000));
+      document.getElementById("headerPeriodLabel").innerText = reportState.period;
+      document.getElementById("headerGeneratedAt").innerText = nowStr;
+      document.getElementById("headerDocRef").innerText = `LPJ-PIBOX-${reportState.period.replace("-", "")}`;
 
-  const formatInputDate = (d) => {
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const hh = String(d.getHours()).padStart(2, '0');
-    const min = String(d.getMinutes()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
-  };
+      document.getElementById("kpiServerFeeRevenue").innerText = `${m.serverFeeRevenue.toFixed(2)} π`;
+      document.getElementById("kpiServerFeeCount").innerText = `${m.serverFeeTxCount} transaksi (0.2 π/trx)`;
 
-  document.getElementById('filterStartInput').value = formatInputDate(oneHourAgo);
-  document.getElementById('filterEndInput').value = formatInputDate(now);
-  fetchAndGenerateReport();
-});
+      document.getElementById("kpiActiveCollateral").innerText = `${m.activeEscrowBalance.toFixed(2)} π`;
+      document.getElementById("kpiCollateralHolders").innerText = `${m.activeBuyerHolders} Pembeli • ${m.activeSellerHolders} Penjual`;
 
-async function fetchAndGenerateReport() {
-  if (!supabaseClient) {
-    alert("Koneksi Supabase belum siap.");
-    return;
-  }
+      document.getElementById("kpiRefundedAmount").innerText = `${m.refundedTotalPi.toFixed(2)} π`;
+      document.getElementById("kpiAdminGasFee").innerText = `Fee Admin/Gas (1 π): ${m.adminGasFeeRevenue.toFixed(2)} π (${m.refundCount} klaim)`;
 
-  const startVal = document.getElementById('filterStartInput').value;
-  const endVal = document.getElementById('filterEndInput').value;
+      document.getElementById("kpiTotalAuctionVolume").innerText = `${m.totalAuctionVolume.toFixed(2)} π`;
+      document.getElementById("kpiVolumeBreakdown").innerText = `Market: ${m.marketVolume.toFixed(2)} π | P2P: ${m.p2pVolume.toFixed(2)} π`;
 
-  if (!startVal || !endVal) {
-    alert("Harap tentukan rentang tanggal dan waktu sesi awal serta akhir.");
-    return;
-  }
+      const totalPlatformNetIncome = Number((m.serverFeeRevenue + m.adminGasFeeRevenue).toFixed(2));
+      const ledgerBody = document.getElementById("financialLedgerTableBody");
+      ledgerBody.innerHTML = `
+        <tr>
+          <td class="p-2.5 font-sans font-bold text-white">1. Biaya Server Lelang (0.2 π)</td>
+          <td class="p-2.5 font-sans text-gray-400">Rilis aset baru & bid pertama per aset (${m.serverFeeTxCount}x)</td>
+          <td class="p-2.5 text-right text-emerald-400">+${m.serverFeeRevenue.toFixed(2)}</td>
+          <td class="p-2.5 text-right text-gray-500">0.00</td>
+          <td class="p-2.5 text-right text-emerald-400 font-bold">${m.serverFeeRevenue.toFixed(2)}</td>
+        </tr>
+        <tr>
+          <td class="p-2.5 font-sans font-bold text-white">2. Potongan Admin & Gas Fee Refund (1 π)</td>
+          <td class="p-2.5 font-sans text-gray-400">Biaya administrasi pengembalian jaminan (${m.refundCount} klaim)</td>
+          <td class="p-2.5 text-right text-emerald-400">+${m.adminGasFeeRevenue.toFixed(2)}</td>
+          <td class="p-2.5 text-right text-gray-500">0.00</td>
+          <td class="p-2.5 text-right text-emerald-400 font-bold">${totalPlatformNetIncome.toFixed(2)}</td>
+        </tr>
+        <tr>
+          <td class="p-2.5 font-sans font-bold text-white">3. Dana Jaminan Peserta (Escrow 35 π)</td>
+          <td class="p-2.5 font-sans text-gray-400">Setoran jaminan masuk periode ini vs pengembalian</td>
+          <td class="p-2.5 text-right text-amber-400">+${m.collateralDepositsIn.toFixed(2)}</td>
+          <td class="p-2.5 text-right text-red-400">-${m.refundedTotalPi.toFixed(2)}</td>
+          <td class="p-2.5 text-right text-amber-300 font-bold">${m.activeEscrowBalance.toFixed(2)}</td>
+        </tr>
+        <tr>
+          <td class="p-2.5 font-sans font-bold text-white">4. Settlement Transaksi Lelang (Market)</td>
+          <td class="p-2.5 font-sans text-gray-400">Nilai transaksi jalur Platform / Market</td>
+          <td class="p-2.5 text-right text-cyan-400">+${m.marketVolume.toFixed(2)}</td>
+          <td class="p-2.5 text-right text-gray-500">0.00</td>
+          <td class="p-2.5 text-right text-cyan-400 font-bold">${m.marketVolume.toFixed(2)}</td>
+        </tr>
+        <tr>
+          <td class="p-2.5 font-sans font-bold text-white">5. Transaksi Direct P2P (Non-Custodial)</td>
+          <td class="p-2.5 font-sans text-gray-400">Penyelesaian langsung antara Pemenang & Penjual</td>
+          <td class="p-2.5 text-right text-indigo-400">${m.p2pVolume.toFixed(2)}</td>
+          <td class="p-2.5 text-right text-indigo-400">${m.p2pVolume.toFixed(2)}</td>
+          <td class="p-2.5 text-right text-gray-400">0.00 (P2P)</td>
+        </tr>
+        <tr class="bg-gray-950 font-extrabold text-yellow-400">
+          <td colspan="4" class="p-2.5 font-sans text-right uppercase">Total Pendapatan Bersih Operasional Platform (Pi Coin):</td>
+          <td class="p-2.5 text-right text-sm">${totalPlatformNetIncome.toFixed(2)} π</td>
+        </tr>
+      `;
 
-  const startDateTimeStr = new Date(startVal).toISOString();
-  const endDateTimeStr = new Date(endVal).toISOString();
+      document.getElementById("statTotalAssets").innerText = String(m.periodAuctions.length);
+      document.getElementById("statActiveEndedAssets").innerText = `${m.activeCount} / ${m.endedCount}`;
+      document.getElementById("statPendingCancelledAssets").innerText = `${m.pendingCount} / ${m.cancelledCount}`;
+      document.getElementById("statUniqueParticipants").innerText = `${m.uniqueSellers} / ${m.uniqueBidders}`;
+      document.getElementById("statTotalBidFrequency").innerText = `${m.totalBidFreq}x`;
 
-  document.getElementById('reportLoadingState').classList.remove('hidden');
-  document.getElementById('reportLoadingState').innerText = "Sistem memproses rekapitulasi data sesi lelang...";
-  document.getElementById('reportResultContainer').classList.add('hidden');
-
-  try {
-    const { data: auctions, error: auctionErr } = await supabaseClient
-      .from('auctions')
-      .select('*')
-      .gte('created_at', startDateTimeStr)
-      .lte('created_at', endDateTimeStr);
-
-    if (auctionErr) throw auctionErr;
-
-    const { data: buyers, error: buyerErr } = await supabaseClient
-      .from('buyers')
-      .select('*');
-
-    if (buyerErr) {
-      console.warn("Tabel buyers tidak ditemukan:", buyerErr.message);
+      renderAssetReportTable();
+      renderDepositLogTable();
     }
 
-    const relevantAuctions = auctions || [];
-    let totalAssetsCount = relevantAuctions.length;
-    let successSoldAssetsCount = 0;
-    let totalPiVolume = 0;
-    let systemDevInflow = 0;
-    const uniqueParticipantsSet = new Set();
-    const winningBiddersSet = new Set();
-    let formattedAuctionsReport = "";
+    function renderAssetReportTable() {
+      const tbody = document.getElementById("assetDetailTableBody");
+      if (!tbody) return;
+      const filterText = (document.getElementById("assetTableSearch")?.value || "").toLowerCase().trim();
+      const rows = (reportState.metrics.periodAuctions || []).filter(ast => {
+        if (!filterText) return true;
+        return (
+          String(ast.title || "").toLowerCase().includes(filterText) ||
+          String(ast.seller || "").toLowerCase().includes(filterText) ||
+          String(ast.highest_bidder || "").toLowerCase().includes(filterText)
+        );
+      });
 
-    relevantAuctions.forEach((item, idx) => {
-      const isFinished = item.status === 'finished' || item.status === 'ended';
-      const finalPrice = parseFloat(item.highest_bid || item.reserve_price || 0);
-      if (isFinished || item.highest_bidder) {
-        successSoldAssetsCount++;
-        totalPiVolume += finalPrice;
-        if (item.highest_bidder) {
-          winningBiddersSet.add(item.highest_bidder);
+      if (rows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" class="p-4 text-center text-gray-500">Tidak ada data pelaksanaan lelang pada periode ini.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = rows.map((ast, idx) => {
+        const reserve = parseFloat(ast.reserve_price || 0).toFixed(2);
+        const highest = parseFloat(ast.highest_bid || ast.reserve_price || 0).toFixed(2);
+        const winner = ast.highest_bidder ? `@${sanitizeHTML(normalizeUsername(ast.highest_bidder))}` : "-";
+        const seller = `@${sanitizeHTML(normalizeUsername(ast.seller || "-"))}`;
+        const mode = String(ast.transaction_mode || "p2p").toUpperCase();
+        const status = String(ast.status || "active").toUpperCase();
+
+        return `
+          <tr class="hover:bg-gray-800/40 transition">
+            <td class="p-2.5 font-mono text-gray-400">${idx + 1}</td>
+            <td class="p-2.5">
+              <div class="font-bold text-white">${sanitizeHTML(ast.title || "Untitled")}</div>
+              <div class="text-[9px] text-gray-400 font-mono">ID: ${sanitizeHTML(String(ast.id || "-").slice(0, 8))} • ${sanitizeHTML(ast.category || "-")}</div>
+            </td>
+            <td class="p-2.5 font-mono text-yellow-400">${seller}</td>
+            <td class="p-2.5 font-mono text-emerald-400 font-bold">${winner}</td>
+            <td class="p-2.5 text-right font-mono text-gray-300">${reserve}</td>
+            <td class="p-2.5 text-right font-mono text-cyan-400 font-bold">${highest}</td>
+            <td class="p-2.5 text-center"><span class="px-1.5 py-0.5 rounded bg-gray-800 text-[9px] font-bold">${sanitizeHTML(mode)}</span></td>
+            <td class="p-2.5 text-center"><span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] font-bold">${sanitizeHTML(status)}</span></td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function renderDepositLogTable() {
+      const tbody = document.getElementById("depositLogTableBody");
+      if (!tbody) return;
+
+      const combinedLogs = [];
+
+      (reportState.metrics.periodDeposits || []).forEach(d => {
+        combinedLogs.push({
+          time: d.created_at || "",
+          username: normalizeUsername(d.username || "-"),
+          type: String(d.type || "deposit").toUpperCase(),
+          amount: parseFloat(d.amount || 0).toFixed(2),
+          memo: d.memo || "-"
+        });
+      });
+
+      reportState.piPayments
+        .filter(p => isWithinSelectedPeriod(p.completed_at || p.updated_at || p.created_at, reportState.period))
+        .forEach(p => {
+          combinedLogs.push({
+            time: p.completed_at || p.updated_at || p.created_at || "",
+            username: normalizeUsername(p.payer_username || "-"),
+            type: `SERVER_FEE (${String(p.status || "").toUpperCase()})`,
+            amount: parseFloat(p.amount || 0.2).toFixed(2),
+            memo: `PaymentID: ${p.payment_id || "-"} | TxID: ${p.txid || "-"}`
+          });
+        });
+
+      combinedLogs.sort((a, b) => new Date(b.time || 0).getTime() - new Date(a.time || 0).getTime());
+
+      if (combinedLogs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-gray-500">Belum ada catatan mutasi keuangan Pi Coin pada periode ini.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = combinedLogs.map(item => `
+        <tr class="hover:bg-gray-800/40">
+          <td class="p-2.5 text-gray-400">${item.time ? new Date(item.time).toLocaleString("id-ID") : "-"}</td>
+          <td class="p-2.5 text-yellow-400 font-bold">@${sanitizeHTML(item.username)}</td>
+          <td class="p-2.5 text-emerald-300">${sanitizeHTML(item.type)}</td>
+          <td class="p-2.5 text-right text-white font-bold">${item.amount} π</td>
+          <td class="p-2.5 text-gray-400">${sanitizeHTML(item.memo)}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function refreshAccountabilityReport() {
+      if (!enforceAdminAccessGate()) return;
+      const periodInput = document.getElementById("reportPeriodInput");
+      if (periodInput && periodInput.value) {
+        reportState.period = periodInput.value;
+      }
+      await fetchAllReportSources();
+      computeAccountabilityMetrics();
+      renderAccountabilityUI();
+    }
+
+    async function saveAuditSnapshotToSupabase() {
+      if (!enforceAdminAccessGate() || !supabaseClient) return;
+      const btn = document.getElementById("btnSaveSnapshot");
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = "⏳ Menyimpan...";
+      }
+
+      try {
+        const m = reportState.metrics;
+        const notes = document.getElementById("adminEvaluationNotes")?.value.trim() || "";
+        const payload = {
+          report_period: reportState.period,
+          generated_by: currentVerifiedAdmin,
+          total_assets: m.periodAuctions.length,
+          active_assets: m.activeCount,
+          ended_assets: m.endedCount,
+          pending_assets: m.pendingCount,
+          cancelled_assets: m.cancelledCount,
+          unique_sellers: m.uniqueSellers,
+          unique_bidders: m.uniqueBidders,
+          total_bid_frequency: m.totalBidFreq,
+          server_fee_revenue_pi: m.serverFeeRevenue,
+          active_escrow_pi: m.activeEscrowBalance,
+          refunded_collateral_pi: m.refundedTotalPi,
+          admin_gas_fee_pi: m.adminGasFeeRevenue,
+          market_volume_pi: m.marketVolume,
+          p2p_volume_pi: m.p2pVolume,
+          total_volume_pi: m.totalAuctionVolume,
+          evaluation_notes: notes,
+          report_snapshot: {
+            metrics: m,
+            notes,
+            archivedAt: new Date().toISOString()
+          },
+          updated_at: new Date().toISOString()
+        };
+
+        const { error } = await supabaseClient
+          .from("auction_accountability_reports")
+          .upsert([payload], { onConflict: "report_period" });
+
+        if (error) throw error;
+        alert(`✅ Laporan Pertanggungjawaban Periode ${reportState.period} berhasil diarsipkan ke Supabase!`);
+      } catch (err) {
+        alert("Gagal menyimpan arsip laporan: " + (err?.message || err));
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = "💾 Arsipkan ke DB";
         }
       }
-      systemDevInflow += finalPrice;
+    }
 
-      const auditResult = _SystemGuardianCoreEngine.auditSessionBiddersData(item);
-      Object.keys(auditResult.biddersMap).forEach(usr => uniqueParticipantsSet.add(usr));
-
-      const statusLabel = (item.status || 'active').toUpperCase();
-      const dateTimeInfo = _SystemGuardianCoreEngine.extractDateAndHour(item.created_at);
-
-      formattedAuctionsReport += `${idx + 1}. [${statusLabel}] ${item.title || 'Nusantara NFT'}\n`;
-      formattedAuctionsReport += ` - Tanggal Sesi : ${dateTimeInfo.date}\n`;
-      formattedAuctionsReport += ` - Jam Sesi     : ${dateTimeInfo.time}\n`;
-      formattedAuctionsReport += ` - Penjual      : @${item.seller || '-'}\n`;
-      formattedAuctionsReport += ` - Harga Awal   : ${item.reserve_price || 0} Pi\n`;
-      formattedAuctionsReport += ` - Harga Akhir  : ${finalPrice} Pi\n`;
-      formattedAuctionsReport += ` - Pemenang     : ${item.highest_bidder ? '@' + item.highest_bidder : 'Belum ada'}\n`;
-      formattedAuctionsReport += ` - Jumlah Penawar: ${auditResult.uniqueBiddersCount} Orang (${auditResult.totalBidsCount} Total Bids)\n`;
-      formattedAuctionsReport += ` - Detail Penawar:\n`;
-
-      if (Object.keys(auditResult.biddersMap).length === 0) {
-        formattedAuctionsReport += `   * Belum ada peserta yang menawar pada sesi ini.\n`;
-      } else {
-        Object.entries(auditResult.biddersMap).forEach(([bUser, bData]) => {
-          formattedAuctionsReport += `   -> @${bUser} | Frekuensi: ${bData.count}x | Tawaran Terakhir: ${bData.lastBid} Pi\n`;
-        });
+    function exportReportToPDF() {
+      if (!enforceAdminAccessGate()) return;
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        window.print();
+        return;
       }
-      formattedAuctionsReport += `\n`;
-    });
 
-    const totalBuyersCount = (buyers || []).length;
-    const sessionParticipantsCount = uniqueParticipantsSet.size;
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const m = reportState.metrics;
+      const notes = document.getElementById("adminEvaluationNotes")?.value.trim() || "Tidak ada catatan tambahan.";
 
-    let reportStr = `========================================\n`;
-    reportStr += `📊 LAPORAN LELANG PER SESI ON-CHAIN\n`;
-    reportStr += `========================================\n`;
-    reportStr += `⏱️ Mulai Sesi   : ${_SystemGuardianCoreEngine.formatDateTime(startDateTimeStr)}\n`;
-    reportStr += `⏱️ S/d Sesi     : ${_SystemGuardianCoreEngine.formatDateTime(endDateTimeStr)}\n`;
-    reportStr += `📦 Total Aset   : ${totalAssetsCount} Aset\n`;
-    reportStr += `🛒 Aset Terjual : ${successSoldAssetsCount} Aset\n`;
-    reportStr += `👥 Total Penawar: ${sessionParticipantsCount} Penawar Unik (Dari ${totalBuyersCount} Total Buyer)\n`;
-    reportStr += `🏆 Pemenang     : ${winningBiddersSet.size} Pemenang Unik\n`;
-    reportStr += `💰 Total Volume : ${totalPiVolume.toFixed(2)} Pi\n`;
-    reportStr += `----------------------------------------\n`;
-    reportStr += `🟢 KEUANGAN & VALIDASI SESI:\n`;
-    reportStr += ` - Arus Masuk Gateway : ${systemDevInflow.toFixed(2)} Pi\n`;
-    reportStr += ` - Status Logika Sesi : 100% Konsisten & Terjaga\n`;
-    reportStr += `----------------------------------------\n\n`;
-    reportStr += `📋 RINCIAN JAM, TANGGAL & PENAWAR TIAP ASET:\n`;
-    reportStr += formattedAuctionsReport;
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 34, "F");
+      doc.setTextColor(234, 179, 8);
+      doc.setFontSize(14);
+      doc.text("LAPORAN PERTANGGUNGJAWABAN PELAKSANAAN LELANG", 14, 15);
+      doc.setFontSize(9);
+      doc.setTextColor(203, 213, 225);
+      doc.text(`PiBox Multi-Asset Auction Bridge | Periode: ${reportState.period} | Admin: @${currentVerifiedAdmin}`, 14, 23);
+      doc.text(`Dicetak: ${new Date().toLocaleString("id-ID")} WIB`, 14, 29);
 
-    document.getElementById('statTotalAssets').innerText = totalAssetsCount;
-    document.getElementById('statTotalBuyers').innerText = sessionParticipantsCount;
-    document.getElementById('statWinningBuyers').innerText = successSoldAssetsCount;
-    document.getElementById('statTotalPi').innerText = `${totalPiVolume.toFixed(2)} Pi`;
-    document.getElementById('reportDetailText').innerText = reportStr;
-    window.generatedReportText = reportStr;
+      let y = 44;
+      doc.setTextColor(17, 24, 39);
+      doc.setFontSize(11);
+      doc.text("I. RINGKASAN KEUANGAN PI COIN (PI)", 14, y);
+      y += 7;
+      doc.setFontSize(9.5);
+      const financeLines = [
+        `• Pendapatan Biaya Server (0.2 Pi/trx)       : ${m.serverFeeRevenue.toFixed(2)} Pi (${m.serverFeeTxCount} transaksi)`,
+        `• Pendapatan Potongan Admin/Gas Fee (1 Pi)  : ${m.adminGasFeeRevenue.toFixed(2)} Pi (${m.refundCount} pengembalian)`,
+        `• Total Pendapatan Bersih Operasional       : ${(m.serverFeeRevenue + m.adminGasFeeRevenue).toFixed(2)} Pi`,
+        `• Saldo Dana Jaminan Tertahan (Escrow)      : ${m.activeEscrowBalance.toFixed(2)} Pi`,
+        `• Total Jaminan Dikembalikan (Cash Back)    : ${m.refundedTotalPi.toFixed(2)} Pi`,
+        `• Volume Transaksi Lelang (Market / P2P)    : ${m.marketVolume.toFixed(2)} Pi / ${m.p2pVolume.toFixed(2)} Pi (Total: ${m.totalAuctionVolume.toFixed(2)} Pi)`
+      ];
+      financeLines.forEach(line => {
+        doc.text(line, 16, y);
+        y += 6;
+      });
 
-    document.getElementById('reportLoadingState').classList.add('hidden');
-    document.getElementById('reportResultContainer').classList.remove('hidden');
-  } catch (err) {
-    document.getElementById('reportLoadingState').innerText = "Gagal memuat laporan sesi: " + err.message;
-  }
-}
+      y += 4;
+      doc.setFontSize(11);
+      doc.text("II. STATISTIK OPERASIONAL LELANG", 14, y);
+      y += 7;
+      doc.setFontSize(9.5);
+      const opsLines = [
+        `• Total Aset Terdaftar : ${m.periodAuctions.length} Aset (Aktif: ${m.activeCount}, Selesai: ${m.endedCount}, Pending: ${m.pendingCount}, Batal: ${m.cancelledCount})`,
+        `• Partisipan Unik      : ${m.uniqueSellers} Penjual & ${m.uniqueBidders} Penawar`,
+        `• Total Frekuensi Bid  : ${m.totalBidFreq} kali penawaran tercatat`
+      ];
+      opsLines.forEach(line => {
+        doc.text(line, 16, y);
+        y += 6;
+      });
 
-function copyReportText() {
-  const text = window.generatedReportText || '';
-  if (!text) return;
-  navigator.clipboard.writeText(text).then(() => {
-    alert("✅ Laporan sesi berhasil disalin ke clipboard!");
-  });
-}
+      y += 4;
+      doc.setFontSize(11);
+      doc.text("III. CATATAN EVALUASI PENGELOLA", 14, y);
+      y += 6;
+      doc.setFontSize(9);
+      const splitNotes = doc.splitTextToSize(notes, 180);
+      doc.text(splitNotes, 16, y);
+      y += splitNotes.length * 5 + 12;
 
-function downloadReportHTML() {
-  const text = window.generatedReportText || '';
-  const blob = new Blob([`<pre style="font-family:monospace; background:#0b0f17; color:#f3f4f6; padding:20px;">${text}</pre>`], { type: 'text/html' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `Auction-Session-Report.html`;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-</script>
+      doc.setFontSize(9);
+      doc.text(`Admin Sistem: @${currentVerifiedAdmin}`, 16, y);
+      doc.text("Bendahara: @SIREP74", 85, y);
+      doc.text("Ketua Umum: @Muhammadefendi123", 145, y);
+
+      doc.save(`LPJ-Lelang-PiBox-${reportState.period}.pdf`);
+    }
+
+    function downloadReportSnapshotHTML() {
+      if (!enforceAdminAccessGate()) return;
+      const cloneDoc = document.documentElement.cloneNode(true);
+      cloneDoc.querySelectorAll(".no-print").forEach(el => el.remove());
+      const htmlString = "<!DOCTYPE html>\n" + cloneDoc.outerHTML;
+      const blob = new Blob([htmlString], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `LPJ-Lelang-PiBox-${reportState.period}.html`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    function initRealtimeSync() {
+      if (!supabaseClient) return;
+      supabaseClient
+        .channel("admin-lpj-realtime-sync")
+        .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => refreshAccountabilityReport())
+        .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => refreshAccountabilityReport())
+        .on("postgres_changes", { event: "*", schema: "public", table: "auction_deposits_log" }, () => refreshAccountabilityReport())
+        .on("postgres_changes", { event: "*", schema: "public", table: "pi_payments" }, () => refreshAccountabilityReport())
+        .subscribe();
+
+      window.addEventListener("storage", (ev) => {
+        if (ev.key === "pibox_active_session_v1") {
+          if (enforceAdminAccessGate()) refreshAccountabilityReport();
+        }
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && enforceAdminAccessGate()) {
+          refreshAccountabilityReport();
+        }
+      });
+    }
+
+    (async function bootstrapAdminReport() {
+      const periodInput = document.getElementById("reportPeriodInput");
+      if (periodInput) periodInput.value = reportState.period;
+
+      if (!enforceAdminAccessGate()) return;
+      await refreshAccountabilityReport();
+      initRealtimeSync();
+    })();
+  </script>
 </body>
 </html>
