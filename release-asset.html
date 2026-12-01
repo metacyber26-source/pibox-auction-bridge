@@ -401,6 +401,48 @@
       return currentPiUser;
     }
 
+    async function autoLinkPiAccount(forcePrompt = false) {
+      if (isAutoAuthenticatingPi) return currentPiUser;
+
+      const existingUser = detectCurrentUsername();
+      if (existingUser && !forcePrompt) {
+        syncCreatorAccountField(existingUser);
+      }
+
+      isAutoAuthenticatingPi = true;
+      syncCreatorAccountField(existingUser);
+
+      try {
+        const sdkReady = await waitForPiSdk(3000);
+        if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
+          return currentPiUser;
+        }
+
+        const authResult = await window.Pi.authenticate(
+          ["username", "payments"],
+          handleIncompletePiPayment
+        );
+
+        const authenticatedUsername = extractUsernameFromCandidate(authResult?.user);
+        if (authenticatedUsername) {
+          currentPiUser = {
+            ...(authResult.user || {}),
+            username: authenticatedUsername
+          };
+          persistSessionUsername(authenticatedUsername);
+          evaluateAdminStatus();
+          return currentPiUser;
+        }
+      } catch (err) {
+        console.warn("Automatic Pi authentication skipped/pending:", err?.message || err);
+      } finally {
+        isAutoAuthenticatingPi = false;
+        evaluateAdminStatus();
+      }
+
+      return currentPiUser;
+    }
+
 
     function renderAdminToggleButton() {
       const adminBtn = document.getElementById("btnAdminToggleRelease");
