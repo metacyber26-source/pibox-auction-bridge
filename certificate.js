@@ -74,35 +74,13 @@ function updateCertificateUI(data) {
   const closingElem = document.getElementById("closing-time");
   const sellerElem = document.getElementById("seller-username");
   const winnerElem = document.getElementById("winner-username");
+  const primaryImageUrl = mergedData.image_url || mergedData.extra_image_url || "";
   const ssUtama = document.getElementById("ss-utama-img");
-  const ssTambahan = document.getElementById("ss-tambahan-img");
+  const ssUtamaCopy = document.getElementById("ss-utama-img-copy");
 
-  if (refElem) refElem.innerText = `NFT-GM/AUC-CERT/2026/10/${shortId}`;
-  if (assetElem) assetElem.innerText = mergedData.title;
-  if (txElem) txElem.innerText = mergedData.hash;
-
-  const formattedTime = mergedData.created_at
-    ? String(mergedData.created_at).replace("T", " ").substring(0, 19) + " UTC"
-    : "-";
-  if (onchainElem) onchainElem.innerText = formattedTime;
-  if (closingElem) closingElem.innerText = formattedTime;
-
-  if (priceElem) {
-    const priceVal = mergedData.highest_bid ?? mergedData.reserve_price ?? "0";
-    priceElem.innerText = `${priceVal} Pi`;
-  }
-
-  const cleanSeller = normalizeCertUsername(mergedData.seller) || "seller_official";
-  if (sellerElem) sellerElem.innerText = `@${cleanSeller}`;
-
-  const cleanWinner = normalizeCertUsername(mergedData.highest_bidder) || "Pioneer";
-  if (winnerElem) winnerElem.innerText = `@${cleanWinner}`;
-
-  if (ssUtama && mergedData.image_url) {
-    ssUtama.src = mergedData.image_url;
-  }
-  if (ssTambahan && mergedData.extra_image_url) {
-    ssTambahan.src = mergedData.extra_image_url;
+  if (primaryImageUrl) {
+    if (ssUtama) ssUtama.src = primaryImageUrl;
+    if (ssUtamaCopy) ssUtamaCopy.src = primaryImageUrl;
   }
 
   document.title = `Certificate of Authenticity - ${mergedData.title}`;
