@@ -706,69 +706,81 @@
       AuthAccountManager.closeLoginAccountPicker();
     }
 
+    function getActiveUserAccountKey(username) {
+      const cleanUser = AuthAccountManager.normalizeUsername(
+        username ||
+        (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) ||
+        AuthAccountManager.readSession() ||
+        ''
+      );
+      return cleanUser ? `${SAVED_ACCOUNTS_KEY}_${cleanUser.toLowerCase()}` : '';
+    }
+
+    function readPerUserSavedAccounts(username) {
+      const perUserKey = getActiveUserAccountKey(username);
+      if (!perUserKey) return [];
+      try {
+        const parsed = JSON.parse(localStorage.getItem(perUserKey) || '[]');
+        if (!Array.isArray(parsed)) return [];
+        const cleanUser = AuthAccountManager.normalizeUsername(username).toLowerCase();
+        return parsed.filter(item =>
+          item && AuthAccountManager.normalizeUsername(item.username).toLowerCase() === cleanUser
+        );
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function writePerUserSavedAccounts(username, list) {
+      const perUserKey = getActiveUserAccountKey(username);
+      if (!perUserKey) return;
+      try {
+        localStorage.setItem(perUserKey, JSON.stringify(Array.isArray(list) ? list : []));
+      } catch (_) {}
+    }
+
     function renderSavedAccountsList() {
       const container = document.getElementById('savedAccountsContainer');
       const listEl = document.getElementById('savedAccountsList');
       if (!container || !listEl) return;
 
-      let savedAccounts = [];
-      try {
-        const rawSaved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
-        if (Array.isArray(rawSaved)) savedAccounts = rawSaved;
-      } catch (_) {
-        savedAccounts = [];
-      }
+      const activeUsername = AuthAccountManager.normalizeUsername(
+        (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) ||
+        AuthAccountManager.readSession() ||
+        ''
+      );
 
-      const defaultAccounts = [
-        { username: 'Ful21', token: '' },
-        { username: 'Muhammadefendi123', token: '' },
-        { username: 'SIREP74', token: '' },
-        { username: 's9t9munah', token: '' },
-        { username: 'jokocahyono23', token: '' }
-      ];
-
-      const mergedMap = new Map();
-      [...savedAccounts, ...defaultAccounts].forEach(acc => {
-        const cleanU = AuthAccountManager.normalizeUsername(acc && acc.username ? acc.username : '');
-        if (!cleanU) return;
-        const k = cleanU.toLowerCase();
-        if (!mergedMap.has(k)) {
-          mergedMap.set(k, {
-            username: cleanU,
-            token: (acc && acc.token) ? String(acc.token) : ''
-          });
-        }
-      });
-
-      const displayAccounts = Array.from(mergedMap.values());
-      if (displayAccounts.length === 0) {
+      // Show only the current user's own account instead of dumping all accounts.
+      if (!activeUsername || activeUsername.toLowerCase() === 'tamu' || activeUsername.toLowerCase() === 'guest') {
         container.classList.add('hidden');
+        listEl.innerHTML = '';
         return;
       }
 
-      container.classList.remove('hidden');
-      listEl.innerHTML = displayAccounts.map(acc => {
-        const safeUser = SecureShield.sanitizeStrict(acc.username || '');
-        const safeToken = SecureShield.sanitizeStrict(acc.token || '');
-        const isCurrent = authenticatedPiUser &&
-          AuthAccountManager.normalizeUsername(authenticatedPiUser.username).toLowerCase() === safeUser.toLowerCase();
-        const roleBadge = AuthAccountManager.isAdminUser(safeUser) ? 'Admin / Tim Inti' : 'Akun Pengguna';
+      const personalSaved = readPerUserSavedAccounts(activeUsername);
+      const personalAccount = personalSaved.length > 0
+        ? personalSaved[0]
+        : { username: activeUsername, token: '' };
 
-        return `
-          <div class="flex items-center justify-between bg-gray-900 hover:bg-gray-800 border ${isCurrent ? 'border-yellow-400/70' : 'border-emerald-500/30'} rounded-xl p-2.5 transition">
-            <button type="button" onclick="quickLoginWithSavedAccount('${safeUser}', '${safeToken}')" class="flex-1 flex items-center gap-2 text-left cursor-pointer min-w-0">
-              <span class="w-2 h-2 rounded-full flex-shrink-0 ${isCurrent ? 'bg-yellow-400' : 'bg-emerald-400'}"></span>
-              <div class="min-w-0 flex-1">
-                <p class="text-xs font-bold text-white truncate">@${SecureShield.sanitizeHTML(safeUser)} ${isCurrent ? '<span class="text-[9px] text-yellow-400">(Aktif)</span>' : ''}</p>
-                <p class="text-[9px] text-emerald-400 truncate">${roleBadge} • Klik untuk masuk</p>
-              </div>
-            </button>
-            <button type="button" onclick="removeSavedAccount('${safeUser}')" title="Hapus dari perangkat ini" class="text-gray-500 hover:text-red-400 text-xs px-2 py-1 cursor-pointer flex-shrink-0">
-              ✕
-            </button>
-          </div>
-        `;
-      }).join('');
+      const safeUser = SecureShield.sanitizeStrict(personalAccount.username || activeUsername);
+      const safeToken = SecureShield.sanitizeStrict(personalAccount.token || '');
+      const roleBadge = AuthAccountManager.isAdminUser(safeUser) ? 'Admin / Tim Inti' : 'Akun Pengguna';
+
+      container.classList.remove('hidden');
+      listEl.innerHTML = `
+        <div class="flex items-center justify-between bg-gray-900 hover:bg-gray-800 border border-yellow-400/70 rounded-xl p-2.5 transition">
+          <button type="button" onclick="quickLoginWithSavedAccount('${safeUser}', '${safeToken}')" class="flex-1 flex items-center gap-2 text-left cursor-pointer min-w-0">
+            <span class="w-2 h-2 rounded-full flex-shrink-0 bg-yellow-400"></span>
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-bold text-white truncate">@${SecureShield.sanitizeHTML(safeUser)} <span class="text-[9px] text-yellow-400">(Akun Anda)</span></p>
+              <p class="text-[9px] text-emerald-400 truncate">${roleBadge} • Klik untuk masuk cepat</p>
+            </div>
+          </button>
+          <button type="button" onclick="removeSavedAccount('${safeUser}')" title="Hapus dari perangkat ini" class="text-gray-500 hover:text-red-400 text-xs px-2 py-1 cursor-pointer flex-shrink-0">
+            ✕
+          </button>
+        </div>
+      `;
     }
 
     async function processManualLoginSubmit() {
@@ -780,34 +792,38 @@
         return;
       }
 
-      let verifiedDbPass = rawPass;
-      if (rawPass && typeof supabaseClient !== 'undefined' && supabaseClient) {
-        try {
-          const { data: secRecord, error } = await supabaseClient
-            .from('pioneers_security')
-            .select('username, password_hash')
-            .ilike('username', rawUser)
-            .maybeSingle();
-
-          if (!error && secRecord) {
-            if (secRecord.password_hash && secRecord.password_hash !== rawPass) {
-              alert(`Password tidak cocok untuk akun @${rawUser}. Silakan periksa kembali.`);
-              return;
-            }
-            verifiedDbPass = secRecord.password_hash || rawPass;
-          } else if (!error && !secRecord) {
-            await supabaseClient
-              .from('pioneers_security')
-              .insert([{ username: rawUser, password_hash: rawPass }])
-              .catch(() => {});
-          }
-        } catch (_) {}
-      }
-
-      saveAccountToDevice(rawUser, verifiedDbPass);
-      await AuthAccountManager.activateAccount(rawUser, true);
+      // Close modal and activate immediately for fast login flow; verify in background.
+      saveAccountToDevice(rawUser, rawPass);
       AuthAccountManager.closeLoginAccountPicker();
-      alert(`Berhasil masuk sebagai @${rawUser}.`);
+      await AuthAccountManager.activateAccount(rawUser, false);
+
+      if (typeof fetchActiveAuctions === 'function') fetchActiveAuctions();
+      if (typeof checkBuyerStatusInDatabase === 'function') checkBuyerStatusInDatabase(rawUser);
+
+      if (rawPass && typeof supabaseClient !== 'undefined' && supabaseClient) {
+        (async () => {
+          try {
+            const { data: secRecord, error } = await supabaseClient
+              .from('pioneers_security')
+              .select('username, password_hash')
+              .ilike('username', rawUser)
+              .maybeSingle();
+
+            if (!error && secRecord) {
+              if (secRecord.password_hash && secRecord.password_hash !== rawPass) {
+                alert(`Password tidak cocok untuk akun @${rawUser}. Silakan periksa kembali.`);
+                AuthAccountManager.openLoginAccountPicker(true);
+                return;
+              }
+              saveAccountToDevice(rawUser, secRecord.password_hash || rawPass);
+            } else if (!error && !secRecord) {
+              await supabaseClient
+                .from('pioneers_security')
+                .insert([{ username: rawUser, password_hash: rawPass }]);
+            }
+          } catch (_) {}
+        })();
+      }
     }
 
     async function quickLoginWithSavedAccount(username, savedToken) {
@@ -815,31 +831,25 @@
       if (!cleanUser) return;
 
       saveAccountToDevice(cleanUser, savedToken || '');
-      await AuthAccountManager.activateAccount(cleanUser, true);
       AuthAccountManager.closeLoginAccountPicker();
+      await AuthAccountManager.activateAccount(cleanUser, false);
+      if (typeof fetchActiveAuctions === 'function') fetchActiveAuctions();
+      if (typeof checkBuyerStatusInDatabase === 'function') checkBuyerStatusInDatabase(cleanUser);
     }
 
     function saveAccountToDevice(username, token) {
-      let saved = [];
-      try {
-        saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
-      } catch (_) {
-        saved = [];
-      }
-      saved = saved.filter(item => item.username !== username);
-      saved.unshift({ username, token });
-      localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved));
+      const cleanUser = AuthAccountManager.normalizeUsername(username);
+      if (!cleanUser) return;
+      writePerUserSavedAccounts(cleanUser, [{ username: cleanUser, token: token || '' }]);
     }
 
     function removeSavedAccount(username) {
-      let saved = [];
+      const cleanUser = AuthAccountManager.normalizeUsername(username);
+      if (!cleanUser) return;
+      writePerUserSavedAccounts(cleanUser, []);
       try {
-        saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
-      } catch (_) {
-        saved = [];
-      }
-      saved = saved.filter(item => item.username !== username);
-      localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved));
+        localStorage.removeItem(SAVED_ACCOUNTS_KEY);
+      } catch (_) {}
       renderSavedAccountsList();
     }
 
