@@ -731,15 +731,126 @@
     const SAVED_ACCOUNTS_KEY = 'pibox_saved_verified_accounts';
 
     function openSemiAutoLoginModal() {
-      renderSavedAccountsList();
-      const modal = document.getElementById('semiAutoLoginModal');
-      if (modal) modal.classList.remove('hidden');
+      AuthAccountManager.openLoginAccountPicker(true);
     }
 
     function closeSemiAutoLoginModal() {
-      const modal = document.getElementById('semiAutoLoginModal');
-      if (modal) modal.classList.add('hidden');
+      AuthAccountManager.closeLoginAccountPicker();
     }
+
+    function renderSavedAccountsList() {
+      const container = document.getElementById('savedAccountsContainer');
+      const listEl = document.getElementById('savedAccountsList');
+      if (!container || !listEl) return;
+
+      let savedAccounts = [];
+      try {
+        const rawSaved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
+        if (Array.isArray(rawSaved)) savedAccounts = rawSaved;
+      } catch (_) {
+        savedAccounts = [];
+      }
+
+      const defaultAccounts = [
+        { username: 'Ful21', token: '' },
+        { username: 'Muhammadefendi123', token: '' },
+        { username: 'SIREP74', token: '' },
+        { username: 's9t9munah', token: '' },
+        { username: 'jokocahyono23', token: '' }
+      ];
+
+      const mergedMap = new Map();
+      [...savedAccounts, ...defaultAccounts].forEach(acc => {
+        const cleanU = AuthAccountManager.normalizeUsername(acc && acc.username ? acc.username : '');
+        if (!cleanU) return;
+        const k = cleanU.toLowerCase();
+        if (!mergedMap.has(k)) {
+          mergedMap.set(k, {
+            username: cleanU,
+            token: (acc && acc.token) ? String(acc.token) : ''
+          });
+        }
+      });
+
+      const displayAccounts = Array.from(mergedMap.values());
+      if (displayAccounts.length === 0) {
+        container.classList.add('hidden');
+        return;
+      }
+
+      container.classList.remove('hidden');
+      listEl.innerHTML = displayAccounts.map(acc => {
+        const safeUser = SecureShield.sanitizeStrict(acc.username || '');
+        const safeToken = SecureShield.sanitizeStrict(acc.token || '');
+        const isCurrent = authenticatedPiUser &&
+          AuthAccountManager.normalizeUsername(authenticatedPiUser.username).toLowerCase() === safeUser.toLowerCase();
+        const roleBadge = AuthAccountManager.isAdminUser(safeUser) ? 'Admin / Tim Inti' : 'Akun Pengguna';
+
+        return `
+          <div class="flex items-center justify-between bg-gray-900 hover:bg-gray-800 border ${isCurrent ? 'border-yellow-400/70' : 'border-emerald-500/30'} rounded-xl p-2.5 transition">
+            <button type="button" onclick="quickLoginWithSavedAccount('${safeUser}', '${safeToken}')" class="flex-1 flex items-center gap-2 text-left cursor-pointer min-w-0">
+              <span class="w-2 h-2 rounded-full flex-shrink-0 ${isCurrent ? 'bg-yellow-400' : 'bg-emerald-400'}"></span>
+              <div class="min-w-0 flex-1">
+                <p class="text-xs font-bold text-white truncate">@${SecureShield.sanitizeHTML(safeUser)} ${isCurrent ? '<span class="text-[9px] text-yellow-400">(Aktif)</span>' : ''}</p>
+                <p class="text-[9px] text-emerald-400 truncate">${roleBadge} • Klik untuk masuk</p>
+              </div>
+            </button>
+            <button type="button" onclick="removeSavedAccount('${safeUser}')" title="Hapus dari perangkat ini" class="text-gray-500 hover:text-red-400 text-xs px-2 py-1 cursor-pointer flex-shrink-0">
+              ✕
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function processManualLoginSubmit() {
+      const rawUser = AuthAccountManager.normalizeUsername(document.getElementById('manualLoginUsername')?.value || '');
+      const rawPass = (document.getElementById('manualLoginPassword')?.value || '').trim();
+
+      if (!rawUser) {
+        alert('Harap isi Username Pi Network Anda.');
+        return;
+      }
+
+      let verifiedDbPass = rawPass;
+      if (rawPass && typeof supabaseClient !== 'undefined' && supabaseClient) {
+        try {
+          const { data: secRecord, error } = await supabaseClient
+            .from('pioneers_security')
+            .select('username, password_hash')
+            .ilike('username', rawUser)
+            .maybeSingle();
+
+          if (!error && secRecord) {
+            if (secRecord.password_hash && secRecord.password_hash !== rawPass) {
+              alert(`Password tidak cocok untuk akun @${rawUser}. Silakan periksa kembali.`);
+              return;
+            }
+            verifiedDbPass = secRecord.password_hash || rawPass;
+          } else if (!error && !secRecord) {
+            await supabaseClient
+              .from('pioneers_security')
+              .insert([{ username: rawUser, password_hash: rawPass }])
+              .catch(() => {});
+          }
+        } catch (_) {}
+      }
+
+      saveAccountToDevice(rawUser, verifiedDbPass);
+      await AuthAccountManager.activateAccount(rawUser, true);
+      AuthAccountManager.closeLoginAccountPicker();
+      alert(`Berhasil masuk sebagai @${rawUser}.`);
+    }
+
+    async function quickLoginWithSavedAccount(username, savedToken) {
+      const cleanUser = AuthAccountManager.normalizeUsername(username);
+      if (!cleanUser) return;
+
+      saveAccountToDevice(cleanUser, savedToken || '');
+      await AuthAccountManager.activateAccount(cleanUser, true);
+      AuthAccountManager.closeLoginAccountPicker();
+    }
+
 
     function renderSavedAccountsList() {
       const container = document.getElementById('savedAccountsContainer');
