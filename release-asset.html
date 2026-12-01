@@ -419,26 +419,56 @@
       const PI_APPROVE_ENDPOINT = "/api/pi-payment-approve";
       const PI_COMPLETE_ENDPOINT = "/api/pi-payment-complete";
       const PI_CANCEL_ENDPOINT = "/api/pi-payment-cancel";
+      const PI_EDGE_PAYMENT_FUNCTION = `${SUPABASE_URL}/functions/v1/pi-payment-handler`;
 
-      async function notifyBackendPaymentStep(endpoint, payload) {
+      async function notifyBackendPaymentStep(stepAction, primaryEndpoint, payload) {
+        const requestBody = JSON.stringify({ step: stepAction, ...payload });
+
         try {
-          const response = await fetch(endpoint, {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          const response = await fetch(primaryEndpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
+            body: requestBody,
+            signal: controller.signal
           });
+          clearTimeout(timer);
 
-          if (!response.ok) {
-            const errText = await response.text().catch(() => "");
-            return {
-              ok: false,
-              status: response.status,
-              error: errText || `HTTP ${response.status}`
-            };
+          if (response.ok) {
+            const data = await response.json().catch(() => ({}));
+            return { ok: true, via: primaryEndpoint, data };
           }
 
-          const data = await response.json().catch(() => ({}));
-          return { ok: true, data };
+          if (response.status === 404 || response.status === 405) {
+            try {
+              const edgeController = new AbortController();
+              const edgeTimer = setTimeout(() => edgeController.abort(), 8000);
+              const edgeRes = await fetch(PI_EDGE_PAYMENT_FUNCTION, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  apikey: SUPABASE_ANON_KEY,
+                  Authorization: `Bearer ${SUPABASE_ANON_KEY}`
+                },
+                body: requestBody,
+                signal: edgeController.signal
+              });
+              clearTimeout(edgeTimer);
+
+              if (edgeRes.ok) {
+                const edgeData = await edgeRes.json().catch(() => ({}));
+                return { ok: true, via: "supabase_edge_function", data: edgeData };
+              }
+            } catch (_) {}
+          }
+
+          const errText = await response.text().catch(() => "");
+          return {
+            ok: false,
+            status: response.status,
+            error: errText || `HTTP ${response.status}`
+          };
         } catch (netErr) {
           return {
             ok: false,
