@@ -145,51 +145,76 @@
       return "";
     }
 
+    function extractUsernameFromCandidate(rawValue) {
+      if (!rawValue) return "";
+      if (typeof rawValue === "string") {
+        const trimmed = rawValue.trim();
+        if (!trimmed) return "";
+        if (trimmed.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            return extractUsernameFromCandidate(parsed);
+          } catch (_) {}
+        }
+        return normalizeUsername(trimmed);
+      }
+      if (typeof rawValue === "object") {
+        return normalizeUsername(
+          rawValue.username ||
+          rawValue.piUsername ||
+          rawValue.pi_username ||
+          rawValue.user?.username ||
+          rawValue.session?.username ||
+          ""
+        );
+      }
+      return "";
+    }
+
     function readPersistedSessionUsername() {
       const candidateKeys = [
         "pibox_username",
         "pi_username",
         "pibox_active_user",
-        "pibox_session_user"
+        "pibox_session_user",
+        "pibox_current_user",
+        "pi_user",
+        "pibox_session_guard_v1"
       ];
 
       for (const key of candidateKeys) {
         try {
           const localVal = localStorage.getItem(key);
-          if (localVal && localVal.trim()) return normalizeUsername(localVal);
+          const extractedLocal = extractUsernameFromCandidate(localVal);
+          if (extractedLocal) return extractedLocal;
         } catch (_) {}
 
         try {
           const sessionVal = sessionStorage.getItem(key);
-          if (sessionVal && sessionVal.trim()) return normalizeUsername(sessionVal);
+          const extractedSession = extractUsernameFromCandidate(sessionVal);
+          if (extractedSession) return extractedSession;
         } catch (_) {}
       }
-
-      try {
-        const rawSessionGuard =
-          localStorage.getItem("pibox_session_guard_v1") ||
-          sessionStorage.getItem("pibox_session_guard_v1");
-        if (rawSessionGuard) {
-          const parsed = JSON.parse(rawSessionGuard);
-          const guardedUser = parsed?.username || parsed?.user?.username || "";
-          if (guardedUser && String(guardedUser).trim()) {
-            return normalizeUsername(guardedUser);
-          }
-        }
-      } catch (_) {}
 
       return readWindowNameUsername();
     }
 
     function detectCurrentUsername() {
       const queryParams = new URLSearchParams(window.location.search);
-      const fromQuery = queryParams.get("user") || queryParams.get("username");
-      const fromStorage = readPersistedSessionUsername();
-      const fromCreatorInput = document.getElementById("creatorAdminInput")?.value;
-
-      const resolved = normalizeUsername(
-        currentPiUser?.username || fromQuery || fromStorage || fromCreatorInput || "Ful21"
+      const fromQuery = extractUsernameFromCandidate(
+        queryParams.get("user") || queryParams.get("username") || queryParams.get("creator")
       );
+      const fromStorage = readPersistedSessionUsername();
+      const fromCreatorInput = extractUsernameFromCandidate(
+        document.getElementById("creatorAdminInput")?.value
+      );
+
+      const resolved =
+        extractUsernameFromCandidate(currentPiUser) ||
+        fromQuery ||
+        fromStorage ||
+        fromCreatorInput ||
+        "";
 
       if (resolved) {
         try {
@@ -200,7 +225,6 @@
 
       return resolved;
     }
-
 
     function syncCreatorAccountField(username) {
       const creatorInput = document.getElementById("creatorAdminInput");
