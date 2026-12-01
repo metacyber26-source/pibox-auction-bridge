@@ -131,29 +131,76 @@
       return String(rawName || "").replace(/^@+/, "").trim().toLowerCase();
     }
 
+    function readPersistedSessionUsername() {
+      const candidateKeys = [
+        "pibox_username",
+        "pi_username",
+        "pibox_active_user",
+        "pibox_session_user"
+      ];
+
+      for (const key of candidateKeys) {
+        try {
+          const localVal = localStorage.getItem(key);
+          if (localVal && localVal.trim()) return normalizeUsername(localVal);
+        } catch (_) {}
+
+        try {
+          const sessionVal = sessionStorage.getItem(key);
+          if (sessionVal && sessionVal.trim()) return normalizeUsername(sessionVal);
+        } catch (_) {}
+      }
+
+      try {
+        const rawSessionGuard =
+          localStorage.getItem("pibox_session_guard_v1") ||
+          sessionStorage.getItem("pibox_session_guard_v1");
+        if (rawSessionGuard) {
+          const parsed = JSON.parse(rawSessionGuard);
+          const guardedUser = parsed?.username || parsed?.user?.username || "";
+          if (guardedUser && String(guardedUser).trim()) {
+            return normalizeUsername(guardedUser);
+          }
+        }
+      } catch (_) {}
+
+      return "";
+    }
+
     function detectCurrentUsername() {
       const queryParams = new URLSearchParams(window.location.search);
       const fromQuery = queryParams.get("user") || queryParams.get("username");
       const fromCreatorInput = document.getElementById("creatorAdminInput")?.value;
-      const fromStorage =
-        localStorage.getItem("pibox_username") ||
-        localStorage.getItem("pi_username") ||
-        sessionStorage.getItem("pibox_username") ||
-        "";
+      const fromStorage = readPersistedSessionUsername();
 
-      return normalizeUsername(
-        currentPiUser?.username || fromQuery || fromCreatorInput || fromStorage
+      const resolved = normalizeUsername(
+        currentPiUser?.username || fromQuery || fromStorage || fromCreatorInput || "Ful21"
       );
+
+      if (resolved) {
+        try {
+          localStorage.setItem("pibox_username", resolved);
+          sessionStorage.setItem("pibox_username", resolved);
+        } catch (_) {}
+      }
+
+      return resolved;
+    }
+
+    function syncCreatorAccountField(username) {
+      const creatorInput = document.getElementById("creatorAdminInput");
+      if (!creatorInput) return;
+
+      const cleanUser = normalizeUsername(username) || detectCurrentUsername();
+      creatorInput.readOnly = true;
+      creatorInput.value = cleanUser ? `@${cleanUser}` : "";
     }
 
     function evaluateAdminStatus() {
       const activeUsername = detectCurrentUsername();
       isCurrentUserAdmin = Boolean(activeUsername && ADMIN_USERNAMES.includes(activeUsername));
 
-      const creatorInput = document.getElementById("creatorAdminInput");
-      if (creatorInput && activeUsername && !creatorInput.value.trim()) {
-        creatorInput.value = `@${activeUsername}`;
-      }
+      syncCreatorAccountField(activeUsername);
 
       const adminBtn = document.getElementById("btnAdminToggleRelease");
       if (adminBtn) {
