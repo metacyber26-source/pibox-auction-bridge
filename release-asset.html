@@ -525,6 +525,7 @@
           try {
             let approvalDispatched = false;
             let isExpiredPayment = false;
+            let approvalConfirmed = false;
 
             const maybePromise = window.Pi.createPayment(paymentData, {
               onReadyForServerApproval: async (paymentId) => {
@@ -548,13 +549,34 @@
                   console.warn("onReadyForServerApproval log warning:", cbErr?.message || cbErr);
                 }
 
-                const approvalResult = await notifyBackendPaymentStep(PI_APPROVE_ENDPOINT, {
-                  paymentId,
-                  amount: amountValue,
-                  payerUsername: normalizeUsername(piUser.username),
-                  sellerUsername: seller,
-                  sandbox: resolvePiSandboxMode()
-                });
+                let approvalResult = await notifyBackendPaymentStep(
+                  "approve",
+                  PI_APPROVE_ENDPOINT,
+                  {
+                    paymentId,
+                    amount: amountValue,
+                    payerUsername: normalizeUsername(piUser.username),
+                    sellerUsername: seller,
+                    sandbox: resolvePiSandboxMode()
+                  }
+                );
+
+                if (!approvalResult.ok) {
+                  await new Promise((r) => setTimeout(r, 700));
+                  approvalResult = await notifyBackendPaymentStep(
+                    "approve",
+                    PI_APPROVE_ENDPOINT,
+                    {
+                      paymentId,
+                      amount: amountValue,
+                      payerUsername: normalizeUsername(piUser.username),
+                      sellerUsername: seller,
+                      sandbox: resolvePiSandboxMode()
+                    }
+                  );
+                }
+
+                approvalConfirmed = Boolean(approvalResult.ok);
 
                 try {
                   await supabaseClient.from("pi_payments").upsert(
@@ -564,7 +586,9 @@
                       purpose: "asset_release_server_fee",
                       payer_username: normalizeUsername(piUser.username),
                       seller_username: seller,
-                      status: approvalResult.ok ? "approved_by_server" : "approval_pending_backend",
+                      status: approvalConfirmed
+                        ? "approved_by_server"
+                        : `approval_failed_${approvalResult.status || "endpoint_missing"}`,
                       updated_at: new Date().toISOString()
                     },
                     { onConflict: "payment_id" }
@@ -590,7 +614,7 @@
                   console.warn("onReadyForServerCompletion log warning:", cbErr?.message || cbErr);
                 }
 
-                await notifyBackendPaymentStep(PI_COMPLETE_ENDPOINT, {
+                await notifyBackendPaymentStep("complete", PI_COMPLETE_ENDPOINT, {
                   paymentId,
                   txid: txid || null,
                   amount: amountValue,
@@ -603,13 +627,26 @@
               },
               onCancel: (paymentId) => {
                 if (paymentId) {
-                  notifyBackendPaymentStep(PI_CANCEL_ENDPOINT, {
+                  notifyBackendPaymentStep("cancel", PI_CANCEL_ENDPOINT, {
                     paymentId,
                     payerUsername: normalizeUsername(piUser.username),
                     sandbox: resolvePiSandboxMode()
                   }).catch(() => {});
                 }
 
+                if (isExpiredPayment || (approvalDispatched && !approvalConfirmed)) {
+                  settleReject(
+                    new Error(
+                      "Server belum menyetujui pembayaran sebelum batas waktu 30 detik. Pastikan route /api/pi-payment-approve aktif dan memiliki PI_API_KEY di environment server."
+                    )
+                  );
+                  return;
+                }
+
+                settleReject(new Error("Pembayaran 0.2 Pi dibatalkan oleh pengguna."));
+              },
+
+XXXXX
                 if (isExpiredPayment) {
                   settleReject(
                     new Error(
