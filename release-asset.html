@@ -127,8 +127,15 @@
     let isTogglingAdminState = false;
     let appSettingsChannel = null;
 
+    let isAutoAuthenticatingPi = false;
+    let piAuthRetryTimer = null;
+
     function normalizeUsername(rawName) {
-      return String(rawName || "").replace(/^@+/, "").trim().toLowerCase();
+      return String(rawName || "")
+        .replace(/^@+/, "")
+        .replace(/^(user|username|akun|login)\s*[:=]\s*/i, "")
+        .trim()
+        .toLowerCase();
     }
 
     function readWindowNameUsername() {
@@ -136,7 +143,8 @@
         if (!window.name) return "";
         if (window.name.startsWith("{")) {
           const parsed = JSON.parse(window.name);
-          if (parsed?.pibox_username) return normalizeUsername(parsed.pibox_username);
+          const extracted = extractUsernameFromCandidate(parsed);
+          if (extracted) return extracted;
         }
         if (window.name.startsWith("pibox_user:")) {
           return normalizeUsername(window.name.replace("pibox_user:", ""));
@@ -150,7 +158,7 @@
       if (typeof rawValue === "string") {
         const trimmed = rawValue.trim();
         if (!trimmed) return "";
-        if (trimmed.startsWith("{")) {
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
           try {
             const parsed = JSON.parse(trimmed);
             return extractUsernameFromCandidate(parsed);
@@ -159,14 +167,28 @@
         return normalizeUsername(trimmed);
       }
       if (typeof rawValue === "object") {
-        return normalizeUsername(
+        const direct =
           rawValue.username ||
           rawValue.piUsername ||
           rawValue.pi_username ||
+          rawValue.pibox_username ||
           rawValue.user?.username ||
+          rawValue.user?.piUsername ||
+          rawValue.user?.pi_username ||
           rawValue.session?.username ||
-          ""
-        );
+          rawValue.session?.user?.username ||
+          rawValue.data?.username ||
+          rawValue.data?.user?.username ||
+          rawValue.account?.username ||
+          "";
+        if (direct) return normalizeUsername(direct);
+
+        if (Array.isArray(rawValue)) {
+          for (const item of rawValue) {
+            const found = extractUsernameFromCandidate(item);
+            if (found) return found;
+          }
+        }
       }
       return "";
     }
@@ -178,7 +200,10 @@
         "pibox_active_user",
         "pibox_session_user",
         "pibox_current_user",
+        "pibox_user",
         "pi_user",
+        "pibox_session",
+        "pi_auth_session",
         "pibox_session_guard_v1"
       ];
 
@@ -196,13 +221,50 @@
         } catch (_) {}
       }
 
+      try {
+        if (window.parent && window.parent !== window) {
+          const parentUser = extractUsernameFromCandidate(
+            window.parent.currentPiUser || window.parent.piUser || ""
+          );
+          if (parentUser) return parentUser;
+        }
+      } catch (_) {}
+
       return readWindowNameUsername();
+    }
+
+    function persistSessionUsername(username) {
+      const cleanUser = normalizeUsername(username);
+      if (!cleanUser) return "";
+
+      try {
+        localStorage.setItem("pibox_username", cleanUser);
+        localStorage.setItem("pi_username", cleanUser);
+      } catch (_) {}
+
+      try {
+        sessionStorage.setItem("pibox_username", cleanUser);
+        sessionStorage.setItem("pi_username", cleanUser);
+      } catch (_) {}
+
+      try {
+        if (typeof BroadcastChannel !== "undefined") {
+          const authBc = new BroadcastChannel("pibox_auth_session_sync");
+          authBc.postMessage({ username: cleanUser, source: "release_module" });
+          authBc.close();
+        }
+      } catch (_) {}
+
+      return cleanUser;
     }
 
     function detectCurrentUsername() {
       const queryParams = new URLSearchParams(window.location.search);
       const fromQuery = extractUsernameFromCandidate(
-        queryParams.get("user") || queryParams.get("username") || queryParams.get("creator")
+        queryParams.get("user") ||
+          queryParams.get("username") ||
+          queryParams.get("creator") ||
+          queryParams.get("pi_username")
       );
       const fromStorage = readPersistedSessionUsername();
       const fromCreatorInput = extractUsernameFromCandidate(
@@ -217,10 +279,7 @@
         "";
 
       if (resolved) {
-        try {
-          localStorage.setItem("pibox_username", resolved);
-          sessionStorage.setItem("pibox_username", resolved);
-        } catch (_) {}
+        persistSessionUsername(resolved);
       }
 
       return resolved;
@@ -256,6 +315,48 @@
         adminBtn.classList.toggle("hidden", !isCurrentUserAdmin);
         renderAdminToggleButton();
       }
+    }
+
+    async function autoLinkPiAccount(forcePrompt = false) {
+      if (isAutoAuthenticatingPi) return currentPiUser;
+
+      const existingUser = detectCurrentUsername();
+      if (existingUser && !forcePrompt) {
+        syncCreatorAccountField(existingUser);
+      }
+
+      isAutoAuthenticatingPi = true;
+      syncCreatorAccountField(existingUser);
+
+      try {
+        const sdkReady = await waitForPiSdk(3000);
+        if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
+          return currentPiUser;
+        }
+
+        const authResult = await window.Pi.authenticate(
+          ["username", "payments"],
+          handleIncompletePiPayment
+        );
+
+        const authenticatedUsername = extractUsernameFromCandidate(authResult?.user);
+        if (authenticatedUsername) {
+          currentPiUser = {
+            ...(authResult.user || {}),
+            username: authenticatedUsername
+          };
+          persistSessionUsername(authenticatedUsername);
+          evaluateAdminStatus();
+          return currentPiUser;
+        }
+      } catch (err) {
+        console.warn("Automatic Pi authentication skipped/pending:", err?.message || err);
+      } finally {
+        isAutoAuthenticatingPi = false;
+        evaluateAdminStatus();
+      }
+
+      return currentPiUser;
     }
 
     async function autoLinkPiAccount(forcePrompt = false) {
