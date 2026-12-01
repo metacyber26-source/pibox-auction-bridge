@@ -552,22 +552,39 @@
         if (typeof BroadcastChannel !== "undefined") {
           const authBc = new BroadcastChannel("pibox_auth_session_sync");
           authBc.onmessage = (ev) => {
-            const msg = ev?.data || {};
-            if (msg.username) {
-              currentPiUser = { ...(currentPiUser || {}), username: normalizeUsername(msg.username) };
-              try {
-                localStorage.setItem("pibox_username", normalizeUsername(msg.username));
-              } catch (_) {}
+            const syncedUsername = extractUsernameFromCandidate(ev?.data);
+            if (syncedUsername) {
+              currentPiUser = { ...(currentPiUser || {}), username: syncedUsername };
+              persistSessionUsername(syncedUsername);
               evaluateAdminStatus();
             }
           };
         }
       } catch (_) {}
 
+      window.addEventListener("message", (event) => {
+        const msgUsername = extractUsernameFromCandidate(event?.data);
+        if (msgUsername) {
+          currentPiUser = { ...(currentPiUser || {}), username: msgUsername };
+          persistSessionUsername(msgUsername);
+          evaluateAdminStatus();
+        }
+      });
+
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
           evaluateAdminStatus();
           fetchAssetReleaseSetting();
+          if (!detectCurrentUsername()) {
+            autoLinkPiAccount(false);
+          }
+        }
+      });
+
+      window.addEventListener("focus", () => {
+        evaluateAdminStatus();
+        if (!detectCurrentUsername()) {
+          autoLinkPiAccount(false);
         }
       });
     }
