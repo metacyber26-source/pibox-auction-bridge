@@ -75,12 +75,19 @@ function updateCertificateUI(data) {
   const sellerElem = document.getElementById("seller-username");
   const winnerElem = document.getElementById("winner-username");
   const primaryImageUrl = mergedData.image_url || mergedData.extra_image_url || "";
-  const ssUtama = document.getElementById("ss-utama-img");
-  const ssUtamaCopy = document.getElementById("ss-utama-img-copy");
+  const primaryPreviewEls = [
+    document.getElementById("ss-utama-img-primary"),
+    document.getElementById("ss-utama-img-secondary"),
+    document.getElementById("ss-utama-img"),
+    document.getElementById("ss-utama-img-copy")
+  ].filter(Boolean);
 
   if (primaryImageUrl) {
-    if (ssUtama) ssUtama.src = primaryImageUrl;
-    if (ssUtamaCopy) ssUtamaCopy.src = primaryImageUrl;
+    primaryPreviewEls.forEach((imgEl) => {
+      if (imgEl.getAttribute("src") !== primaryImageUrl) {
+        imgEl.src = primaryImageUrl;
+      }
+    });
   }
 
   document.title = `Certificate of Authenticity - ${mergedData.title}`;
