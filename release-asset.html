@@ -232,12 +232,22 @@
 
       const cleanUser = extractUsernameFromCandidate(username) || detectCurrentUsername();
       creatorInput.readOnly = true;
-      creatorInput.value = cleanUser ? `@${cleanUser}` : "";
+
+      if (cleanUser) {
+        creatorInput.value = `@${cleanUser}`;
+        creatorInput.placeholder = `@${cleanUser}`;
+      } else {
+        creatorInput.value = "";
+        creatorInput.placeholder = isAutoAuthenticatingPi
+          ? "Menghubungkan akun login..."
+          : "Akun belum terhubung (buka di Pi Browser)";
+      }
     }
 
     function evaluateAdminStatus() {
       const activeUsername = detectCurrentUsername();
-      isCurrentUserAdmin = Boolean(activeUsername && ADMIN_USERNAMES.includes(activeUsername));
+      const normalizedAdmins = ADMIN_USERNAMES.map((u) => normalizeUsername(u));
+      isCurrentUserAdmin = Boolean(activeUsername && normalizedAdmins.includes(activeUsername));
 
       syncCreatorAccountField(activeUsername);
 
@@ -248,16 +258,48 @@
       }
     }
 
-      isCurrentUserAdmin = Boolean(activeUsername && ADMIN_USERNAMES.includes(activeUsername));
+    async function autoLinkPiAccount(forcePrompt = false) {
+      if (isAutoAuthenticatingPi) return currentPiUser;
 
-      syncCreatorAccountField(activeUsername);
-
-      const adminBtn = document.getElementById("btnAdminToggleRelease");
-      if (adminBtn) {
-        adminBtn.classList.toggle("hidden", !isCurrentUserAdmin);
-        renderAdminToggleButton();
+      const existingUser = detectCurrentUsername();
+      if (existingUser && !forcePrompt) {
+        syncCreatorAccountField(existingUser);
       }
+
+      isAutoAuthenticatingPi = true;
+      syncCreatorAccountField(existingUser);
+
+      try {
+        const sdkReady = await waitForPiSdk(3000);
+        if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
+          return currentPiUser;
+        }
+
+        const authResult = await window.Pi.authenticate(
+          ["username", "payments"],
+          handleIncompletePiPayment
+        );
+
+        const authenticatedUsername = extractUsernameFromCandidate(authResult?.user);
+        if (authenticatedUsername) {
+          currentPiUser = {
+            ...(authResult.user || {}),
+            username: authenticatedUsername
+          };
+          persistSessionUsername(authenticatedUsername);
+          evaluateAdminStatus();
+          return currentPiUser;
+        }
+      } catch (err) {
+        console.warn("Automatic Pi authentication skipped/pending:", err?.message || err);
+      } finally {
+        isAutoAuthenticatingPi = false;
+        evaluateAdminStatus();
+      }
+
+      return currentPiUser;
     }
+
 
     function renderAdminToggleButton() {
       const adminBtn = document.getElementById("btnAdminToggleRelease");
