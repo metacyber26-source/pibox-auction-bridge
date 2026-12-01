@@ -543,31 +543,50 @@
           if (btnText) btnText.innerText = ' Test User';
         }
 
-        const validatedUser = SystemGuardianCore.enforceRealIdentity(cleanUser);
+        let validatedUser = cleanUser;
+        try {
+          if (window.SystemGuardianCore && typeof window.SystemGuardianCore.enforceRealIdentity === 'function') {
+            validatedUser = window.SystemGuardianCore.enforceRealIdentity(cleanUser) || cleanUser;
+          }
+        } catch (_) {
+          validatedUser = cleanUser;
+        }
+
         authenticatedPiUser = { username: validatedUser };
         window.authenticatedPiUser = authenticatedPiUser;
 
-        if (window.SessionGuard && typeof window.SessionGuard.writeSession === 'function') {
-          window.SessionGuard.writeSession(validatedUser);
-        }
+        try {
+          if (window.SessionGuard && typeof window.SessionGuard.writeSession === 'function') {
+            window.SessionGuard.writeSession(validatedUser);
+          }
+        } catch (_) {}
+
         try {
           localStorage.setItem('pibox_username', validatedUser.toLowerCase());
+          localStorage.setItem('pi_username', validatedUser.toLowerCase());
           sessionStorage.setItem('pibox_username', validatedUser.toLowerCase());
         } catch (_) {}
+
+        const safeDisplay = (typeof SecureShield !== 'undefined' && SecureShield && typeof SecureShield.sanitizeHTML === 'function')
+          ? SecureShield.sanitizeHTML(
+              typeof SecureShield.maskUsername === 'function'
+                ? SecureShield.maskUsername(validatedUser)
+                : validatedUser
+            )
+          : validatedUser.replace(/[<>&"']/g, '');
 
         const statusEl = document.getElementById('userStatusDisplay');
         const btnHeaderLogin = document.getElementById('btnHeaderLogin');
         const btnLoginManual = document.getElementById('btnLoginManual');
         const btnAdminSchedule = document.getElementById('btnAdminSchedule');
         const adminMonthlyReportPanel = document.getElementById('adminMonthlyReportPanel');
-        const maskedName = SecureShield.sanitizeHTML(SecureShield.maskUsername(validatedUser));
 
-        if (statusEl) statusEl.innerText = `User: @${maskedName}`;
+        if (statusEl) statusEl.innerText = `User: @${safeDisplay}`;
         if (btnHeaderLogin) {
-          btnHeaderLogin.innerHTML = `✅ <span class="text-emerald-400">@${maskedName}</span>`;
+          btnHeaderLogin.innerHTML = `✅ <span class="text-emerald-400">@${safeDisplay}</span>`;
         }
         if (btnLoginManual) {
-          btnLoginManual.innerHTML = `🔄 @${maskedName}`;
+          btnLoginManual.innerHTML = `🔄 @${safeDisplay}`;
         }
 
         const isAdmin = this.isAdminUser(validatedUser);
