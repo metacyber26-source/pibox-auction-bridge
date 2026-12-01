@@ -493,8 +493,14 @@
           }, PAYMENT_TIMEOUT_MS);
 
           try {
+            let approvalDispatched = false;
+            let isExpiredPayment = false;
+
             const maybePromise = window.Pi.createPayment(paymentData, {
               onReadyForServerApproval: async (paymentId) => {
+                if (!paymentId || approvalDispatched) return;
+                approvalDispatched = true;
+
                 try {
                   await supabaseClient.from("pi_payments").upsert(
                     {
@@ -509,8 +515,31 @@
                     { onConflict: "payment_id" }
                   );
                 } catch (cbErr) {
-                  console.warn("onReadyForServerApproval warning:", cbErr?.message || cbErr);
+                  console.warn("onReadyForServerApproval log warning:", cbErr?.message || cbErr);
                 }
+
+                const approvalResult = await notifyBackendPaymentStep(PI_APPROVE_ENDPOINT, {
+                  paymentId,
+                  amount: amountValue,
+                  payerUsername: normalizeUsername(piUser.username),
+                  sellerUsername: seller,
+                  sandbox: resolvePiSandboxMode()
+                });
+
+                try {
+                  await supabaseClient.from("pi_payments").upsert(
+                    {
+                      payment_id: paymentId,
+                      amount: amountValue,
+                      purpose: "asset_release_server_fee",
+                      payer_username: normalizeUsername(piUser.username),
+                      seller_username: seller,
+                      status: approvalResult.ok ? "approved_by_server" : "approval_pending_backend",
+                      updated_at: new Date().toISOString()
+                    },
+                    { onConflict: "payment_id" }
+                  );
+                } catch (_) {}
               },
               onReadyForServerCompletion: async (paymentId, txid) => {
                 try {
@@ -528,20 +557,58 @@
                     { onConflict: "payment_id" }
                   );
                 } catch (cbErr) {
-                  console.warn("onReadyForServerCompletion warning:", cbErr?.message || cbErr);
+                  console.warn("onReadyForServerCompletion log warning:", cbErr?.message || cbErr);
                 }
+
+                await notifyBackendPaymentStep(PI_COMPLETE_ENDPOINT, {
+                  paymentId,
+                  txid: txid || null,
+                  amount: amountValue,
+                  payerUsername: normalizeUsername(piUser.username),
+                  sellerUsername: seller,
+                  sandbox: resolvePiSandboxMode()
+                });
+
                 settleResolve({ identifier: paymentId, txid: txid || null });
               },
-              onCancel: (_paymentId) => {
+              onCancel: (paymentId) => {
+                if (paymentId) {
+                  notifyBackendPaymentStep(PI_CANCEL_ENDPOINT, {
+                    paymentId,
+                    payerUsername: normalizeUsername(piUser.username),
+                    sandbox: resolvePiSandboxMode()
+                  }).catch(() => {});
+                }
+
+                if (isExpiredPayment) {
+                  settleReject(
+                    new Error(
+                      "Persetujuan pembayaran kedaluwarsa (server belum menyetujui sebelum batas waktu). Pastikan endpoint /api/pi-payment-approve aktif dengan PI_API_KEY lalu coba lagi."
+                    )
+                  );
+                  return;
+                }
+
                 settleReject(new Error("Pembayaran 0.2 Pi dibatalkan oleh pengguna."));
               },
               onError: (error, payment) => {
-                const detail =
+                const rawMsg =
                   error?.message ||
                   (typeof error === "string" ? error : "") ||
                   payment?.status ||
                   "Gagal memproses pembayaran 0.2 Pi di Pi SDK.";
-                settleReject(new Error(detail));
+
+                if (/expir|kedaluwarsa|timeout|timed out/i.test(rawMsg)) {
+                  isExpiredPayment = true;
+                  settleReject(
+                    new Error(
+                      "Pembayaran kedaluwarsa karena proses persetujuan server melewati batas waktu."
+                    )
+                  );
+                  return;
+                }
+
+                settleReject(new Error(rawMsg));
               }
             });
 
