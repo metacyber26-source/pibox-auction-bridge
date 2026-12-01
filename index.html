@@ -287,131 +287,8 @@
       }
     }
 
-    constonst statusEl = document.getElementById('userStatusDisplay');
-        const btnHeaderLogin = document.getElementById('btnHeaderLogin');
-        const btnAdminSchedule = document.getElementById('btnAdminSchedule');
-        const adminMonthlyReportPanel = document.getElementById('adminMonthlyReportPanel');
-        const maskedName = SecureShield.sanitizeHTML(SecureShield.maskUsername(validatedUser));
-
-        if (statusEl) statusEl.innerText = `User: @${maskedName}`;
-        if (btnHeaderLogin) btnHeaderLogin.innerHTML = `✅ <span class="text-emerald-400">@${maskedName}</span>`;
-
-        const isAdmin = typeof ADMIN_USERNAMES !== 'undefined' && ADMIN_USERNAMES.includes(validatedUser) && !(typeof isTestUserModeActive !== 'undefined' && isTestUserModeActive);
-        if (isAdmin) {
-          if (typeof isBuyerApproved !== 'undefined') isBuyerApproved = true;
-          const approvalEl = document.getElementById('buyerApprovalStatusText');
-          if (approvalEl) approvalEl.innerText = "Admin/Dev Terverifikasi (Akses Penuh)";
-          if (btnAdminSchedule) btnAdminSchedule.classList.remove('hidden');
-          if (adminMonthlyReportPanel) adminMonthlyReportPanel.classList.remove('hidden');
-        } else {
-          if (btnAdminSchedule) btnAdminSchedule.classList.add('hidden');
-          if (adminMonthlyReportPanel) adminMonthlyReportPanel.classList.add('hidden');
-        }
-
-        if (typeof _SystemRoleDepositGuardian !== 'undefined' && typeof _SystemRoleDepositGuardian.syncAdminOnlyControls === 'function') {
-          _SystemRoleDepositGuardian.syncAdminOnlyControls();
-        }
-        if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
-          HomeCollateralBridge.syncHomeButtonsUI();
-        }
-        if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.renderSummaryAndModal === 'function') {
-          window.BidderFrequencySupabaseSync.renderSummaryAndModal();
-        }
-        if (shouldRefresh) {
-          if (typeof checkBuyerStatusInDatabase === 'function') checkBuyerStatusInDatabase(validatedUser);
-          if (typeof fetchAndListenAuctionSchedule === 'function') fetchAndListenAuctionSchedule();
-          if (typeof fetchActiveAuctions === 'function') fetchActiveAuctions();
-          if (typeof fetchBuyersList === 'function') fetchBuyersList();
-        }
-      },
-      initSyncListeners: function() {
-        const self = this;
-        try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            const bc = new BroadcastChannel(this.channelName);
-            bc.onmessage = (ev) => {
-              const msg = ev && ev.data ? ev.data : {};
-              if (msg.type === 'auth_session_sync' && msg.username) {
-                self.applySessionState(msg.username, true);
-              }
-            };
-          }
-        } catch (_) {}
-        window.addEventListener('storage', (ev) => {
-          if (ev.key === self.storageKey && ev.newValue) {
-            try {
-              const parsed = JSON.parse(ev.newValue);
-              if (parsed && parsed.username) self.applySessionState(parsed.username, true);
-            } catch (_) {}
-          }
-        });
-      }
-    };
-
-    window.SessionGuard = SessionGuard;
-    SessionGuard.initSyncListeners();
-
-    function finalizeLoginSession(username) {
-      const normalizedUser = (username || '').toString().trim().replace(/^@/, '');
-      if (!normalizedUser) return;
-      if (window.SessionGuard && typeof window.SessionGuard.applySessionState === 'function') {
-        window.SessionGuard.applySessionState(normalizedUser, true);
-        window.SessionGuard.broadcastSession(normalizedUser);
-      } else {
-        authenticatedPiUser = { username: normalizedUser };
-        window.authenticatedPiUser = authenticatedPiUser;
-      }
-    }
-
-    function ensurePiSdkReady() {
-      try {
-        const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
-        if (!piInstance) return null;
-        if (!window.__piSdkInitialized && typeof piInstance.init === 'function') {
-          piInstance.init({ version: "2.0", sandbox: Boolean(IS_TESTNET) });
-          window.__piSdkInitialized = true;
-        }
-        return piInstance;
-      } catch (_) {
-        return null;
-      }
-    }
-
-    async function authenticatePiUser(isAuto = false) {
-      if (isAuthenticating) return;
-      isAuthenticating = true;
-      try {
-        const piInstance = ensurePiSdkReady();
-        if (piInstance && typeof piInstance.authenticate === 'function') {
-          try {
-            const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
-            const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 2500 : 12000)
-            );
-            const authRes = await Promise.race([authPromise, timeoutPromise]);
-            if (authRes && authRes.user && authRes.user.username) {
-              finalizeLoginSession(authRes.user.username);
-              return;
-            }
-          } catch (_) {
-            if (isAuto) {
-              const cachedUser = window.SessionGuard && typeof window.SessionGuard.readSession === 'function'
-                ? window.SessionGuard.readSession()
-                : null;
-              if (cachedUser) finalizeLoginSession(cachedUser);
-              return;
-            }
-          }
-        }
-        if (!isAuto) {
-          openSemiAutoLoginModal();
-        }
-      } finally {
-        isAuthenticating = false;
-      }
-    }
-
     const AuthAccountManager = {
+      sessionKey: 'pibox_active_session_v1',
       loginRequestKey: 'pibox_login_modal_trigger_v1',
       channelName: 'pibox_auth_session_sync',
 
@@ -431,6 +308,50 @@
         if (!clean) return false;
         if (typeof isTestUserModeActive !== 'undefined' && isTestUserModeActive) return false;
         return this.getAdminListLower().includes(clean);
+      },
+
+      readSession: function() {
+        try {
+          const raw = localStorage.getItem(this.sessionKey) || sessionStorage.getItem(this.sessionKey);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          return parsed && parsed.username ? this.normalizeUsername(parsed.username) : null;
+        } catch (_) {
+          return null;
+        }
+      },
+
+      writeSession: function(username) {
+        const cleanUser = this.normalizeUsername(username);
+        if (!cleanUser) return;
+        const payload = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
+        try { localStorage.setItem(this.sessionKey, payload); } catch (_) {}
+        try { sessionStorage.setItem(this.sessionKey, payload); } catch (_) {}
+        try { localStorage.setItem('pibox_username', cleanUser.toLowerCase()); } catch (_) {}
+        try { localStorage.setItem('pi_username', cleanUser.toLowerCase()); } catch (_) {}
+        try { sessionStorage.setItem('pibox_username', cleanUser.toLowerCase()); } catch (_) {}
+      },
+
+      broadcastSession: function(username) {
+        const cleanUser = this.normalizeUsername(username);
+        if (!cleanUser) return;
+        const msg = { type: 'auth_session_sync', username: cleanUser, ts: Date.now() };
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel(this.channelName);
+            bc.postMessage(msg);
+            bc.close();
+          }
+        } catch (_) {}
+        if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+          try {
+            supabaseClient.channel('public-cluster-auctions').send({
+              type: 'broadcast',
+              event: 'auth_session_sync',
+              payload: msg
+            });
+          } catch (_) {}
+        }
       },
 
       syncLoginModalTrigger: function(shouldOpen = false) {
@@ -456,7 +377,9 @@
         if (forceSwitch) {
           this.syncLoginModalTrigger(true);
         }
-        renderSavedAccountsList();
+        if (typeof renderSavedAccountsList === 'function') {
+          renderSavedAccountsList();
+        }
         const modal = document.getElementById('semiAutoLoginModal');
         if (modal) {
           modal.classList.remove('hidden');
@@ -467,7 +390,9 @@
         if (userInput && forceSwitch) userInput.value = '';
         if (passInput) passInput.value = '';
         if (userInput) {
-          setTimeout(() => userInput.focus(), 60);
+          setTimeout(() => {
+            try { userInput.focus(); } catch (_) {}
+          }, 60);
         }
       },
 
@@ -505,18 +430,10 @@
 
         authenticatedPiUser = { username: validatedUser };
         window.authenticatedPiUser = authenticatedPiUser;
-
-        try {
-          if (window.SessionGuard && typeof window.SessionGuard.writeSession === 'function') {
-            window.SessionGuard.writeSession(validatedUser);
-          }
-        } catch (_) {}
-
-        try {
-          localStorage.setItem('pibox_username', validatedUser.toLowerCase());
-          localStorage.setItem('pi_username', validatedUser.toLowerCase());
-          sessionStorage.setItem('pibox_username', validatedUser.toLowerCase());
-        } catch (_) {}
+        this.writeSession(validatedUser);
+        if (typeof syncActiveUsernameBridge === 'function') {
+          syncActiveUsernameBridge(validatedUser);
+        }
 
         const safeDisplay = (typeof SecureShield !== 'undefined' && SecureShield && typeof SecureShield.sanitizeHTML === 'function')
           ? SecureShield.sanitizeHTML(
@@ -572,9 +489,7 @@
           } catch (_) {}
         }
 
-        if (window.SessionGuard && typeof window.SessionGuard.broadcastSession === 'function') {
-          window.SessionGuard.broadcastSession(validatedUser);
-        }
+        this.broadcastSession(validatedUser);
         this.syncLoginModalTrigger(false);
         return true;
       },
@@ -588,7 +503,7 @@
               const msg = ev && ev.data ? ev.data : {};
               if (msg.type === 'login_modal_trigger') {
                 if (msg.open) {
-                  renderSavedAccountsList();
+                  if (typeof renderSavedAccountsList === 'function') renderSavedAccountsList();
                   const modal = document.getElementById('semiAutoLoginModal');
                   if (modal) {
                     modal.classList.remove('hidden');
@@ -618,11 +533,30 @@
                 self.closeLoginAccountPicker();
               }
             } catch (_) {}
+          } else if (ev.key === self.sessionKey && ev.newValue) {
+            try {
+              const parsed = JSON.parse(ev.newValue);
+              if (parsed && parsed.username) {
+                self.activateAccount(parsed.username, true);
+              }
+            } catch (_) {}
           }
         });
       }
     };
 
+    const SessionGuard = {
+      readSession: () => AuthAccountManager.readSession(),
+      writeSession: (u) => AuthAccountManager.writeSession(u),
+      clearSession: () => {
+        try { localStorage.removeItem(AuthAccountManager.sessionKey); } catch (_) {}
+        try { sessionStorage.removeItem(AuthAccountManager.sessionKey); } catch (_) {}
+      },
+      broadcastSession: (u) => AuthAccountManager.broadcastSession(u),
+      applySessionState: (u, r = false) => AuthAccountManager.activateAccount(u, r)
+    };
+
+    window.SessionGuard = SessionGuard;
     window.AuthAccountManager = AuthAccountManager;
     AuthAccountManager.init();
 
@@ -637,7 +571,10 @@
         const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
         if (!piInstance) return null;
         if (!window.__piSdkInitialized && typeof piInstance.init === 'function') {
-          piInstance.init({ version: '2.0', sandbox: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true) });
+          piInstance.init({
+            version: '2.0',
+            sandbox: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
+          });
           window.__piSdkInitialized = true;
         }
         return piInstance;
@@ -648,10 +585,8 @@
 
     function readAnyPersistedUsername() {
       try {
-        if (window.SessionGuard && typeof window.SessionGuard.readSession === 'function') {
-          const guarded = window.SessionGuard.readSession();
-          if (guarded) return AuthAccountManager.normalizeUsername(guarded);
-        }
+        const guarded = AuthAccountManager.readSession();
+        if (guarded) return AuthAccountManager.normalizeUsername(guarded);
       } catch (_) {}
 
       const keys = ['pibox_username', 'pi_username', 'pibox_active_user'];
@@ -670,15 +605,7 @@
 
       try {
         if (!isAuto) {
-          try {
-            AuthAccountManager.openLoginAccountPicker(true);
-          } catch (_) {
-            const modal = document.getElementById('semiAutoLoginModal');
-            if (modal) {
-              modal.classList.remove('hidden');
-              modal.style.display = 'flex';
-            }
-          }
+          AuthAccountManager.openLoginAccountPicker(true);
         }
 
         const piInstance = ensurePiSdkReady();
@@ -686,7 +613,7 @@
           try {
             const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
             const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 1500 : 3000)
+              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 1500 : 3500)
             );
             const authRes = await Promise.race([authPromise, timeoutPromise]);
             if (authRes && authRes.user && authRes.user.username) {
@@ -702,6 +629,11 @@
               }
             }
           }
+        } else if (isAuto) {
+          const cachedUser = readAnyPersistedUsername();
+          if (cachedUser) {
+            await AuthAccountManager.activateAccount(cachedUser, true);
+          }
         }
       } finally {
         if (typeof isAuthenticating !== 'undefined') isAuthenticating = false;
@@ -710,9 +642,17 @@
 
     function bindLoginTriggerFallback() {
       const btnHeaderLogin = document.getElementById('btnHeaderLogin');
+      const btnLoginManual = document.getElementById('btnLoginManual');
       if (btnHeaderLogin && !btnHeaderLogin.dataset.authBound) {
         btnHeaderLogin.dataset.authBound = '1';
         btnHeaderLogin.addEventListener('click', (e) => {
+          e.preventDefault();
+          authenticatePiUser(false);
+        });
+      }
+      if (btnLoginManual && !btnLoginManual.dataset.authBound) {
+        btnLoginManual.dataset.authBound = '1';
+        btnLoginManual.addEventListener('click', (e) => {
           e.preventDefault();
           authenticatePiUser(false);
         });
