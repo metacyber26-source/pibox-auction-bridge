@@ -695,12 +695,39 @@
       }
     }
 
+    function readAnyPersistedUsername() {
+      try {
+        if (window.SessionGuard && typeof window.SessionGuard.readSession === 'function') {
+          const guarded = window.SessionGuard.readSession();
+          if (guarded) return AuthAccountManager.normalizeUsername(guarded);
+        }
+      } catch (_) {}
+
+      const keys = ['pibox_username', 'pi_username', 'pibox_active_user'];
+      for (const k of keys) {
+        try {
+          const v = localStorage.getItem(k) || sessionStorage.getItem(k);
+          if (v && v.trim()) return AuthAccountManager.normalizeUsername(v);
+        } catch (_) {}
+      }
+      return '';
+    }
+
     async function authenticatePiUser(isAuto = false) {
-      if (isAuthenticating && isAuto) return;
-      isAuthenticating = true;
+      if (typeof isAuthenticating !== 'undefined' && isAuthenticating && isAuto) return;
+      if (typeof isAuthenticating !== 'undefined') isAuthenticating = true;
+
       try {
         if (!isAuto) {
-          AuthAccountManager.openLoginAccountPicker(true);
+          try {
+            AuthAccountManager.openLoginAccountPicker(true);
+          } catch (_) {
+            const modal = document.getElementById('semiAutoLoginModal');
+            if (modal) {
+              modal.classList.remove('hidden');
+              modal.style.display = 'flex';
+            }
+          }
         }
 
         const piInstance = ensurePiSdkReady();
@@ -718,9 +745,7 @@
             }
           } catch (_) {
             if (isAuto) {
-              const cachedUser = window.SessionGuard && typeof window.SessionGuard.readSession === 'function'
-                ? window.SessionGuard.readSession()
-                : null;
+              const cachedUser = readAnyPersistedUsername();
               if (cachedUser) {
                 await AuthAccountManager.activateAccount(cachedUser, true);
               }
@@ -728,22 +753,32 @@
           }
         }
       } finally {
-        isAuthenticating = false;
+        if (typeof isAuthenticating !== 'undefined') isAuthenticating = false;
       }
     }
 
+    function bindLoginTriggerFallback() {
+      const btnHeaderLogin = document.getElementById('btnHeaderLogin');
+      if (btnHeaderLogin && !btnHeaderLogin.dataset.authBound) {
+        btnHeaderLogin.dataset.authBound = '1';
+        btnHeaderLogin.addEventListener('click', (e) => {
+          e.preventDefault();
+          authenticatePiUser(false);
+        });
+      }
+    }
 
     setTimeout(() => {
+      bindLoginTriggerFallback();
       const urlParams = new URLSearchParams(window.location.search);
       const queryUser = AuthAccountManager.normalizeUsername(urlParams.get('user') || '');
-      const persistedUser = queryUser || (window.SessionGuard ? window.SessionGuard.readSession() : '');
+      const persistedUser = queryUser || readAnyPersistedUsername();
       if (persistedUser) {
         AuthAccountManager.activateAccount(persistedUser, true);
       } else {
         AuthAccountManager.activateAccount('Ful21', false);
       }
     }, 200);
-
 
     window.SecureShield = {
       sanitizeHTML: function(str) {
