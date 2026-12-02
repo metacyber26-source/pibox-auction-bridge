@@ -1168,8 +1168,30 @@
         const durationHours = 24;
         const calculatedEndsAt = new Date(Date.now() + durationHours * 60 * 60 * 1000).toISOString();
 
-        const { error } = await supabaseClient.from("auctions").insert([
-          {
+        const baseAuctionPayload = {
+          category,
+          title,
+          description,
+          hash,
+          reserve_price: reservePrice,
+          highest_bid: reservePrice,
+          seller: normalizedSeller,
+          creator_account: creator,
+          pibox_wallet: piboxWallet,
+          image_url: imagePayload,
+          transaction_mode: "p2p",
+          server_fee_pi: SERVER_FEE_AMOUNT,
+          payment_id: verifiedPaymentId,
+          txid: verifiedTxid,
+          status: "pending",
+          created_at: new Date().toISOString(),
+          ends_at: calculatedEndsAt
+        };
+
+        let { error } = await supabaseClient.from("auctions").insert([baseAuctionPayload]);
+
+        if (error && /schema cache|column/i.test(String(error.message || ""))) {
+          const fallbackPayload = {
             category,
             title,
             description,
@@ -1177,18 +1199,14 @@
             reserve_price: reservePrice,
             highest_bid: reservePrice,
             seller: normalizedSeller,
-            creator_account: creator,
-            pibox_wallet: piboxWallet,
             image_url: imagePayload,
-            transaction_mode: "p2p",
-            server_fee_pi: SERVER_FEE_AMOUNT,
-            payment_id: verifiedPaymentId,
-            txid: verifiedTxid,
             status: "pending",
-            created_at: new Date().toISOString(),
+            created_at: baseAuctionPayload.created_at,
             ends_at: calculatedEndsAt
-          }
-        ]);
+          };
+          const retryRes = await supabaseClient.from("auctions").insert([fallbackPayload]);
+          error = retryRes.error;
+        }
 
         if (error) throw error;
 
