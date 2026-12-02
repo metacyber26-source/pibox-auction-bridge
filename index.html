@@ -5173,19 +5173,56 @@ function contactSellerDirectP2P(sellerUsername) {
       // Timer sinkronisasi berjalan lewat checkAuctionSchedule
     }
 
+    let __auctionsRealtimeChannel = null;
+
     function setupRealtimeSubscription() {
       if (!supabaseClient) return;
 
       try {
-        supabaseClient
+        if (__auctionsRealtimeChannel && typeof supabaseClient.removeChannel === 'function') {
+          supabaseClient.removeChannel(__auctionsRealtimeChannel);
+        }
+
+        __auctionsRealtimeChannel = supabaseClient
           .channel('public-cluster-auctions')
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'auctions' },
             () => {
-              fetchActiveAuctions();
+              if (window.BackgroundBidFeeAndSyncEngine) {
+                window.BackgroundBidFeeAndSyncEngine.scheduleBackgroundRefresh('realtime_auctions');
+              } else {
+                fetchActiveAuctions();
+              }
             }
           )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'buyers' },
+            async () => {
+              await fetchBuyersList();
+              if (authenticatedPiUser && authenticatedPiUser.username) {
+                await checkBuyerStatusInDatabase(authenticatedPiUser.username);
+              }
+            }
+          )
+          .on(
+            'postgres_changes',
+            { event: 'INSERT', schema: 'public', table: 'chats' },
+            (payload) => {
+              if (payload && payload.new && window.ChatNotificationEngine) {
+                window.ChatNotificationEngine.handleIncomingMessage(payload.new);
+              }
+              const chatModal = document.getElementById('chatModal');
+              if (chatModal && !chatModal.classList.contains('hidden') && typeof loadChatMessages === 'function') {
+                loadChatMessages();
+              }
+            }
+          )
+          .subscribe();
+      } catch (_) {}
+    }
+
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'buyers' },
