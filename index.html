@@ -2173,24 +2173,18 @@
       },
 
       restartAndAutoLoginMainPage: async function() {
-        try {
-          localStorage.removeItem('nusantara_cached_auctions');
-        } catch (_) {}
-
         bindLoginTriggerFallback();
         const urlParams = new URLSearchParams(window.location.search);
         const queryUser = AuthAccountManager.normalizeUsername(urlParams.get('user') || '');
-        const targetUser = queryUser || readAnyPersistedUsername() || 'Ful21';
+        const currentActive = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
+          ? AuthAccountManager.normalizeUsername(authenticatedPiUser.username)
+          : '';
+        const targetUser = queryUser || currentActive || readAnyPersistedUsername() || 'Ful21';
 
-        await AuthAccountManager.activateAccount(targetUser, true);
-        if (typeof checkBuyerStatusInDatabase === 'function') {
-          await checkBuyerStatusInDatabase(targetUser);
+        if (!currentActive || targetUser.toLowerCase() !== currentActive.toLowerCase()) {
+          await AuthAccountManager.activateAccount(targetUser, false);
         }
-        await this.refreshAllLiveState('main_entry_restart_login');
-
-        if (typeof authenticatePiUser === 'function') {
-          authenticatePiUser(true).catch(() => {});
-        }
+        await this.refreshAllLiveState('main_entry_sync');
       },
 
       initStealthBackgroundDaemon: function() {
@@ -2242,10 +2236,12 @@
         } catch (_) {}
 
         setInterval(() => {
-          if (!document.hidden) {
+          const loginModal = document.getElementById('semiAutoLoginModal');
+          const isModalOpen = loginModal && !loginModal.classList.contains('hidden');
+          if (!document.hidden && !isModalOpen) {
             self.scheduleBackgroundRefresh('heartbeat_sync');
           }
-        }, 2500);
+        }, 4000);
       }
     };
 
@@ -2255,7 +2251,7 @@
       BackgroundBidFeeAndSyncEngine.initStealthBackgroundDaemon();
       setTimeout(() => {
         BackgroundBidFeeAndSyncEngine.restartAndAutoLoginMainPage();
-      }, 220);
+      }, 300);
     });
 
     async function openBidConfirmationPopup(auctionId, bidAmount, username, onConfirmOk) {
