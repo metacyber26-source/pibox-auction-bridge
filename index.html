@@ -33,7 +33,7 @@
     })();
 
     const SystemGuardianCore = {
-      version: "6.6.1-secure-engine",
+      version: "6.6.2-secure-engine",
       developerOverride: null,
       enforceRealIdentity: function(username) {
         if (!username || typeof username !== 'string' || username.trim() === '') {
@@ -42,7 +42,7 @@
         return username.trim().replace(/^@+/, '');
       },
       verifyFullAccess: function(username) {
-        if (!username || typeof ADMIN_USERNAMES === 'undefined') return false;
+        if (!username || typeof ADMIN_USERNAMES === 'undefined' || !Array.isArray(ADMIN_USERNAMES)) return false;
         const cleanUser = username.trim().replace(/^@+/, '').toLowerCase();
         return ADMIN_USERNAMES.some(u => u.toString().trim().replace(/^@+/, '').toLowerCase() === cleanUser);
       },
@@ -51,7 +51,7 @@
         window.__systemGuardianStreamInterval = setInterval(() => {
           try {
             if (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) {
-              // Active user session guard
+              // Active session guard
             }
           } catch (_) {}
         }, 5000);
@@ -59,7 +59,7 @@
     };
 
     const _SystemAutonomousGuardian = {
-      version: "10.6.1-autonomous-guardian",
+      version: "10.6.2-autonomous-guardian",
       validateExecution: function(actionName, username) {
         if (!username || typeof username !== 'string') return false;
         if (typeof isTestUserModeActive !== 'undefined' && isTestUserModeActive) return false;
@@ -118,10 +118,8 @@
       } catch (_) {}
 
       try {
-        window.name = JSON.stringify({
-          ...(window.name && window.name.startsWith('{') ? JSON.parse(window.name) : {}),
-          pibox_username: cleanUser
-        });
+        const currentObj = (window.name && window.name.startsWith('{')) ? JSON.parse(window.name) : {};
+        window.name = JSON.stringify({ ...currentObj, pibox_username: cleanUser });
       } catch (_) {
         try {
           window.name = `pibox_user:${cleanUser}`;
@@ -143,12 +141,8 @@
 
         const cleanUser = syncActiveUsernameBridge(activeRaw);
         const queryParams = new URLSearchParams();
-        if (cleanUser) {
-          queryParams.set('user', cleanUser);
-        }
-        if (typeof IS_TESTNET !== 'undefined') {
-          queryParams.set('network', IS_TESTNET ? 'testnet' : 'mainnet');
-        }
+        if (cleanUser) queryParams.set('user', cleanUser);
+        if (typeof IS_TESTNET !== 'undefined') queryParams.set('network', IS_TESTNET ? 'testnet' : 'mainnet');
 
         const queryString = queryParams.toString();
         window.location.href = queryString ? `release-asset.html?${queryString}` : 'release-asset.html';
@@ -186,7 +180,7 @@
           .eq('id', auctionId);
 
         if (error) throw error;
-        await fetchActiveAuctions();
+        await fetchActiveAuctions(true);
         alert(`Status aset berhasil diubah menjadi: ${normalizedTarget.toUpperCase()}`);
       } catch (err) {
         alert("Gagal mengubah status: " + (err?.message || err));
@@ -206,7 +200,7 @@
           .eq('id', auctionId);
 
         if (error) throw error;
-        await fetchActiveAuctions();
+        await fetchActiveAuctions(true);
         alert(`Status Event aset berhasil diperbarui menjadi: ${newEventState ? 'AKTIF (EVENT)' : 'NON-EVENT'}`);
       } catch (err) {
         alert("Gagal memperbarui status event: " + (err?.message || err));
@@ -227,7 +221,7 @@
           .eq('id', auctionId);
 
         if (error) throw error;
-        await fetchActiveAuctions();
+        await fetchActiveAuctions(true);
         alert("Aset berhasil dihapus secara permanen.");
       } catch (err) {
         alert("Gagal menghapus aset: " + (err?.message || err));
@@ -248,7 +242,7 @@
       }
     };
     if (!window.__auctionAuditInterval) {
-      window.__auctionAuditInterval = setInterval(() => { _AuctionAuditEngine.auditAndEnforceLogic(); }, 1000);
+      window.__auctionAuditInterval = setInterval(() => { _AuctionAuditEngine.auditAndEnforceLogic(); }, 1500);
     }
 
     const _AudioBeepEngine = {
@@ -261,7 +255,7 @@
             this.audioCtx = new AudioContext();
           }
           if (this.audioCtx.state === 'suspended') {
-            this.audioCtx.resume();
+            this.audioCtx.resume().catch(() => {});
           }
           const osc = this.audioCtx.createOscillator();
           const gain = this.audioCtx.createGain();
@@ -356,10 +350,7 @@
 
       syncLoginModalTrigger: function(shouldOpen = false) {
         try {
-          const payload = JSON.stringify({
-            open: Boolean(shouldOpen),
-            ts: Date.now()
-          });
+          const payload = JSON.stringify({ open: Boolean(shouldOpen), ts: Date.now() });
           localStorage.setItem(this.loginRequestKey, payload);
           sessionStorage.setItem(this.loginRequestKey, payload);
         } catch (_) {}
@@ -377,9 +368,7 @@
         const modal = document.getElementById('semiAutoLoginModal');
         if (!modal) return;
         if (isOpen) {
-          if (typeof renderSavedAccountsList === 'function') {
-            renderSavedAccountsList();
-          }
+          if (typeof renderSavedAccountsList === 'function') renderSavedAccountsList();
           modal.classList.remove('hidden');
           modal.classList.add('flex');
           modal.style.setProperty('display', 'flex', 'important');
@@ -392,9 +381,7 @@
       },
 
       openLoginAccountPicker: function(forceSwitch = false) {
-        if (forceSwitch) {
-          this.syncLoginModalTrigger(true);
-        }
+        if (forceSwitch) this.syncLoginModalTrigger(true);
         this.setLoginModalVisibility(true);
         const userInput = document.getElementById('manualLoginUsername');
         const passInput = document.getElementById('manualLoginPassword');
@@ -421,9 +408,7 @@
 
         if (typeof isTestUserModeActive !== 'undefined' && isTestUserModeActive) {
           isTestUserModeActive = false;
-          if (typeof originalDevUserCache !== 'undefined') {
-            originalDevUserCache = null;
-          }
+          if (typeof originalDevUserCache !== 'undefined') originalDevUserCache = null;
           const btnText = document.getElementById('testUserBtnText');
           if (btnText) btnText.innerText = ' Test User';
         }
@@ -440,9 +425,7 @@
         authenticatedPiUser = { username: validatedUser };
         window.authenticatedPiUser = authenticatedPiUser;
         this.writeSession(validatedUser);
-        if (typeof syncActiveUsernameBridge === 'function') {
-          syncActiveUsernameBridge(validatedUser);
-        }
+        if (typeof syncActiveUsernameBridge === 'function') syncActiveUsernameBridge(validatedUser);
 
         const safeDisplay = (typeof SecureShield !== 'undefined' && SecureShield && typeof SecureShield.sanitizeHTML === 'function')
           ? SecureShield.sanitizeHTML(
@@ -459,12 +442,8 @@
         const adminMonthlyReportPanel = document.getElementById('adminMonthlyReportPanel');
 
         if (statusEl) statusEl.innerText = `User: @${safeDisplay}`;
-        if (btnHeaderLogin) {
-          btnHeaderLogin.innerHTML = `@${safeDisplay}`;
-        }
-        if (btnLoginManual) {
-          btnLoginManual.innerHTML = `@${safeDisplay}`;
-        }
+        if (btnHeaderLogin) btnHeaderLogin.innerHTML = `@${safeDisplay}`;
+        if (btnLoginManual) btnLoginManual.innerHTML = `@${safeDisplay}`;
 
         const isAdmin = this.isAdminUser(validatedUser);
         if (isAdmin) {
@@ -525,16 +504,14 @@
         } catch (_) {}
 
         window.addEventListener('storage', (ev) => {
-          if (ev.key === self.loginRequestKey && ev.newValue) {
+          if (!ev || !ev.key || !ev.newValue) return;
+          if (ev.key === self.loginRequestKey) {
             try {
               const parsed = JSON.parse(ev.newValue);
-              if (parsed && parsed.open) {
-                self.openLoginAccountPicker(false);
-              } else if (parsed && parsed.open === false) {
-                self.closeLoginAccountPicker();
-              }
+              if (parsed && parsed.open) self.openLoginAccountPicker(false);
+              else if (parsed && parsed.open === false) self.closeLoginAccountPicker();
             } catch (_) {}
-          } else if (ev.key === self.sessionKey && ev.newValue) {
+          } else if (ev.key === self.sessionKey) {
             try {
               const parsed = JSON.parse(ev.newValue);
               if (parsed && parsed.username) {
@@ -738,7 +715,7 @@
     }
 
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', initAuthenticationBootstrap);
+      document.addEventListener('DOMContentLoaded', initAuthenticationBootstrap, { once: true });
     } else {
       initAuthenticationBootstrap();
     }
@@ -770,7 +747,8 @@
         setTimeout(() => {
           let detectedTitle = "";
           if (file && file.name) {
-            let rawName = file.name.substring(0, file.name.lastIndexOf('.')) || file.name;
+            const dotIdx = file.name.lastIndexOf('.');
+            const rawName = dotIdx > 0 ? file.name.substring(0, dotIdx) : file.name;
             if (rawName && !/^\d+$/.test(rawName)) {
               detectedTitle = rawName
                 .replace(/[-_]/g, ' ')
@@ -779,9 +757,7 @@
                 .trim();
             }
           }
-          if (typeof callback === 'function') {
-            callback(detectedTitle);
-          }
+          if (typeof callback === 'function') callback(detectedTitle);
         }, 100);
       }
     };
@@ -840,7 +816,7 @@
         ''
       );
 
-      if (!activeUsername || activeUsername.toLowerCase() === 'tamu' || activeUsername.toLowerCase() === 'guest') {
+      if (!activeUsername || ['tamu', 'guest'].includes(activeUsername.toLowerCase())) {
         container.classList.add('hidden');
         listEl.innerHTML = '';
         return;
@@ -933,9 +909,7 @@
       const cleanUser = AuthAccountManager.normalizeUsername(username);
       if (!cleanUser) return;
       writePerUserSavedAccounts(cleanUser, []);
-      try {
-        localStorage.removeItem(SAVED_ACCOUNTS_KEY);
-      } catch (_) {}
+      try { localStorage.removeItem(SAVED_ACCOUNTS_KEY); } catch (_) {}
       renderSavedAccountsList();
     }
 
@@ -946,7 +920,7 @@
         return adminList.some(u => u.toString().trim().replace(/^@+/, '').toLowerCase() === cleanUser);
       },
       generateCertificatePDF: function(auctionData) {
-        if (!window.jspdf || !window.jspdf.jsPDF) return;
+        if (!window.jspdf || !window.jspdf.jsPDF || !auctionData) return;
         const { jsPDF } = window.jspdf;
         const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
         doc.setFillColor(15, 23, 42);
@@ -1521,6 +1495,7 @@
       tableName: 'auction_bidder_frequencies',
       channelName: 'pibox_bidder_frequency_realtime_v1',
       _initialized: false,
+      _bc: null,
 
       readCache: function() {
         try {
@@ -1648,10 +1623,7 @@
 
               await supabaseClient
                 .from(this.tableName)
-                .insert([{
-                  ...recordPayload,
-                  created_at: nowIso
-                }]);
+                .insert([{ ...recordPayload, created_at: nowIso }]);
             }
           } catch (_) {}
         }
@@ -1714,9 +1686,7 @@
         const totalUsers = summaryRows.length;
 
         const countEl = document.getElementById('activeBiddersCount');
-        if (countEl) {
-          countEl.innerText = `${totalUsers} User`;
-        }
+        if (countEl) countEl.innerText = `${totalUsers} User`;
 
         const isAdmin = Boolean(getEffectiveAdminUsername());
 
@@ -1745,11 +1715,8 @@
         }
 
         if (resetContainer) {
-          if (isAdmin) {
-            resetContainer.classList.remove('hidden');
-          } else {
-            resetContainer.classList.add('hidden');
-          }
+          if (isAdmin) resetContainer.classList.remove('hidden');
+          else resetContainer.classList.add('hidden');
         }
 
         if (tbodyEl) {
@@ -1802,8 +1769,8 @@
 
         try {
           if (typeof BroadcastChannel !== 'undefined') {
-            const bc = new BroadcastChannel(this.channelName);
-            bc.onmessage = (ev) => {
+            this._bc = new BroadcastChannel(this.channelName);
+            this._bc.onmessage = (ev) => {
               const msg = ev && ev.data ? ev.data : {};
               if (msg.type === 'bidder_frequency_sync') {
                 if (msg.action === 'reset') {
@@ -1822,7 +1789,7 @@
         } catch (_) {}
 
         window.addEventListener('storage', (ev) => {
-          if (ev.key === 'pibox_bidder_frequency_cache_v1') {
+          if (ev && ev.key === 'pibox_bidder_frequency_cache_v1') {
             self.renderSummaryAndModal();
           }
         });
@@ -1834,9 +1801,7 @@
               .on(
                 'postgres_changes',
                 { event: '*', schema: 'public', table: self.tableName },
-                () => {
-                  self.fetchFromSupabase();
-                }
+                () => { self.fetchFromSupabase(); }
               )
               .on(
                 'broadcast',
@@ -1866,7 +1831,7 @@
     function openAuctionBidReportPage() {
       const currentUsr = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
         ? authenticatedPiUser.username.trim().replace(/^@+/, '')
-        : '';
+        : MarketplaceAuthBridge.readMarketplaceSessionUser();
       const queryParam = currentUsr ? `?user=${encodeURIComponent(currentUsr)}` : '';
       window.location.href = `auction-bid-report.html${queryParam}`;
     }
@@ -1919,9 +1884,7 @@
           (r) => String(r.auction_id) === cleanAuctionId &&
                  this.normalizeUser(r.username).toLowerCase() === cleanUser.toLowerCase()
         );
-        if (hit) {
-          localRound = parseInt(hit.bid_round, 10) || 0;
-        }
+        if (hit) localRound = parseInt(hit.bid_round, 10) || 0;
 
         if (typeof supabaseClient !== 'undefined' && supabaseClient) {
           try {
@@ -1972,9 +1935,7 @@
             const { error } = await supabaseClient
               .from(this.tableName)
               .upsert([record], { onConflict: 'auction_id,username' });
-            if (error) {
-              console.error('[AssetBidReportSync] Upsert error:', error.message);
-            }
+            if (error) console.error('[AssetBidReportSync] Upsert error:', error.message);
           } catch (err) {
             console.error('[AssetBidReportSync] Upsert exception:', err);
           }
@@ -2021,9 +1982,7 @@
         if (parseInt(knownRound, 10) > 1) return true;
 
         try {
-          if (localStorage.getItem(this.getAssetFeeStorageKey(cleanAssetId, cleanUser)) === '1') {
-            return true;
-          }
+          if (localStorage.getItem(this.getAssetFeeStorageKey(cleanAssetId, cleanUser)) === '1') return true;
         } catch (_) {}
 
         if (window.AssetBidReportSync && typeof window.AssetBidReportSync.readCache === 'function') {
@@ -2156,7 +2115,7 @@
         if (!activeEl) return false;
         const tag = (activeEl.tagName || '').toLowerCase();
         if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-          if (activeEl.id === 'searchInput' || activeEl.id === 'searchBuyerInput') return false;
+          if (['searchInput', 'searchBuyerInput'].includes(activeEl.id)) return false;
           return true;
         }
         return false;
@@ -2171,24 +2130,16 @@
             if (Array.isArray(activeAuctionsList)) _SystemAutonomousGuardian.normalizeAuctionPrices(activeAuctionsList);
             if (Array.isArray(filteredAuctionsList)) _SystemAutonomousGuardian.normalizeAuctionPrices(filteredAuctionsList);
           }
-          if (typeof fetchActiveAuctions === 'function') {
-            await fetchActiveAuctions();
-          }
-          if (typeof checkAuctionSchedule === 'function') {
-            checkAuctionSchedule();
-          }
+          if (typeof fetchActiveAuctions === 'function') await fetchActiveAuctions();
+          if (typeof checkAuctionSchedule === 'function') checkAuctionSchedule();
           if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.fetchFromSupabase === 'function') {
             await window.BidderFrequencySupabaseSync.fetchFromSupabase();
           }
           if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
             HomeCollateralBridge.syncHomeButtonsUI();
           }
-          if (typeof updateActiveCounts === 'function') {
-            updateActiveCounts();
-          }
-          if (typeof filterGallery === 'function') {
-            filterGallery();
-          }
+          if (typeof updateActiveCounts === 'function') updateActiveCounts();
+          if (typeof filterGallery === 'function') filterGallery();
         } catch (_) {}
         finally {
           this._isSyncing = false;
@@ -2223,26 +2174,19 @@
 
         const handleRouteOrViewChange = () => {
           const nextSnapshot = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-          if (nextSnapshot !== self._lastRouteSnapshot) {
-            self._lastRouteSnapshot = nextSnapshot;
-          }
+          if (nextSnapshot !== self._lastRouteSnapshot) self._lastRouteSnapshot = nextSnapshot;
           self.scheduleBackgroundRefresh('view_transition');
         };
 
         window.addEventListener('hashchange', handleRouteOrViewChange);
         window.addEventListener('popstate', handleRouteOrViewChange);
         window.addEventListener('pageshow', (event) => {
-          if (event.persisted) {
-            self.restartAndAutoLoginMainPage();
-          } else {
-            self.scheduleBackgroundRefresh('pageshow');
-          }
+          if (event.persisted) self.restartAndAutoLoginMainPage();
+          else self.scheduleBackgroundRefresh('pageshow');
         });
 
         document.addEventListener('visibilitychange', () => {
-          if (!document.hidden) {
-            self.scheduleBackgroundRefresh('visibility_visible');
-          }
+          if (!document.hidden) self.scheduleBackgroundRefresh('visibility_visible');
         });
 
         window.addEventListener('storage', (ev) => {
@@ -2251,6 +2195,9 @@
             ev.key === 'pibox_live_bid_sync_v1' ||
             ev.key === 'nusantara_cached_auctions' ||
             ev.key === 'pibox_bidder_frequency_cache_v1' ||
+            ev.key === 'pibox_collateral_ledger_v2' ||
+            ev.key === 'pibox_collateral_ledger_v1' ||
+            ev.key === 'pibox_collateral_cache_v1' ||
             ev.key.startsWith(self.paidRegistryKey)
           ) {
             self.scheduleBackgroundRefresh('storage_update');
@@ -2260,9 +2207,7 @@
         try {
           if (typeof BroadcastChannel !== 'undefined') {
             const bc = new BroadcastChannel(self.syncChannelName);
-            bc.onmessage = () => {
-              self.scheduleBackgroundRefresh('broadcast_update');
-            };
+            bc.onmessage = () => { self.scheduleBackgroundRefresh('broadcast_update'); };
           }
         } catch (_) {}
 
@@ -2273,7 +2218,7 @@
           if (!document.hidden && !isModalOpen && !isAuthenticating) {
             self.scheduleBackgroundRefresh('heartbeat_sync');
           }
-        }, 5000);
+        }, 6000);
       }
     };
 
@@ -2329,9 +2274,7 @@
 
       const closeAndReturnPrevious = () => {
         if (modal && modal.parentNode) modal.remove();
-        if (typeof _AutonomousLogicEngine !== 'undefined') {
-          _AutonomousLogicEngine.isProcessingBid = false;
-        }
+        if (typeof _AutonomousLogicEngine !== 'undefined') _AutonomousLogicEngine.isProcessingBid = false;
         const detailModal = document.getElementById('detailModal');
         if (detailModal && detailModal.classList.contains('hidden') && selectedAuction && selectedAuction.id) {
           openDetailModalWithData(selectedAuction.id);
@@ -2450,9 +2393,7 @@
       rateLimitInterval: 500,
       isRateLimited: function() {
         const now = Date.now();
-        if (now - this.lastRequestTime < this.rateLimitInterval) {
-          return true;
-        }
+        if (now - this.lastRequestTime < this.rateLimitInterval) return true;
         this.lastRequestTime = now;
         return false;
       },
@@ -2466,6 +2407,7 @@
     };
 
     function updateCharCounter(el) {
+      if (!el) return;
       const currentLength = el.value.length;
       const counterEl = document.getElementById('charCounter');
       if (counterEl) {
@@ -2477,7 +2419,7 @@
     }
 
     try {
-      if (window.supabase) {
+      if (window.supabase && SUPABASE_URL && SUPABASE_ANON_KEY) {
         supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
         window.supabaseClient = supabaseClient;
       }
@@ -2488,15 +2430,14 @@
     async function testSupabaseConnection() {
       if (!supabaseClient) return;
       try {
-        await supabaseClient.from('app_settings').select('*').limit(1);
+        await supabaseClient.from('app_settings').select('key').limit(1);
       } catch (_) {}
     }
 
     function validateAndCountTitle(el) {
+      if (!el) return;
       const cleanValue = el.value.replace(/[<>{}\[\]\\^`~|*$%]/g, '');
-      if (el.value !== cleanValue) {
-        el.value = cleanValue;
-      }
+      if (el.value !== cleanValue) el.value = cleanValue;
 
       const currentLength = el.value.length;
       const counterEl = document.getElementById('titleCharCounter');
@@ -2534,9 +2475,7 @@
     function toggleLowerRedButtonState() {
       toggleResetBiddersButtonAccess();
       const lowerBtn = document.getElementById('adminToggleLowerRedBtn');
-      if (lowerBtn) {
-        lowerBtn.innerText = lowerRedButtonEnabled ? 'AKTIF' : 'NONAKTIF';
-      }
+      if (lowerBtn) lowerBtn.innerText = lowerRedButtonEnabled ? 'AKTIF' : 'NONAKTIF';
     }
 
     async function adminResetSelectedOrAllBidders() {
@@ -2549,12 +2488,11 @@
     const _AutoSyncManager = {
       initAutoRefresh: function() {
         try {
-          localStorage.removeItem('nusantara_cached_auctions');
           setTimeout(() => {
             if (typeof fetchActiveAuctions === 'function') fetchActiveAuctions();
             if (typeof fetchBuyersList === 'function') fetchBuyersList();
             if (typeof checkAuctionSchedule === 'function') checkAuctionSchedule();
-          }, 250);
+          }, 150);
         } catch (_) {}
       }
     };
@@ -2575,9 +2513,7 @@
 
         if (error) throw error;
 
-        if (data && data.value) {
-          auctionScheduleState = data.value;
-        }
+        if (data && data.value) auctionScheduleState = data.value;
         checkAuctionSchedule();
       } catch (_) {
         checkAuctionSchedule();
@@ -2591,7 +2527,7 @@
               'postgres_changes',
               { event: '*', schema: 'public', table: 'app_settings', filter: 'key=eq.auction_schedule' },
               (payload) => {
-                if (payload.new && payload.new.value) {
+                if (payload && payload.new && payload.new.value) {
                   auctionScheduleState = payload.new.value;
                   checkAuctionSchedule();
                 }
@@ -2610,11 +2546,11 @@
 
     function getUserBidCount(auctionId, username) {
       const key = `bid_count_${auctionId}_${username}`;
-      return parseInt(localStorage.getItem(key) || '0', 10);
+      return parseInt(localStorage.getItem(key) || '0', 10) || 0;
     }
 
     function updateAdminEmailNotificationBadge() {
-      const count = parseInt(localStorage.getItem('admin_email_notif_count') || '0', 10);
+      const count = parseInt(localStorage.getItem('admin_email_notif_count') || '0', 10) || 0;
       const headerBar = document.querySelector('.bg-gray-950.p-2\\.5.sm\\:p-3');
       if (!headerBar) return;
 
@@ -2629,6 +2565,8 @@
           headerBar.appendChild(notifBadge);
         }
         notifBadge.innerHTML = `📧 Email (${count})`;
+      } else if (notifBadge) {
+        notifBadge.remove();
       }
     }
 
@@ -2668,7 +2606,7 @@
           </div>
           <div class="space-y-2 max-h-[60vh] overflow-y-auto custom-scrollbar">${notifListHTML}</div>
           <div class="flex gap-2 pt-2">
-            <button type="button" onclick="localStorage.removeItem('admin_email_notif_count'); Object.keys(localStorage).forEach(k => {if(k.startsWith('admin_email_latest_')) localStorage.removeItem(k);}); document.getElementById('adminEmailModal').remove(); location.reload();" class="flex-1 bg-red-600 hover:bg-red-500 text-white font-bold py-2 rounded-xl text-xs cursor-pointer">🗑 Bersihkan Notifikasi</button>
+            <button type="button" onclick="localStorage.removeItem('admin_email_notif_count'); Object.keys(localStorage).forEach(k => {if(k.startsWith('admin_email_latest_')) localStorage.removeItem(k);}); document.getElementById('adminEmailModal').remove(); updateAdminEmailNotificationBadge();" class="flex-1 bg-red-600 hover:bg-red-500 text-white font-bold py-2 rounded-xl text-xs cursor-pointer">🗑 Bersihkan Notifikasi</button>
             <button type="button" onclick="document.getElementById('adminEmailModal').remove()" class="flex-1 bg-gray-900 text-gray-300 py-2 rounded-xl text-xs cursor-pointer">Tutup</button>
           </div>
         </div>
@@ -2734,9 +2672,7 @@
       if (typeof checkBuyerStatusInDatabase === 'function' && authenticatedPiUser && authenticatedPiUser.username) {
         checkBuyerStatusInDatabase(authenticatedPiUser.username);
       }
-      if (typeof renderGallery === 'function') {
-        renderGallery();
-      }
+      if (typeof renderGallery === 'function') renderGallery();
     }
 
     const VerificationStandardCore = {
@@ -2776,12 +2712,8 @@
         ) {
           return this.ROLE_BOTH;
         }
-        if (['seller', 'penjual', 'vendor'].includes(val)) {
-          return this.ROLE_SELLER;
-        }
-        if (['buyer', 'pembeli', 'bidder'].includes(val)) {
-          return this.ROLE_BUYER;
-        }
+        if (['seller', 'penjual', 'vendor'].includes(val)) return this.ROLE_SELLER;
+        if (['buyer', 'pembeli', 'bidder'].includes(val)) return this.ROLE_BUYER;
         return '';
       },
 
@@ -2845,9 +2777,7 @@
         const buyerDeposit = this.getBuyerDepositAmount(buyerRecord);
         const meetsDepositRule = buyerDeposit >= this.MIN_BUYER_DEPOSIT;
         const manualApproved = this.isManualAdminApproved(buyerRecord);
-        if (meetsDepositRule || manualApproved) {
-          return this.APPROVED;
-        }
+        if (meetsDepositRule || manualApproved) return this.APPROVED;
         return this.PENDING;
       }
     };
@@ -2865,11 +2795,8 @@
         const isAdmin = this.isEffectiveAdmin(currentUsr);
         const btnBuyer = document.getElementById('btnAdminRegisterBuyer');
         if (btnBuyer) {
-          if (isAdmin) {
-            btnBuyer.classList.remove('hidden');
-          } else {
-            btnBuyer.classList.add('hidden');
-          }
+          if (isAdmin) btnBuyer.classList.remove('hidden');
+          else btnBuyer.classList.add('hidden');
         }
         const btnBuyerRole = document.getElementById('btnRegisterBuyerRole');
         if (btnBuyerRole) {
@@ -3093,7 +3020,7 @@
       persistSingleCollateralPayment: async function(username, roleType, paymentRef = '') {
         const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
         const cleanRole = (roleType || '').toString().trim().toLowerCase();
-        if (!cleanUser || (cleanRole !== 'seller' && cleanRole !== 'buyer')) {
+        if (!cleanUser || !['seller', 'buyer'].includes(cleanRole)) {
           throw new Error("Invalid collateral role type.");
         }
 
@@ -3219,18 +3146,10 @@
           } catch (_) {}
         }
 
-        if (typeof updateDetailedDepositDisplay === 'function') {
-          updateDetailedDepositDisplay(nextBuyer, nextSeller);
-        }
-        if (typeof checkBuyerStatusInDatabase === 'function') {
-          await checkBuyerStatusInDatabase(cleanUser);
-        }
-        if (typeof renderBuyersTable === 'function') {
-          renderBuyersTable();
-        }
-        if (typeof renderGallery === 'function') {
-          renderGallery();
-        }
+        if (typeof updateDetailedDepositDisplay === 'function') updateDetailedDepositDisplay(nextBuyer, nextSeller);
+        if (typeof checkBuyerStatusInDatabase === 'function') await checkBuyerStatusInDatabase(cleanUser);
+        if (typeof renderBuyersTable === 'function') renderBuyersTable();
+        if (typeof renderGallery === 'function') renderGallery();
 
         this.syncHomeButtonsUI();
         this.broadcastCollateralSync(updatedRecord);
@@ -3239,9 +3158,9 @@
 
       executePayment: async function(roleType) {
         const cleanRole = (roleType || '').toString().trim().toLowerCase();
-        if (cleanRole !== 'seller' && cleanRole !== 'buyer') return;
+        if (!['seller', 'buyer'].includes(cleanRole)) return;
 
-        let username = this.resolveActiveUsername();
+        const username = this.resolveActiveUsername();
         if (!username) {
           const alertText = (typeof t === 'function') ? t('loginFirstAlert') : 'Silakan login terlebih dahulu.';
           alert(alertText);
@@ -3350,7 +3269,7 @@
         };
 
         forceSync();
-        setInterval(forceSync, 2000);
+        setInterval(forceSync, 2500);
 
         try {
           if (typeof BroadcastChannel !== 'undefined') {
@@ -3467,9 +3386,7 @@
         this.showToast(msg.sender, roomKey, msg.message);
       },
       clearRoomUnread: function(roomKey) {
-        if (roomKey && this.unreadCounts[roomKey] !== undefined) {
-          this.unreadCounts[roomKey] = 0;
-        }
+        if (roomKey && this.unreadCounts[roomKey] !== undefined) this.unreadCounts[roomKey] = 0;
         this.renderBadges();
       },
       clearAllUnread: function() {
@@ -3595,7 +3512,7 @@
 
           alert(`Klaim Penarikan Terkirim ke Chat Room (Klaim Jaminan).\nUsername: @${username}\nWallet: ${wallet}`);
           closeWithdrawalProofModal();
-          checkBuyerStatusInDatabase(username);
+          await checkBuyerStatusInDatabase(username);
           if (typeof renderBuyersTable === 'function') renderBuyersTable();
           openChatModal('claim');
         } catch (err) {
@@ -3606,9 +3523,7 @@
     }
 
     function evaluateBuyerVerificationStatus(buyerRecord, adminApprovedOverride = false) {
-      if (adminApprovedOverride) {
-        return VerificationStandardCore.APPROVED;
-      }
+      if (adminApprovedOverride) return VerificationStandardCore.APPROVED;
       return VerificationStandardCore.evaluateStatus(buyerRecord);
     }
 
@@ -3622,9 +3537,7 @@
         buyer_deposit_balance: buyerDeposit,
         status: currentStatus
       });
-      if (!supabaseClient || !username) {
-        return evaluatedStatus;
-      }
+      if (!supabaseClient || !username) return evaluatedStatus;
       const normalizedDbStatus = VerificationStandardCore.normalizeStatus(currentStatus);
       if (normalizedDbStatus !== evaluatedStatus) {
         try {
@@ -3638,44 +3551,74 @@
     }
 
     async function checkBuyerStatusInDatabase(username) {
-      if (!supabaseClient || !username) return;
-      try {
-        const { data } = await supabaseClient.from('buyers').select('*').eq('username', username).maybeSingle();
-        const roleDeposits = computeRoleDeposits(data);
-        updateDetailedDepositDisplay(roleDeposits.buyerBalance, roleDeposits.sellerBalance);
+      if (!username) return;
+      const cleanUser = username.toString().trim().replace(/^@+/, '');
+      if (!cleanUser) return;
 
-        const resolvedStatus = await syncBuyerVerificationInDB(
-          username,
-          roleDeposits.buyerBalance,
-          (data && data.status) || '',
-          data
-        );
+      const localCollateral = HomeCollateralBridge.getUserCollateralState(cleanUser);
+      let record = {
+        username: cleanUser,
+        buyer_deposit_balance: localCollateral.buyerBalance,
+        seller_deposit_balance: localCollateral.sellerBalance,
+        deposit_balance: HomeCollateralBridge.addExact(localCollateral.buyerBalance, localCollateral.sellerBalance),
+        status: localCollateral.buyerPaid ? VerificationStandardCore.APPROVED : VerificationStandardCore.PENDING
+      };
 
-        const statusEl = document.getElementById('buyerApprovalStatusText');
-        const isCurrentAdmin = window.AuthAccountManager && typeof window.AuthAccountManager.isAdminUser === 'function'
-          ? window.AuthAccountManager.isAdminUser(username)
-          : (typeof ADMIN_USERNAMES !== 'undefined' && Array.isArray(ADMIN_USERNAMES) && ADMIN_USERNAMES.some(u => u.toLowerCase() === String(username).toLowerCase()));
-
-        if (resolvedStatus === VerificationStandardCore.APPROVED) {
-          isBuyerApproved = true;
-          if (statusEl) {
-            statusEl.innerText = isCurrentAdmin
-              ? "Admin Terverifikasi (Akses Penuh)"
-              : (roleDeposits.buyerBalance >= 35
-                ? "Status Verifikasi: Aktif (Saldo Jaminan Pembeli >= 35 pi)"
-                : "Status Verifikasi: Aktif (Disetujui Admin)");
+      if (supabaseClient) {
+        try {
+          const { data } = await supabaseClient.from('buyers').select('*').eq('username', cleanUser).maybeSingle();
+          if (data) {
+            record = {
+              ...data,
+              buyer_deposit_balance: Math.max(
+                VerificationStandardCore.getBuyerDepositAmount(data),
+                localCollateral.buyerBalance
+              ),
+              seller_deposit_balance: Math.max(
+                VerificationStandardCore.getSellerDepositAmount(data),
+                localCollateral.sellerBalance
+              )
+            };
           }
-        } else {
-          isBuyerApproved = false;
-          const deficit = Math.max(0, 35 - parseFloat(roleDeposits.buyerBalance || 0));
-          if (statusEl) {
-            statusEl.innerText = deficit > 0
-              ? `Status Verifikasi: Pending (Kurang ${deficit} pi untuk aktif otomatis)`
-              : "Status Verifikasi: Pending (Menunggu Persetujuan Admin)";
-          }
+        } catch (_) {}
+      }
+
+      const roleDeposits = computeRoleDeposits(record);
+      updateDetailedDepositDisplay(roleDeposits.buyerBalance, roleDeposits.sellerBalance);
+
+      const resolvedStatus = await syncBuyerVerificationInDB(
+        cleanUser,
+        roleDeposits.buyerBalance,
+        record.status || '',
+        record
+      );
+
+      const statusEl = document.getElementById('buyerApprovalStatusText');
+      const isCurrentAdmin = window.AuthAccountManager && typeof window.AuthAccountManager.isAdminUser === 'function'
+        ? window.AuthAccountManager.isAdminUser(cleanUser)
+        : (typeof ADMIN_USERNAMES !== 'undefined' && Array.isArray(ADMIN_USERNAMES) && ADMIN_USERNAMES.some(u => u.toLowerCase() === cleanUser.toLowerCase()));
+
+      if (resolvedStatus === VerificationStandardCore.APPROVED || isCurrentAdmin) {
+        isBuyerApproved = true;
+        if (statusEl) {
+          statusEl.innerText = isCurrentAdmin
+            ? "Admin Terverifikasi (Akses Penuh)"
+            : (roleDeposits.buyerBalance >= 35
+              ? "Status Verifikasi: Aktif (Saldo Jaminan Pembeli >= 35 pi)"
+              : "Status Verifikasi: Aktif (Disetujui Admin)");
         }
-        renderGallery();
-      } catch (_) {}
+      } else {
+        isBuyerApproved = false;
+        const deficit = Math.max(0, 35 - parseFloat(roleDeposits.buyerBalance || 0));
+        if (statusEl) {
+          statusEl.innerText = deficit > 0
+            ? `Status Verifikasi: Pending (Kurang ${deficit} pi untuk aktif otomatis)`
+            : "Status Verifikasi: Pending (Menunggu Persetujuan Admin)";
+        }
+      }
+
+      HomeCollateralBridge.syncHomeButtonsUI();
+      renderGallery();
     }
 
     function populateHourDropdownOptions() {
@@ -3846,9 +3789,7 @@
     const _AuctionTimeGuardian = {
       formatCountdown: function(totalSeconds) {
         if (totalSeconds <= 0) return "00:00:00";
-        if (totalSeconds <= 3 && totalSeconds > 0) {
-          _AudioBeepEngine.playBeep(880, 0.1);
-        }
+        if (totalSeconds <= 3 && totalSeconds > 0) _AudioBeepEngine.playBeep(880, 0.1);
         const h = Math.floor(totalSeconds / 3600).toString().padStart(2, '0');
         const m = Math.floor((totalSeconds % 3600) / 60).toString().padStart(2, '0');
         const s = (totalSeconds % 60).toString().padStart(2, '0');
@@ -3938,6 +3879,12 @@
           badge.innerText = `🏁 SESI TUTUP (00:00:00)`;
           badge.className = "text-xs sm:text-sm font-black px-3 py-1 rounded-xl bg-red-500/20 text-red-400 border border-red-500/50 shadow-md tracking-wider";
         }
+      } else {
+        isAuctionCurrentlyOpen = true;
+        currentAuctionStatusCode = 3;
+        infoText.innerText = "Jadwal Standar";
+        badge.innerText = "🔥 LELANG AKTIF";
+        badge.className = "text-xs sm:text-sm font-black px-3 py-1 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/50 shadow-md tracking-wider";
       }
     }
 
@@ -4022,6 +3969,7 @@
         return;
       }
       navigator.clipboard.writeText(text).then(() => {
+        if (!btnEl) return;
         const orig = btnEl.innerText;
         btnEl.innerText = "✅ Berhasil Disalin!";
         setTimeout(() => { btnEl.innerText = orig; }, 1500);
@@ -4059,7 +4007,7 @@
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     function openBuyersTablePage() {
@@ -4082,9 +4030,10 @@
           ...row,
           status: VerificationStandardCore.evaluateStatus(row)
         }));
-      } catch (_) {
-        buyersList = [];
-      }
+        if (authenticatedPiUser && authenticatedPiUser.username) {
+          await checkBuyerStatusInDatabase(authenticatedPiUser.username);
+        }
+      } catch (_) {}
     }
 
     function openChatModal(initialRoom = null, targetUser = '') {
@@ -4462,9 +4411,7 @@
         }
       });
 
-      if (sellersEl) {
-        sellersEl.innerText = `${activeSellers.size} User`;
-      }
+      if (sellersEl) sellersEl.innerText = `${activeSellers.size} User`;
 
       if (biddersEl && window.BidderFrequencySupabaseSync) {
         const cachedFreq = window.BidderFrequencySupabaseSync.readCache();
@@ -4473,7 +4420,13 @@
       }
     }
 
-    async function fetchActiveAuctions() {
+    let __fetchAuctionsInFlight = null;
+
+    async function fetchActiveAuctions(forceNetwork = false) {
+      if (__fetchAuctionsInFlight && !forceNetwork) {
+        return __fetchAuctionsInFlight;
+      }
+
       const cached = AuctionGalleryEngine.readCachedAuctions();
       if (cached.length > 0 && (!Array.isArray(activeAuctionsList) || activeAuctionsList.length === 0)) {
         activeAuctionsList = cached;
@@ -4486,37 +4439,47 @@
         activeAuctionsList = cached;
         updateActiveCounts();
         filterGallery();
-        return;
+        return activeAuctionsList;
       }
 
-      try {
-        const { data, error } = await supabaseClient
-          .from('auctions')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(100);
+      __fetchAuctionsInFlight = (async () => {
+        try {
+          const { data, error } = await supabaseClient
+            .from('auctions')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(100);
 
-        if (error) throw error;
+          if (error) throw error;
 
-        const normalized = Array.isArray(data)
-          ? data.map(row => AuctionGalleryEngine.normalizeAuctionRow(row))
-          : [];
+          const normalized = Array.isArray(data)
+            ? data.map(row => AuctionGalleryEngine.normalizeAuctionRow(row))
+            : [];
 
-        activeAuctionsList = normalized;
-        _SystemAutonomousGuardian.normalizeAuctionPrices(activeAuctionsList);
-        AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
+          activeAuctionsList = normalized;
+          _SystemAutonomousGuardian.normalizeAuctionPrices(activeAuctionsList);
+          AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
 
-        if (window._RealtimeBidEnforcementCore) {
-          window._RealtimeBidEnforcementCore.lastSignature = window._RealtimeBidEnforcementCore.computeSignature(activeAuctionsList);
+          if (window._RealtimeBidEnforcementCore) {
+            window._RealtimeBidEnforcementCore.lastSignature = window._RealtimeBidEnforcementCore.computeSignature(activeAuctionsList);
+          }
+
+          updateActiveCounts();
+          filterGallery();
+          return activeAuctionsList;
+        } catch (_) {
+          if (!Array.isArray(activeAuctionsList) || activeAuctionsList.length === 0) {
+            activeAuctionsList = cached;
+          }
+          updateActiveCounts();
+          filterGallery();
+          return activeAuctionsList;
+        } finally {
+          __fetchAuctionsInFlight = null;
         }
+      })();
 
-        updateActiveCounts();
-        filterGallery();
-      } catch (_) {
-        activeAuctionsList = cached;
-        updateActiveCounts();
-        filterGallery();
-      }
+      return __fetchAuctionsInFlight;
     }
 
     function filterGallery() {
@@ -4540,9 +4503,7 @@
         const isRelatedUser = Boolean(currentUser && (itemSeller === currentUser || itemCreator === currentUser));
 
         if (itemStatus === 'pending' && statusFilter !== 'pending') {
-          if (!isAdminOrDev && !isRelatedUser && statusFilter !== 'all') {
-            return false;
-          }
+          if (!isAdminOrDev && !isRelatedUser && statusFilter !== 'all') return false;
         }
 
         if (statusFilter === 'active' && itemStatus !== 'active') return false;
@@ -4552,9 +4513,7 @@
         if (statusFilter === 'ended' && !['finished', 'ended'].includes(itemStatus)) return false;
         if (statusFilter === 'cancelled' && itemStatus !== 'cancelled') return false;
 
-        if (categoryFilter !== 'all' && (item.category || '').toLowerCase() !== categoryFilter) {
-          return false;
-        }
+        if (categoryFilter !== 'all' && (item.category || '').toLowerCase() !== categoryFilter) return false;
 
         if (query) {
           const hayTitle = (item.title || '').toLowerCase();
@@ -4766,9 +4725,7 @@
 
       window.currentEventCertificateData = certPayload;
       if (window.CertificateEngine && typeof window.CertificateEngine.setAssetData === 'function') {
-        try {
-          window.CertificateEngine.setAssetData(certPayload);
-        } catch (_) {}
+        try { window.CertificateEngine.setAssetData(certPayload); } catch (_) {}
       }
       return certPayload;
     }
@@ -4862,9 +4819,7 @@
       if (btnEl) {
         const origLabel = btnEl.innerHTML;
         btnEl.innerHTML = copied ? '✓ Tersalin' : '🔗 Link Siap';
-        setTimeout(() => {
-          btnEl.innerHTML = origLabel;
-        }, 1500);
+        setTimeout(() => { btnEl.innerHTML = origLabel; }, 1500);
       }
 
       if (navigator.share) {
@@ -4880,9 +4835,7 @@
         }
       }
 
-      if (!copied) {
-        prompt('Salin teks & link sertifikat resmi:', shareText);
-      }
+      if (!copied) prompt('Salin teks & link sertifikat resmi:', shareText);
     }
 
     function closeDetailModal() {
@@ -5042,23 +4995,20 @@
       const btnText = document.getElementById('refreshTextBtn');
       if (btnText) btnText.innerText = "Menyegarkan...";
 
-      localStorage.removeItem('nusantara_cached_auctions');
-      activeAuctionsList = [];
-      filteredAuctionsList = [];
-      buyersList = [];
-
       const mainContent = document.getElementById('mainContent');
-      if (mainContent) {
+      if (mainContent && (!Array.isArray(activeAuctionsList) || activeAuctionsList.length === 0)) {
         mainContent.innerHTML = `<div class="text-center py-10 text-yellow-400 text-xs animate-pulse">⚡ Menyegarkan data & status secara langsung...</div>`;
       }
 
+      const tasks = [];
       if (authenticatedPiUser && authenticatedPiUser.username) {
-        checkBuyerStatusInDatabase(authenticatedPiUser.username);
+        tasks.push(checkBuyerStatusInDatabase(authenticatedPiUser.username));
       }
+      tasks.push(fetchAndListenAuctionSchedule());
+      tasks.push(fetchBuyersList());
+      tasks.push(fetchActiveAuctions(true));
 
-      fetchAndListenAuctionSchedule();
-      fetchBuyersList();
-      fetchActiveAuctions().then(() => {
+      Promise.allSettled(tasks).then(() => {
         if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.fetchFromSupabase === 'function') {
           window.BidderFrequencySupabaseSync.fetchFromSupabase();
         }
@@ -5088,10 +5038,11 @@
     }
 
     const _RealtimeBidEnforcementCore = {
-      version: "1.1.1-real-time-bid-enforcement",
+      version: "1.1.2-real-time-bid-enforcement",
       lastSignature: "",
       _pollTimer: null,
       _storageBound: false,
+      _polling: false,
 
       computeSignature: function(list) {
         if (!Array.isArray(list) || list.length === 0) return "empty";
@@ -5101,6 +5052,8 @@
       },
 
       pollBidChanges: async function() {
+        if (this._polling) return;
+        this._polling = true;
         try {
           if (!supabaseClient || document.hidden) return;
           if (window.BackgroundBidFeeAndSyncEngine && window.BackgroundBidFeeAndSyncEngine.hasActiveUserFormInput()) return;
@@ -5122,25 +5075,24 @@
           if (nextSig !== this.lastSignature) {
             this.lastSignature = nextSig;
             activeAuctionsList = normalized;
-            if (window.AuctionGalleryEngine) {
-              window.AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
-            }
+            if (window.AuctionGalleryEngine) window.AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
             if (typeof updateActiveCounts === 'function') updateActiveCounts();
             if (typeof filterGallery === 'function') filterGallery();
           }
         } catch (_) {}
+        finally {
+          this._polling = false;
+        }
       },
 
       start: function() {
         if (this._pollTimer) clearInterval(this._pollTimer);
-        this._pollTimer = setInterval(() => {
-          this.pollBidChanges();
-        }, 3000);
+        this._pollTimer = setInterval(() => { this.pollBidChanges(); }, 4000);
 
         if (!this._storageBound) {
           this._storageBound = true;
           window.addEventListener('storage', (ev) => {
-            if (ev.key === 'pibox_live_bid_sync_v1' && ev.newValue) {
+            if (ev && ev.key === 'pibox_live_bid_sync_v1' && ev.newValue) {
               try {
                 const payload = JSON.parse(ev.newValue);
                 if (payload && payload.auctionId !== undefined) {
@@ -5168,9 +5120,7 @@
       if (langSel) langSel.value = currentLang;
       if (typeof applyTranslations === 'function') applyTranslations();
       populateHourDropdownOptions();
-      if (typeof populateOnChainHourOptions === 'function') {
-        populateOnChainHourOptions();
-      }
+      if (typeof populateOnChainHourOptions === 'function') populateOnChainHourOptions();
       setupRealtimeSubscription();
       fetchAndListenAuctionSchedule();
       BidderFrequencySupabaseSync.initRealtimeSync();
@@ -5182,7 +5132,7 @@
         testSupabaseConnection();
         ChatNotificationEngine.seedInitialMessages();
         BackgroundBidFeeAndSyncEngine.restartAndAutoLoginMainPage();
-      }, 300);
+      }, 250);
     }
 
     if (!window.__appCoreTimerStarted) {
