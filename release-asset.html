@@ -622,6 +622,8 @@
         checkReleaseFormCompletion();
       });
 
+      bindOnchainSegmentedInputsOnce();
+
       document.querySelectorAll("input, textarea, select").forEach((el) => {
         el.addEventListener("input", checkReleaseFormCompletion);
         el.addEventListener("change", checkReleaseFormCompletion);
@@ -629,13 +631,112 @@
 
       const fileInput = document.getElementById("imageFileInput");
       if (fileInput) {
-        fileInput.addEventListener("change", () => {
-          updateImagePreview(fileInput.files?.[0] || null);
+        fileInput.addEventListener("change", async () => {
+          await updateImagePreview(fileInput.files?.[0] || null);
+          checkReleaseFormCompletion();
         });
       }
     }
 
-    function updateImagePreview(file) {
+    function bindOnchainSegmentedInputsOnce() {
+      ONCHAIN_SEGMENTS.forEach((seg, idx) => {
+        const el = document.getElementById(seg.id);
+        if (!el) return;
+
+        el.addEventListener("input", () => {
+          if (isDashOnchainActive) {
+            isDashOnchainActive = false;
+          }
+          const digitsOnly = String(el.value || "").replace(/\D/g, "").slice(0, seg.maxLen);
+          el.value = digitsOnly;
+
+          if (digitsOnly.length >= seg.maxLen && idx < ONCHAIN_SEGMENTS.length - 1) {
+            const nextEl = document.getElementById(ONCHAIN_SEGMENTS[idx + 1].id);
+            if (nextEl && !nextEl.disabled) {
+              nextEl.focus();
+              nextEl.select?.();
+            }
+          }
+
+          syncOnchainTimeValidationUi();
+          checkReleaseFormCompletion();
+        });
+
+        el.addEventListener("keydown", (event) => {
+          if (
+            event.key === "Backspace" &&
+            !String(el.value || "").length &&
+            idx > 0
+          ) {
+            event.preventDefault();
+            const prevEl = document.getElementById(ONCHAIN_SEGMENTS[idx - 1].id);
+            if (prevEl && !prevEl.disabled) {
+              prevEl.focus();
+              const prevVal = String(prevEl.value || "");
+              prevEl.value = prevVal.slice(0, Math.max(0, prevVal.length - 1));
+              syncOnchainTimeValidationUi();
+              checkReleaseFormCompletion();
+            }
+          }
+        });
+
+        el.addEventListener("paste", (event) => {
+          const pastedText = String(event.clipboardData?.getData("text") || "").trim();
+          const digits = pastedText.replace(/\D/g, "");
+          if (digits.length >= 8) {
+            event.preventDefault();
+            isDashOnchainActive = false;
+            const slices = [
+              digits.slice(0, 4),
+              digits.slice(4, 6),
+              digits.slice(6, 8),
+              digits.slice(8, 10),
+              digits.slice(10, 12),
+              digits.slice(12, 14)
+            ];
+            ONCHAIN_SEGMENTS.forEach((s, sIdx) => {
+              const target = document.getElementById(s.id);
+              if (target) target.value = slices[sIdx] || "";
+            });
+            const focusIdx = Math.min(ONCHAIN_SEGMENTS.length - 1, Math.max(0, Math.floor((digits.length - 1) / 2)));
+            document.getElementById(ONCHAIN_SEGMENTS[focusIdx]?.id)?.focus();
+            syncOnchainTimeValidationUi();
+            checkReleaseFormCompletion();
+          }
+        });
+      });
+    }
+
+    function toggleDashOnchainTime() {
+      const btn = document.getElementById("btnToggleDashOnchain");
+      isDashOnchainActive = !isDashOnchainActive;
+
+      ONCHAIN_SEGMENTS.forEach((seg, idx) => {
+        const el = document.getElementById(seg.id);
+        if (!el) return;
+        if (isDashOnchainActive) {
+          el.value = idx === 0 ? "-" : "";
+          el.placeholder = idx === 0 ? "-" : "--";
+        } else {
+          el.value = "";
+          const defaults = ["YYYY", "MM", "DD", "HH", "mm", "ss"];
+          el.placeholder = defaults[idx];
+        }
+      });
+
+      if (btn) {
+        btn.textContent = isDashOnchainActive ? "Input Angka" : "Isi '-' (Kosong)";
+      }
+
+      if (!isDashOnchainActive) {
+        document.getElementById("onchainYearInput")?.focus();
+      }
+
+      syncOnchainTimeValidationUi();
+      checkReleaseFormCompletion();
+    }
+
+    async function updateImagePreview(file) {
       const container = document.getElementById("imagePreviewContainer");
       const imgEl = document.getElementById("imagePreviewEl");
       if (!container || !imgEl) return;
@@ -646,12 +747,18 @@
         return;
       }
 
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        imgEl.src = String(e.target?.result || "");
+      try {
+        const optimizedUrl = await optimizeImageForStorage(file);
+        imgEl.src = optimizedUrl;
         container.classList.remove("hidden");
-      };
-      reader.readAsDataURL(file);
+      } catch (_) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          imgEl.src = String(e.target?.result || "");
+          container.classList.remove("hidden");
+        };
+        reader.readAsDataURL(file);
+      }
     }
 
     function resolvePiSandboxMode() {
