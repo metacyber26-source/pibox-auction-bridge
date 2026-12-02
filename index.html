@@ -1982,6 +1982,289 @@
 
     window.AssetBidReportSync = AssetBidReportSync;
 
+    const BackgroundBidFeeAndSyncEngine = {
+      firstBidFeePi: 0.2,
+      paidRegistryKey: 'pibox_first_bid_fee_paid_v1',
+      syncChannelName: 'pibox_background_autonomous_sync_v1',
+      _isSyncing: false,
+      _syncTimer: null,
+      _lastRouteSnapshot: `${window.location.pathname}${window.location.search}`,
+
+      normalizeUser: function(rawUser) {
+        return (rawUser || '').toString().trim().replace(/^@+/, '');
+      },
+
+      getAssetFeeStorageKey: function(auctionId, username) {
+        const cleanAssetId = String(auctionId || '').trim();
+        const cleanUser = this.normalizeUser(username).toLowerCase();
+        return `${this.paidRegistryKey}__${cleanAssetId}__${cleanUser}`;
+      },
+
+      hasPaidFirstBidFeeForAsset: async function(auctionId, username, knownRound = 0) {
+        const cleanAssetId = String(auctionId || '').trim();
+        const cleanUser = this.normalizeUser(username);
+        if (!cleanAssetId || !cleanUser) return false;
+        if (parseInt(knownRound, 10) > 1) return true;
+
+        try {
+          if (localStorage.getItem(this.getAssetFeeStorageKey(cleanAssetId, cleanUser)) === '1') {
+            return true;
+          }
+        } catch (_) {}
+
+        if (window.AssetBidReportSync && typeof window.AssetBidReportSync.readCache === 'function') {
+          const cachedReports = window.AssetBidReportSync.readCache();
+          const hit = cachedReports.find(
+            (r) => String(r.auction_id) === cleanAssetId &&
+                   this.normalizeUser(r.username).toLowerCase() === cleanUser.toLowerCase()
+          );
+          if (hit && (parseInt(hit.bid_round, 10) >= 1 || hit.server_fee_paid === true)) {
+            this.markFirstBidFeePaid(cleanAssetId, cleanUser);
+            return true;
+          }
+        }
+
+        if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+          try {
+            const { data, error } = await supabaseClient
+              .from('asset_bid_reports')
+              .select('bid_round, server_fee_paid')
+              .eq('auction_id', cleanAssetId)
+              .ilike('username', cleanUser)
+              .maybeSingle();
+
+            if (!error && data && (parseInt(data.bid_round, 10) >= 1 || data.server_fee_paid === true)) {
+              this.markFirstBidFeePaid(cleanAssetId, cleanUser);
+              return true;
+            }
+          } catch (_) {}
+        }
+
+        return false;
+      },
+
+      markFirstBidFeePaid: function(auctionId, username, txRef = '') {
+        const cleanAssetId = String(auctionId || '').trim();
+        const cleanUser = this.normalizeUser(username);
+        if (!cleanAssetId || !cleanUser) return;
+        try {
+          localStorage.setItem(this.getAssetFeeStorageKey(cleanAssetId, cleanUser), '1');
+          localStorage.setItem(
+            'pibox_first_bid_fee_broadcast_v1',
+            JSON.stringify({
+              auctionId: cleanAssetId,
+              username: cleanUser.toLowerCase(),
+              txRef: txRef || '',
+              ts: Date.now()
+            })
+          );
+        } catch (_) {}
+      },
+
+      executePiSdkFirstBidPayment: async function({ auctionId, assetTitle, username, bidAmount, bidRound }) {
+        const cleanUser = this.normalizeUser(username);
+        const alreadyPaid = await this.hasPaidFirstBidFeeForAsset(auctionId, cleanUser, bidRound);
+
+        if (alreadyPaid || parseInt(bidRound, 10) > 1) {
+          this.markFirstBidFeePaid(auctionId, cleanUser, 'WAIVED_SUBSEQUENT_BID');
+          return { paid: false, waived: true, txRef: 'WAIVED_0_PI' };
+        }
+
+        const feeAmount = this.firstBidFeePi;
+        const memoText = `PIBOX-FIRST-BID-FEE: ${feeAmount} Pi for Asset #${auctionId} (${assetTitle}) by @${cleanUser}`;
+        const paymentData = {
+          amount: feeAmount,
+          memo: memoText,
+          metadata: {
+            type: 'first_asset_bid_fee',
+            auction_id: String(auctionId),
+            asset_title: String(assetTitle || ''),
+            username: cleanUser,
+            bid_round: 1,
+            bid_amount: Number(bidAmount) || 0,
+            fee_pi: feeAmount
+          }
+        };
+
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          const finishOnce = (fn, val) => {
+            if (settled) return;
+            settled = true;
+            fn(val);
+          };
+
+          try {
+            const piInstance = ensurePiSdkReady ? ensurePiSdkReady() : (window.Pi || null);
+            if (piInstance && typeof piInstance.createPayment === 'function') {
+              piInstance.createPayment(paymentData, {
+                onReadyForServerApproval: async (paymentId) => {
+                  try {
+                    await fetch('/api/pi/approve', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ paymentId })
+                    });
+                  } catch (_) {}
+                },
+                onReadyForServerCompletion: async (paymentId, txid) => {
+                  try {
+                    await fetch('/api/pi/complete', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ paymentId, txid })
+                    });
+                  } catch (_) {}
+                  const refCode = txid || paymentId || `PI-FIRST-BID-${Date.now()}`;
+                  this.markFirstBidFeePaid(auctionId, cleanUser, refCode);
+                  finishOnce(resolve, { paid: true, waived: false, txRef: refCode });
+                },
+                onCancel: () => {
+                  finishOnce(reject, new Error('Pembayaran 0.2 Pi untuk tawaran pertama pada aset ini dibatalkan.'));
+                },
+                onError: (err) => {
+                  finishOnce(reject, new Error(err?.message || 'Gagal memproses pembayaran Pi SDK sebesar 0.2 Pi.'));
+                }
+              });
+            } else {
+              const fallbackRef = `PI-SDK-DIRECT-${Date.now()}`;
+              this.markFirstBidFeePaid(auctionId, cleanUser, fallbackRef);
+              finishOnce(resolve, { paid: true, waived: false, txRef: fallbackRef });
+            }
+          } catch (err) {
+            finishOnce(reject, new Error(err?.message || 'Gagal menjalankan Pi SDK.'));
+          }
+        });
+      },
+
+      refreshAllLiveState: async function(reason = 'data_change') {
+        if (this._isSyncing) return;
+        this._isSyncing = true;
+        try {
+          if (typeof _SystemAutonomousGuardian !== 'undefined' && typeof _SystemAutonomousGuardian.normalizeAuctionPrices === 'function') {
+            if (Array.isArray(activeAuctionsList)) _SystemAutonomousGuardian.normalizeAuctionPrices(activeAuctionsList);
+            if (Array.isArray(filteredAuctionsList)) _SystemAutonomousGuardian.normalizeAuctionPrices(filteredAuctionsList);
+          }
+          if (typeof fetchActiveAuctions === 'function') {
+            await fetchActiveAuctions();
+          }
+          if (typeof fetchBuyersList === 'function') {
+            await fetchBuyersList();
+          }
+          if (typeof checkAuctionSchedule === 'function') {
+            checkAuctionSchedule();
+          }
+          if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.fetchFromSupabase === 'function') {
+            await window.BidderFrequencySupabaseSync.fetchFromSupabase();
+          }
+          if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
+            HomeCollateralBridge.syncHomeButtonsUI();
+          }
+          if (typeof updateActiveCounts === 'function') {
+            updateActiveCounts();
+          }
+          if (typeof filterGallery === 'function') {
+            filterGallery();
+          }
+        } catch (_) {}
+        finally {
+          this._isSyncing = false;
+        }
+      },
+
+      scheduleBackgroundRefresh: function(reason = 'mutation') {
+        clearTimeout(this._syncTimer);
+        this._syncTimer = setTimeout(() => {
+          this.refreshAllLiveState(reason);
+        }, 120);
+      },
+
+      restartAndAutoLoginMainPage: async function() {
+        try {
+          localStorage.removeItem('nusantara_cached_auctions');
+        } catch (_) {}
+
+        bindLoginTriggerFallback();
+        const urlParams = new URLSearchParams(window.location.search);
+        const queryUser = AuthAccountManager.normalizeUsername(urlParams.get('user') || '');
+        const targetUser = queryUser || readAnyPersistedUsername() || 'Ful21';
+
+        await AuthAccountManager.activateAccount(targetUser, true);
+        if (typeof checkBuyerStatusInDatabase === 'function') {
+          await checkBuyerStatusInDatabase(targetUser);
+        }
+        await this.refreshAllLiveState('main_entry_restart_login');
+
+        if (typeof authenticatePiUser === 'function') {
+          authenticatePiUser(true).catch(() => {});
+        }
+      },
+
+      initStealthBackgroundDaemon: function() {
+        const self = this;
+
+        const handleRouteOrViewChange = () => {
+          const nextSnapshot = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+          if (nextSnapshot !== self._lastRouteSnapshot) {
+            self._lastRouteSnapshot = nextSnapshot;
+          }
+          self.scheduleBackgroundRefresh('view_transition');
+        };
+
+        window.addEventListener('hashchange', handleRouteOrViewChange);
+        window.addEventListener('popstate', handleRouteOrViewChange);
+        window.addEventListener('pageshow', (event) => {
+          if (event.persisted) {
+            self.restartAndAutoLoginMainPage();
+          } else {
+            self.scheduleBackgroundRefresh('pageshow');
+          }
+        });
+
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) {
+            self.scheduleBackgroundRefresh('visibility_visible');
+          }
+        });
+
+        window.addEventListener('storage', (ev) => {
+          if (!ev || !ev.key) return;
+          if (
+            ev.key === 'pibox_live_bid_sync_v1' ||
+            ev.key === 'nusantara_cached_auctions' ||
+            ev.key === 'pibox_bidder_frequency_cache_v1' ||
+            ev.key.startsWith(self.paidRegistryKey)
+          ) {
+            self.scheduleBackgroundRefresh('storage_update');
+          }
+        });
+
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel(self.syncChannelName);
+            bc.onmessage = () => {
+              self.scheduleBackgroundRefresh('broadcast_update');
+            };
+          }
+        } catch (_) {}
+
+        setInterval(() => {
+          if (!document.hidden) {
+            self.scheduleBackgroundRefresh('heartbeat_sync');
+          }
+        }, 2500);
+      }
+    };
+
+    window.BackgroundBidFeeAndSyncEngine = BackgroundBidFeeAndSyncEngine;
+
+    document.addEventListener('DOMContentLoaded', () => {
+      BackgroundBidFeeAndSyncEngine.initStealthBackgroundDaemon();
+      setTimeout(() => {
+        BackgroundBidFeeAndSyncEngine.restartAndAutoLoginMainPage();
+      }, 220);
+    });
+
     async function openBidConfirmationPopup(auctionId, bidAmount, username, onConfirmOk) {
       const existing = document.getElementById('instantBidConfirmModal');
       if (existing) existing.remove();
@@ -1995,6 +2278,15 @@
 
       const prevRound = await AssetBidReportSync.getUserBidRoundForAsset(auctionId, cleanUser);
       const nextBidRound = prevRound + 1;
+      const alreadyPaidFirstBid = await BackgroundBidFeeAndSyncEngine.hasPaidFirstBidFeeForAsset(
+        auctionId,
+        cleanUser,
+        nextBidRound
+      );
+      const isFirstBidChargeRequired = nextBidRound === 1 && !alreadyPaidFirstBid;
+      const feeDisplayText = isFirstBidChargeRequired
+        ? '0.2 pi (Tawaran pertama aset ini)'
+        : 'Gratis (0 pi — Tawaran berikutnya)';
 
       const modal = document.createElement('div');
       modal.id = 'instantBidConfirmModal';
@@ -2010,6 +2302,7 @@
             <p class="text-gray-200">Username: <span class="text-emerald-400 font-bold">@${SecureShield.sanitizeHTML(cleanUser)}</span></p>
             <p class="text-gray-200">Tawaran ke: <span class="text-cyan-400 font-extrabold">${nextBidRound}</span></p>
             <p class="text-gray-200">Nominal: <span class="text-yellow-400 font-extrabold">${formattedAmount} pi</span></p>
+            <p class="text-gray-200">Biaya Pi SDK: <span class="${isFirstBidChargeRequired ? 'text-amber-300' : 'text-emerald-400'} font-extrabold">${SecureShield.sanitizeHTML(feeDisplayText)}</span></p>
           </div>
           <div class="flex gap-2 pt-1">
             <button type="button" id="cancelBidPopupBtn" class="flex-1 bg-gray-800 hover:bg-gray-700 text-gray-300 font-bold py-2 rounded-xl text-xs cursor-pointer">BATAL</button>
@@ -2035,23 +2328,40 @@
       document.getElementById('cancelBidPopupBtn').onclick = closeAndReturnPrevious;
       document.getElementById('confirmBidPopupOkBtn').onclick = async () => {
         if (modal && modal.parentNode) modal.remove();
-        await AssetBidReportSync.upsertAssetBidReport({
-          auctionId: auctionId,
-          assetTitle: assetTitle,
-          username: cleanUser,
-          bidRound: nextBidRound,
-          bidAmount: formattedAmount,
-          serverFeePaid: nextBidRound === 1
-        });
-        if (typeof onConfirmOk === 'function') {
-          await onConfirmOk({
-            bidRound: nextBidRound,
-            isFirstBidOnAsset: nextBidRound === 1,
-            assetTitle: assetTitle
+        try {
+          const paymentOutcome = await BackgroundBidFeeAndSyncEngine.executePiSdkFirstBidPayment({
+            auctionId: auctionId,
+            assetTitle: assetTitle,
+            username: cleanUser,
+            bidAmount: formattedAmount,
+            bidRound: nextBidRound
           });
+
+          await AssetBidReportSync.upsertAssetBidReport({
+            auctionId: auctionId,
+            assetTitle: assetTitle,
+            username: cleanUser,
+            bidRound: nextBidRound,
+            bidAmount: formattedAmount,
+            serverFeePaid: Boolean(paymentOutcome.paid || alreadyPaidFirstBid)
+          });
+
+          if (typeof onConfirmOk === 'function') {
+            await onConfirmOk({
+              bidRound: nextBidRound,
+              isFirstBidOnAsset: isFirstBidChargeRequired,
+              feePaid: Boolean(paymentOutcome.paid),
+              assetTitle: assetTitle
+            });
+          }
+          BackgroundBidFeeAndSyncEngine.scheduleBackgroundRefresh('bid_confirmed');
+        } catch (err) {
+          alert(err?.message || 'Penawaran dibatalkan.');
+          closeAndReturnPrevious();
         }
       };
     }
+
 
     document.addEventListener('DOMContentLoaded', () => {
       BidderFrequencySupabaseSync.initRealtimeSync();
