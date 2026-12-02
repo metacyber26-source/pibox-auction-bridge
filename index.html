@@ -4733,6 +4733,8 @@
       const contentEl = document.getElementById('modalDetailContent');
       if (!modal || !contentEl) return;
 
+      const currentPrice = parseFloat(item.highest_bid ?? item.reserve_price ?? 0) || 0;
+      const minNextBid = Number((currentPrice + 0.1).toFixed(2));
       const canBid = Boolean(isAuctionCurrentlyOpen && (item.status || 'active').toLowerCase() === 'active');
 
       const extraImgHtml = item.extra_image_url
@@ -4744,7 +4746,7 @@
           <div class="bg-gray-900 border border-emerald-500/30 rounded-xl p-3 space-y-2">
             <p class="text-[11px] font-bold text-emerald-400">${SecureShield.sanitizeHTML(t('placeBidTitle'))}</p>
             <div class="flex gap-2">
-              <input type="text" inputmode="decimal" id="modalBidAmountInput" autocomplete="off" placeholder="Nominal Pi..." oninput="sanitizeDirectBidInput(this)" class="flex-1 bg-gray-950 border border-gray-700 rounded-xl px-2.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-400">
+              <input type="number" id="modalBidAmountInput" step="0.1" min="${minNextBid}" value="${minNextBid}" class="flex-1 bg-gray-950 border border-gray-700 rounded-xl px-2.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-400">
               <button type="button" onclick="submitAuctionBidFromModal('${SecureShield.sanitizeStrict(item.id)}')" class="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer shadow">
                 ${SecureShield.sanitizeHTML(t('bidBtn'))}
               </button>
@@ -4780,40 +4782,187 @@
       `;
 
       modal.classList.remove('hidden');
+    }
 
-      const bidInputEl = document.getElementById('modalBidAmountInput');
-      if (bidInputEl) {
-        bidInputEl.value = '';
+    function findEventAuctionById(auctionId) {
+      const list = Array.isArray(activeAuctionsList) ? activeAuctionsList : [];
+      return list.find(a => a && String(a.id) === String(auctionId)) || null;
+    }
+
+    function syncAssetCertificatePayload(item) {
+      if (!item) return null;
+      const certPayload = {
+        id: item.id,
+        title: item.title || 'Aset',
+        seller: item.seller || '-',
+        winner: item.highest_bidder || '-',
+        bidder: item.highest_bidder || '-',
+        hash: item.hash || '-',
+        category: item.category || 'nft_art',
+        reserve_price: item.reserve_price ?? 0,
+        highest_bid: item.highest_bid ?? item.reserve_price ?? 0,
+        pibox_wallet: item.pibox_wallet || '-',
+        image_url: item.image_url || '',
+        is_event: Boolean(item.is_event),
+        issued_at: new Date().toISOString()
+      };
+
+      try {
+        localStorage.setItem(`pibox_cert_asset_${item.id}`, JSON.stringify(certPayload));
+        localStorage.setItem('pibox_active_certificate_data', JSON.stringify(certPayload));
+      } catch (_) {}
+
+      window.currentEventCertificateData = certPayload;
+      if (window.CertificateEngine && typeof window.CertificateEngine.setAssetData === 'function') {
+        try {
+          window.CertificateEngine.setAssetData(certPayload);
+        } catch (_) {}
+      }
+      return certPayload;
+    }
+
+    function buildCertificateShareUrl(auctionId) {
+      const baseOrigin = window.location.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : 'https://pibox-auction-bridge.vercel.app';
+      const basePath = window.location.pathname
+        ? window.location.pathname.replace(/[^/]*$/, '')
+        : '/';
+      const cleanPath = basePath.endsWith('/') ? basePath : `${basePath}/`;
+      return `${baseOrigin}${cleanPath}certificate.html?id=${encodeURIComponent(String(auctionId))}`;
+    }
+
+    function buildCertificateShareText(item, certUrl) {
+      const title = (item?.title || 'Aset').toString().trim();
+      const seller = (item?.seller || '-').toString().replace(/^@+/, '').trim() || '-';
+      const winner = (item?.highest_bidder || '-').toString().replace(/^@+/, '').trim() || '-';
+      const refHash = (item?.hash || '-').toString().trim() || '-';
+
+      return [
+        `Certificate of Authenticity - NFT-GM`,
+        ``,
+        `📜 Sertifikat Resmi NFT-GM`,
+        `🔹 Aset: ${title}`,
+        `🔹 Penjual: @${seller}`,
+        `🔹 Pemenang: @${winner}`,
+        `🔹 Ref ID: ${refHash}`,
+        ``,
+        `🔗 Link Sertifikat Resmi:`,
+        `${certUrl}`
+      ].join('\n');
+    }
+
+    function openEventCertificate(auctionId) {
+      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
+      if (!_SystemRoleDepositGuardian.isEffectiveAdmin(currentUsr)) {
+        alert("⛔ Akses Ditolak: Tombol sertifikat khusus Admin.");
+        return;
+      }
+
+      const item = findEventAuctionById(auctionId);
+      if (!item || !item.is_event) {
+        alert("⚠️ Aset ini bukan kategori Event.");
+        return;
+      }
+
+      syncAssetCertificatePayload(item);
+      const certUrl = buildCertificateShareUrl(item.id);
+      window.open(certUrl, '_blank', 'noopener,noreferrer');
+    }
+
+    async function shareEventCertificateLink(auctionId, btnEl = null) {
+      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
+      if (!_SystemRoleDepositGuardian.isEffectiveAdmin(currentUsr)) {
+        alert("⛔ Akses Ditolak: Tombol sertifikat khusus Admin.");
+        return;
+      }
+
+      const item = findEventAuctionById(auctionId);
+      if (!item || !item.is_event) {
+        alert("⚠️ Aset ini bukan kategori Event.");
+        return;
+      }
+
+      syncAssetCertificatePayload(item);
+      const certUrl = buildCertificateShareUrl(item.id);
+      const shareText = buildCertificateShareText(item, certUrl);
+
+      let copied = false;
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(shareText);
+          copied = true;
+        } catch (_) {}
+      }
+
+      if (!copied) {
+        try {
+          const tempArea = document.createElement('textarea');
+          tempArea.value = shareText;
+          tempArea.style.position = 'fixed';
+          tempArea.style.opacity = '0';
+          document.body.appendChild(tempArea);
+          tempArea.select();
+          document.execCommand('copy');
+          document.body.removeChild(tempArea);
+          copied = true;
+        } catch (_) {}
+      }
+
+      if (btnEl) {
+        const origLabel = btnEl.innerHTML;
+        btnEl.innerHTML = copied ? '✓ Tersalin' : '🔗 Link Siap';
         setTimeout(() => {
-          try { bidInputEl.focus(); } catch (_) {}
-        }, 60);
+          btnEl.innerHTML = origLabel;
+        }, 1500);
+      }
+
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: `Sertifikat Resmi NFT-GM - ${item.title || 'Aset'}`,
+            text: shareText,
+            url: certUrl
+          });
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+
+      if (!copied) {
+        prompt('Salin teks & link sertifikat resmi:', shareText);
       }
     }
 
-    function sanitizeDirectBidInput(inputEl) {
-      if (!inputEl) return;
-      const normalized = String(inputEl.value || '')
-        .replace(/,/g, '.')
-        .replace(/[^0-9.]/g, '');
-      const parts = normalized.split('.');
-      const cleaned = parts.length > 1
-        ? `${parts[0]}.${parts.slice(1).join('').slice(0, 4)}`
-        : normalized;
-      if (inputEl.value !== cleaned) {
-        inputEl.value = cleaned;
-      }
+    function closeDetailModal() {
+      const modal = document.getElementById('detailModal');
+      if (modal) modal.classList.add('hidden');
     }
 
-    function parseDirectBidAmount(rawValue) {
-      if (rawValue === null || rawValue === undefined) return NaN;
-      const normalized = String(rawValue)
-        .trim()
-        .replace(/,/g, '.')
-        .replace(/[^0-9.]/g, '');
-      if (!normalized || normalized === '.') return NaN;
-      const parsed = Number(normalized);
-      return Number.isFinite(parsed) ? parsed : NaN;
+    function contactSellerDirectP2P(sellerUsername) {
+      const cleanSeller = (sellerUsername || '').toString().trim().replace(/^@+/, '');
+      if (!cleanSeller) return;
+      closeDetailModal();
+      currentP2PTarget = cleanSeller;
+      openChatModal('p2p');
     }
+
+    async function submitAuctionBidFromModal(auctionId) {
+      if (!authenticatedPiUser || !authenticatedPiUser.username) {
+        alert(t('loginFirstAlert'));
+        authenticatePiUser(false);
+        return;
+      }
+
+      const item = Array.isArray(activeAuctionsList)
+        ? activeAuctionsList.find(a => String(a.id) === String(auctionId))
+        : selectedAuction;
+      if (!item) return;
+
+      const currentPrice = parseFloat(item.highest_bid ?? item.reserve_price ?? 0) || 0;
+      const inputEl = document.getElementById('modalBidAmountInput');
+      const bidAmount = parseFloat(inputEl ? inputEl.value : '0');
 
       if (Number.isNaN(bidAmount) || bidAmount <= currentPrice) {
         alert(`${t('minBidAlert')} ${currentPrice} Pi`);
@@ -4863,89 +5012,6 @@
       });
     }
 
-    let isSubmittingDirectBid = false;
-
-    async function submitAuctionBidFromModal(auctionId) {
-      if (isSubmittingDirectBid) return;
-
-      if (!authenticatedPiUser || !authenticatedPiUser.username) {
-        alert(t('loginFirstAlert'));
-        authenticatePiUser(false);
-        return;
-      }
-
-      const item = Array.isArray(activeAuctionsList)
-        ? activeAuctionsList.find(a => String(a.id) === String(auctionId))
-        : selectedAuction;
-      if (!item) return;
-
-      const currentPrice = parseFloat(item.highest_bid ?? item.reserve_price ?? 0) || 0;
-      const inputEl = document.getElementById('modalBidAmountInput');
-      const rawInputVal = inputEl ? inputEl.value : '';
-      const bidAmount = parseDirectBidAmount(rawInputVal);
-
-      if (!String(rawInputVal || '').trim() || Number.isNaN(bidAmount) || bidAmount <= 0) {
-        alert("Silakan masukkan nominal tawaran terlebih dahulu.");
-        if (inputEl) {
-          try { inputEl.focus(); } catch (_) {}
-        }
-        return;
-      }
-
-      if (bidAmount <= currentPrice) {
-        alert("Nominal tawaran belum memenuhi batas penawaran saat ini.");
-        if (inputEl) {
-          try { inputEl.focus(); } catch (_) {}
-        }
-        return;
-      }
-
-      const bidderName = authenticatedPiUser.username.trim().replace(/^@+/, '');
-      isSubmittingDirectBid = true;
-
-      try {
-        await openBidConfirmationPopup(auctionId, bidAmount, bidderName, async () => {
-          item.highest_bid = bidAmount;
-          item.highest_bidder = bidderName;
-
-          if (supabaseClient) {
-            const { error } = await supabaseClient
-              .from('auctions')
-              .update({
-                highest_bid: bidAmount,
-                highest_bidder: bidderName
-              })
-              .eq('id', auctionId);
-            if (error) throw error;
-          }
-
-          if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.recordOkClickToSupabase === 'function') {
-            await window.BidderFrequencySupabaseSync.recordOkClickToSupabase(bidderName, bidAmount, auctionId);
-          }
-
-          try {
-            localStorage.setItem('pibox_live_bid_sync_v1', JSON.stringify({
-              auctionId: auctionId,
-              highest_bid: bidAmount,
-              highest_bidder: bidderName,
-              ts: Date.now()
-            }));
-          } catch (_) {}
-
-          AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
-          updateActiveCounts();
-          filterGallery();
-          closeDetailModal();
-          alert(t('bidSuccessAlert'));
-        });
-      } catch (err) {
-        alert("Gagal menyimpan penawaran: " + (err?.message || err));
-      } finally {
-        isSubmittingDirectBid = false;
-      }
-    }
-
-    
     function updateTimers() {
       // Timer sinkronisasi berjalan lewat checkAuctionSchedule
     }
