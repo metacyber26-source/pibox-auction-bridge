@@ -1122,6 +1122,132 @@
       });
     }
 
+    const ONCHAIN_TIME_REGEX = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/;
+
+    function normalizeOnchainTimeInput(rawValue) {
+      const cleaned = String(rawValue || "").trim();
+      if (!cleaned) return "";
+      if (cleaned === "-") return "-";
+
+      const digitsOnly = cleaned.replace(/\D/g, "");
+      if (!cleaned.includes("-") && !cleaned.includes(":") && digitsOnly.length > 8) {
+        const y = digitsOnly.slice(0, 4);
+        const m = digitsOnly.slice(4, 6);
+        const d = digitsOnly.slice(6, 8);
+        const hh = digitsOnly.slice(8, 10);
+        const mm = digitsOnly.slice(10, 12);
+        const ss = digitsOnly.slice(12, 14);
+        let formatted = `${y}-${m}-${d}`;
+        if (digitsOnly.length > 8) formatted += ` ${hh}`;
+        if (digitsOnly.length > 10) formatted += `:${mm}`;
+        if (digitsOnly.length > 12) formatted += `:${ss}`;
+        return formatted;
+      }
+
+      return cleaned.slice(0, 19);
+    }
+
+    function parseStrictOnchainTime(rawValue) {
+      const trimmed = String(rawValue || "").trim();
+      if (!trimmed) {
+        return { valid: false, value: "", iso: null, reason: "On-chain Time wajib diisi." };
+      }
+      if (trimmed === "-") {
+        return { valid: true, value: "-", iso: null, reason: "" };
+      }
+
+      const match = ONCHAIN_TIME_REGEX.exec(trimmed);
+      if (!match) {
+        return {
+          valid: false,
+          value: trimmed,
+          iso: null,
+          reason: "Format harus YYYY-MM-DD HH:mm:ss (contoh: 2026-11-02 14:18:35)."
+        };
+      }
+
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      const hour = Number(match[4]);
+      const minute = Number(match[5]);
+      const second = Number(match[6]);
+
+      if (
+        year < 2019 ||
+        year > 2100 ||
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        day > 31 ||
+        hour > 23 ||
+        minute > 59 ||
+        second > 59
+      ) {
+        return {
+          valid: false,
+          value: trimmed,
+          iso: null,
+          reason: "Tanggal atau waktu on-chain tidak valid."
+        };
+      }
+
+      const checkDate = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+      if (
+        checkDate.getUTCFullYear() !== year ||
+        checkDate.getUTCMonth() !== month - 1 ||
+        checkDate.getUTCDate() !== day ||
+        checkDate.getUTCHours() !== hour ||
+        checkDate.getUTCMinutes() !== minute ||
+        checkDate.getUTCSeconds() !== second
+      ) {
+        return {
+          valid: false,
+          value: trimmed,
+          iso: null,
+          reason: "Kalender tanggal on-chain tidak valid."
+        };
+      }
+
+      return {
+        valid: true,
+        value: trimmed,
+        iso: checkDate.toISOString(),
+        reason: ""
+      };
+    }
+
+    function syncOnchainTimeValidationUi() {
+      const inputEl = document.getElementById("onchainTimeInput");
+      const hintEl = document.getElementById("onchainTimeHint");
+      if (!inputEl || !hintEl) return { valid: false, value: "", iso: null };
+
+      const formatted = normalizeOnchainTimeInput(inputEl.value);
+      if (inputEl.value !== formatted) {
+        inputEl.value = formatted;
+      }
+
+      const parsed = parseStrictOnchainTime(formatted);
+      if (!formatted) {
+        inputEl.classList.remove("border-red-500", "border-emerald-500/60");
+        inputEl.classList.add("border-gray-800");
+        hintEl.textContent = "Wajib sesuai format 2026-11-02 14:18:35 (atau '-' jika tidak ada).";
+        hintEl.className = "text-[10px] text-gray-400 mt-1";
+      } else if (!parsed.valid) {
+        inputEl.classList.remove("border-gray-800", "border-emerald-500/60");
+        inputEl.classList.add("border-red-500");
+        hintEl.textContent = parsed.reason;
+        hintEl.className = "text-[10px] text-red-400 mt-1";
+      } else {
+        inputEl.classList.remove("border-gray-800", "border-red-500");
+        inputEl.classList.add("border-emerald-500/60");
+        hintEl.textContent = parsed.value === "-" ? "Ditandai '-'." : `Format valid: ${parsed.value}`;
+        hintEl.className = "text-[10px] text-emerald-400 mt-1";
+      }
+
+      return parsed;
+    }
+
     async function releaseToGalleryOnly() {
       if (!isAssetReleaseEnabled) {
         alert("Rilis aset sedang dinonaktifkan oleh admin.");
@@ -1139,10 +1265,17 @@
       const title = document.getElementById("assetTitleInput")?.value.trim();
       const description = document.getElementById("assetDescriptionInput")?.value.trim();
       const hash = document.getElementById("assetHashInput")?.value.trim() || "-";
+      const onchainTimeCheck = syncOnchainTimeValidationUi();
       const reservePrice = parseFloat(document.getElementById("reservePriceInput")?.value);
       const seller = document.getElementById("realSellerUsernameInput")?.value.trim();
       const piboxWallet = document.getElementById("piboxWalletInput")?.value.trim();
       const disclaimer = document.getElementById("legalDisclaimerCheckbox")?.checked;
+
+      if (!onchainTimeCheck.valid) {
+        alert(onchainTimeCheck.reason || "Format On-chain Time harus YYYY-MM-DD HH:mm:ss.");
+        document.getElementById("onchainTimeInput")?.focus();
+        return;
+      }
 
       if (!mainImageFile || !title || Number.isNaN(reservePrice) || reservePrice <= 0 || !seller || !piboxWallet || !disclaimer) {
         alert("Lengkapi seluruh data aset dan centang pernyataan hukum terlebih dahulu.");
@@ -1180,6 +1313,8 @@
           title,
           description,
           hash,
+          onchain_time: onchainTimeCheck.value,
+          onchain_time_iso: onchainTimeCheck.iso,
           reserve_price: reservePrice,
           highest_bid: reservePrice,
           seller: normalizedSeller,
@@ -1240,6 +1375,7 @@
       const title = document.getElementById("assetTitleInput")?.value?.trim();
       const desc = document.getElementById("assetDescriptionInput")?.value?.trim();
       const hash = document.getElementById("assetHashInput")?.value?.trim();
+      const onchainTimeCheck = syncOnchainTimeValidationUi();
       const realSeller = document.getElementById("realSellerUsernameInput")?.value?.trim();
       const wallet = document.getElementById("piboxWalletInput")?.value?.trim();
       const price = parseFloat(document.getElementById("reservePriceInput")?.value);
@@ -1255,6 +1391,7 @@
         title &&
         desc &&
         hash &&
+        onchainTimeCheck.valid &&
         realSeller &&
         wallet &&
         !Number.isNaN(price) &&
