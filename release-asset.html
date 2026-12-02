@@ -344,12 +344,219 @@
       }
     }
 
+    async function sha256Hex(rawText) {
+      const normalized = String(rawText || "");
+      if (!normalized) return "";
+      if (window.crypto?.subtle) {
+        const encoded = new TextEncoder().encode(normalized);
+        const digest = await window.crypto.subtle.digest("SHA-256", encoded);
+        return Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+      }
+      let hash = 2166136261;
+      for (let i = 0; i < normalized.length; i += 1) {
+        hash ^= normalized.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      return (hash >>> 0).toString(16).padStart(8, "0");
+    }
+
+    function readSavedStandaloneCredentialMap() {
+      try {
+        const raw = localStorage.getItem("pibox_standalone_credentials_v1");
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function writeSavedStandaloneCredentialMap(mapObj) {
+      try {
+        localStorage.setItem("pibox_standalone_credentials_v1", JSON.stringify(mapObj));
+      } catch (_) {}
+    }
+
+    function renderStandaloneLoginState() {
+      const toggleBtn = document.getElementById("btnStandaloneLoginToggle");
+      const statusEl = document.getElementById("standaloneSessionStatus");
+      const savedBox = document.getElementById("standaloneSavedAccountBox");
+      const usernameInput = document.getElementById("standaloneLoginUsername");
+
+      const activeUser = detectCurrentUsername();
+      const credMap = readSavedStandaloneCredentialMap();
+      const savedKeys = Object.keys(credMap);
+
+      if (toggleBtn) {
+        if (activeUser) {
+          toggleBtn.textContent = `👤 @${activeUser}`;
+          toggleBtn.className =
+            "px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer transition";
+        } else {
+          toggleBtn.textContent = "🔑 Login";
+          toggleBtn.className =
+            "px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-yellow-500/50 bg-yellow-500/15 text-yellow-300 hover:bg-yellow-500/25 cursor-pointer transition";
+        }
+      }
+
+      if (statusEl) {
+        if (activeUser) {
+          statusEl.textContent = `Status: Terhubung sebagai @${activeUser}`;
+          statusEl.className = "text-[10px] text-emerald-400 font-semibold";
+        } else {
+          statusEl.textContent = "Status: Belum terhubung";
+          statusEl.className = "text-[10px] text-gray-400";
+        }
+      }
+
+      if (usernameInput && activeUser && document.activeElement !== usernameInput && !usernameInput.value.trim()) {
+        usernameInput.value = activeUser;
+      }
+
+      if (savedBox) {
+        if (activeUser || savedKeys.length > 0) {
+          const displayUser = activeUser || savedKeys[0];
+          savedBox.className =
+            "flex items-center justify-between gap-2 bg-gray-900 border border-gray-800 rounded-lg px-2.5 py-1.5 text-[10px]";
+          savedBox.innerHTML = `
+            <span class="text-gray-300 truncate">Akun tersimpan: <strong class="text-yellow-400">@${displayUser}</strong></span>
+            <button type="button" onclick="logoutStandaloneAccount()" class="text-red-400 hover:text-red-300 font-bold cursor-pointer shrink-0">Keluar</button>
+          `;
+        } else {
+          savedBox.className = "hidden";
+          savedBox.innerHTML = "";
+        }
+      }
+
+      syncCreatorAccountField(activeUser);
+    }
+
+    function toggleStandaloneLoginPanel() {
+      const panel = document.getElementById("standaloneLoginPanel");
+      if (!panel) return;
+      panel.classList.toggle("hidden");
+      renderStandaloneLoginState();
+      if (!panel.classList.contains("hidden")) {
+        document.getElementById("standaloneLoginUsername")?.focus();
+      }
+    }
+
+    function closeStandaloneLoginPanel() {
+      const panel = document.getElementById("standaloneLoginPanel");
+      if (panel) panel.classList.add("hidden");
+    }
+
+    async function submitStandaloneLogin() {
+      const usernameEl = document.getElementById("standaloneLoginUsername");
+      const passwordEl = document.getElementById("standaloneLoginPassword");
+      const cleanUser = normalizeUsername(usernameEl?.value || "");
+      const rawPass = String(passwordEl?.value || "");
+
+      if (!cleanUser) {
+        alert("Masukkan username akun terlebih dahulu.");
+        usernameEl?.focus();
+        return;
+      }
+
+      const credMap = readSavedStandaloneCredentialMap();
+      const existingRecord = credMap[cleanUser];
+
+      if (existingRecord && existingRecord.passHash) {
+        if (!rawPass) {
+          alert(`Akun @${cleanUser} memiliki password keamanan tersimpan. Masukkan password untuk masuk.`);
+          passwordEl?.focus();
+          return;
+        }
+        const inputHash = await sha256Hex(`${cleanUser}:${rawPass}`);
+        if (inputHash !== existingRecord.passHash) {
+          alert("Password keamanan tidak cocok untuk akun ini.");
+          passwordEl?.focus();
+          return;
+        }
+      } else if (rawPass) {
+        credMap[cleanUser] = {
+          passHash: await sha256Hex(`${cleanUser}:${rawPass}`),
+          updatedAt: Date.now()
+        };
+        writeSavedStandaloneCredentialMap(credMap);
+      }
+
+      currentPiUser = {
+        ...(currentPiUser || {}),
+        username: cleanUser,
+        authMethod: "standalone_account"
+      };
+      persistSessionUsername(cleanUser);
+      if (passwordEl) passwordEl.value = "";
+
+      evaluateAdminStatus();
+      renderStandaloneLoginState();
+      closeStandaloneLoginPanel();
+    }
+
+    async function connectStandalonePiSdk() {
+      try {
+        const sdkReady = await waitForPiSdk(3000);
+        if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
+          alert("Pi SDK tidak tersedia di browser ini. Gunakan Pi Browser atau login manual dengan username.");
+          return;
+        }
+        const linkedUser = await autoLinkPiAccount(true);
+        const cleanUser = extractUsernameFromCandidate(linkedUser);
+        if (!cleanUser) {
+          alert("Login Pi SDK belum berhasil atau dibatalkan.");
+          return;
+        }
+        renderStandaloneLoginState();
+        closeStandaloneLoginPanel();
+      } catch (err) {
+        alert("Gagal menghubungkan Pi SDK: " + (err?.message || "Unknown error"));
+      }
+    }
+
+    function logoutStandaloneAccount() {
+      currentPiUser = null;
+      const clearKeys = [
+        "pibox_username",
+        "pi_username",
+        "pibox_active_user",
+        "pibox_session_user",
+        "pibox_current_user",
+        "pibox_user",
+        "pi_user",
+        "pibox_session",
+        "pi_auth_session",
+        "pibox_session_guard_v1"
+      ];
+      clearKeys.forEach((key) => {
+        try { localStorage.removeItem(key); } catch (_) {}
+        try { sessionStorage.removeItem(key); } catch (_) {}
+      });
+      try {
+        if (window.name && window.name.startsWith("pibox_user:")) {
+          window.name = "";
+        }
+      } catch (_) {}
+
+      const usernameEl = document.getElementById("standaloneLoginUsername");
+      const passwordEl = document.getElementById("standaloneLoginPassword");
+      if (usernameEl) usernameEl.value = "";
+      if (passwordEl) passwordEl.value = "";
+
+      evaluateAdminStatus();
+      renderStandaloneLoginState();
+    }
+
     async function autoLinkPiAccount(forcePrompt = false) {
       if (isAutoAuthenticatingPi) return currentPiUser;
 
       const existingUser = detectCurrentUsername();
       if (existingUser && !forcePrompt) {
         syncCreatorAccountField(existingUser);
+        renderStandaloneLoginState();
+        return currentPiUser || { username: existingUser };
       }
 
       isAutoAuthenticatingPi = true;
@@ -374,6 +581,7 @@
           };
           persistSessionUsername(authenticatedUsername);
           evaluateAdminStatus();
+          renderStandaloneLoginState();
           return currentPiUser;
         }
       } catch (err) {
@@ -381,54 +589,12 @@
       } finally {
         isAutoAuthenticatingPi = false;
         evaluateAdminStatus();
+        renderStandaloneLoginState();
       }
 
       return currentPiUser;
     }
 
-    async function autoLinkPiAccount(forcePrompt = false) {
-      if (isAutoAuthenticatingPi) return currentPiUser;
-
-      const existingUser = detectCurrentUsername();
-      if (existingUser && !forcePrompt) {
-        syncCreatorAccountField(existingUser);
-      }
-
-      isAutoAuthenticatingPi = true;
-      syncCreatorAccountField(existingUser);
-
-      try {
-        const sdkReady = await waitForPiSdk(3000);
-        if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
-          return currentPiUser;
-        }
-
-        const authResult = await window.Pi.authenticate(
-          ["username", "payments"],
-          handleIncompletePiPayment
-        );
-
-        const authenticatedUsername = extractUsernameFromCandidate(authResult?.user);
-        if (authenticatedUsername) {
-          currentPiUser = {
-            ...(authResult.user || {}),
-            username: authenticatedUsername
-          };
-          persistSessionUsername(authenticatedUsername);
-          evaluateAdminStatus();
-          return currentPiUser;
-        }
-      } catch (err) {
-        console.warn("Automatic Pi authentication skipped/pending:", err?.message || err);
-      } finally {
-        isAutoAuthenticatingPi = false;
-        evaluateAdminStatus();
-      }
-
-      return currentPiUser;
-    }
-
-    async function autoLinkPiAccount(forcePrompt = false) {
       if (isAutoAuthenticatingPi) return currentPiUser;
 
       const existingUser = detectCurrentUsername();
