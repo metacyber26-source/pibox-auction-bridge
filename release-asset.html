@@ -11,46 +11,22 @@
 <body class="bg-gray-950 text-gray-100 flex flex-col items-center justify-start min-h-screen p-3">
 
   <div class="w-full max-w-md bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-4 shadow-2xl">
-    <!-- 1. Header & Login Control -->
+    <!-- 1. Header & Active Session Badge -->
     <div class="flex justify-between items-center border-b border-gray-800 pb-3 gap-2">
       <div>
         <h2 class="text-sm font-bold text-gray-100">Rilis Lelang Baru (Modul Terpisah)</h2>
         <p id="quotaDisplay" class="text-[10px] text-yellow-400 font-medium">Maks 3 Listing Aktif Per Username</p>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
-        <button id="btnStandaloneLoginToggle" type="button" onclick="toggleStandaloneLoginPanel()" class="px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-yellow-500/50 bg-yellow-500/15 text-yellow-300 hover:bg-yellow-500/25 cursor-pointer transition">
-          🔑 Login
-        </button>
+        <span id="mainSessionBadge" class="px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-gray-700 bg-gray-950 text-gray-400">
+          Menghubungkan...
+        </span>
         <button id="btnAdminToggleRelease" type="button" onclick="toggleAdminAssetRelease()" class="hidden px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 cursor-pointer transition">
           Admin: Memuat...
         </button>
         <a href="index.html" class="text-gray-400 hover:text-white font-bold text-xs px-1.5 py-1 cursor-pointer transition">
           &times; Kembali
         </a>
-      </div>
-    </div>
-
-    <!-- Standalone Login & Pi SDK Panel -->
-    <div id="standaloneLoginPanel" class="hidden bg-gray-950 border border-yellow-500/40 rounded-xl p-3 space-y-2.5 text-xs">
-      <div class="flex items-center justify-between border-b border-gray-800 pb-1.5">
-        <div>
-          <p class="font-bold text-yellow-400 text-[11px]">Akses Akun Mandiri (Mode Terpisah)</p>
-          <p id="standaloneSessionStatus" class="text-[10px] text-gray-400">Status: Belum terhubung</p>
-        </div>
-        <button type="button" onclick="closeStandaloneLoginPanel()" class="text-gray-400 hover:text-white font-bold text-sm cursor-pointer">&times;</button>
-      </div>
-      <div id="standaloneSavedAccountBox" class="hidden"></div>
-      <div class="space-y-2">
-        <input type="text" id="standaloneLoginUsername" autocomplete="username" placeholder="Username Pi / Akun Anda..." class="w-full bg-gray-900 border border-gray-800 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
-        <input type="password" id="standaloneLoginPassword" autocomplete="current-password" placeholder="Password keamanan (opsional)..." class="w-full bg-gray-900 border border-gray-800 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
-        <div class="flex gap-1.5">
-          <button type="button" onclick="submitStandaloneLogin()" class="flex-1 bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-extrabold py-2 rounded-lg text-[11px] cursor-pointer transition">
-            Masuk &amp; Simpan
-          </button>
-          <button type="button" onclick="connectStandalonePiSdk()" class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-3 py-2 rounded-lg text-[11px] cursor-pointer transition">
-            Pi SDK
-          </button>
-        </div>
       </div>
     </div>
 
@@ -108,7 +84,7 @@
       <div class="space-y-2 bg-gray-950 p-3 rounded-xl border border-gray-800">
         <div>
           <label for="creatorAdminInput" class="block font-semibold text-gray-300 mb-1 text-[11px]">Akun Pembuat Listing:</label>
-          <input type="text" id="creatorAdminInput" readonly placeholder="Menghubungkan akun login..." class="w-full bg-gray-900 border border-gray-800 rounded-lg p-2 text-xs text-purple-400 font-mono">
+          <input type="text" id="creatorAdminInput" readonly placeholder="Mengikuti akun login utama..." class="w-full bg-gray-900 border border-gray-800 rounded-lg p-2 text-xs text-purple-400 font-mono">
         </div>
 
         <div>
@@ -173,7 +149,9 @@
     let isTogglingAdminState = false;
     let appSettingsChannel = null;
     let authBroadcastChannel = null;
-    let isAutoAuthenticatingPi = false;
+    let piSdkInitialized = false;
+    let piSdkSandboxMode = false;
+    let isSyncingMainSession = false;
     let listenersBound = false;
 
     function normalizeUsername(rawName) {
@@ -293,14 +271,6 @@
         sessionStorage.setItem("pi_username", cleanUser);
       } catch (_) {}
 
-      try {
-        if (typeof BroadcastChannel !== "undefined") {
-          const bc = new BroadcastChannel("pibox_auth_session_sync");
-          bc.postMessage({ username: cleanUser, source: "release_module" });
-          bc.close();
-        }
-      } catch (_) {}
-
       return cleanUser;
     }
 
@@ -331,25 +301,42 @@
       return resolved;
     }
 
-    function syncCreatorAccountField(username) {
+    function renderMainSessionState() {
+      const activeUser = detectCurrentUsername();
+      const badgeEl = document.getElementById("mainSessionBadge");
       const creatorInput = document.getElementById("creatorAdminInput");
       const sellerInput = document.getElementById("realSellerUsernameInput");
-      if (!creatorInput) return;
 
-      const cleanUser = extractUsernameFromCandidate(username) || detectCurrentUsername();
-      creatorInput.readOnly = true;
-
-      if (cleanUser) {
-        creatorInput.value = `@${cleanUser}`;
-        creatorInput.placeholder = `@${cleanUser}`;
-        if (sellerInput && !sellerInput.value.trim()) {
-          sellerInput.value = cleanUser;
+      if (badgeEl) {
+        if (activeUser) {
+          badgeEl.textContent = `👤 @${activeUser}`;
+          badgeEl.className =
+            "px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+        } else if (isSyncingMainSession) {
+          badgeEl.textContent = "Menyinkronkan...";
+          badgeEl.className =
+            "px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-gray-700 bg-gray-900 text-gray-300";
+        } else {
+          badgeEl.textContent = "Belum Login";
+          badgeEl.className =
+            "px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-yellow-500/40 bg-yellow-500/10 text-yellow-300";
         }
-      } else {
-        creatorInput.value = "";
-        creatorInput.placeholder = isAutoAuthenticatingPi
-          ? "Menghubungkan akun login..."
-          : "Klik Login atau buka di Pi Browser";
+      }
+
+      if (creatorInput) {
+        creatorInput.readOnly = true;
+        if (activeUser) {
+          creatorInput.value = `@${activeUser}`;
+          creatorInput.placeholder = `@${activeUser}`;
+          if (sellerInput && !sellerInput.value.trim()) {
+            sellerInput.value = activeUser;
+          }
+        } else {
+          creatorInput.value = "";
+          creatorInput.placeholder = isSyncingMainSession
+            ? "Menyinkronkan akun login utama..."
+            : "Login terlebih dahulu di halaman utama";
+        }
       }
     }
 
@@ -358,8 +345,7 @@
       const normalizedAdmins = ADMIN_USERNAMES.map((u) => normalizeUsername(u));
       isCurrentUserAdmin = Boolean(activeUsername && normalizedAdmins.includes(activeUsername));
 
-      syncCreatorAccountField(activeUsername);
-      renderStandaloneLoginState();
+      renderMainSessionState();
 
       const adminBtn = document.getElementById("btnAdminToggleRelease");
       if (adminBtn) {
@@ -368,250 +354,45 @@
       }
     }
 
-    async function sha256Hex(rawText) {
-      const normalized = String(rawText || "");
-      if (!normalized) return "";
-      if (window.crypto?.subtle) {
-        const encoded = new TextEncoder().encode(normalized);
-        const digest = await window.crypto.subtle.digest("SHA-256", encoded);
-        return Array.from(new Uint8Array(digest))
-          .map((b) => b.toString(16).padStart(2, "0"))
-          .join("");
-      }
-      let hash = 2166136261;
-      for (let i = 0; i < normalized.length; i += 1) {
-        hash ^= normalized.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-      }
-      return (hash >>> 0).toString(16).padStart(8, "0");
-    }
-
-    function readSavedStandaloneCredentialMap() {
-      try {
-        const raw = localStorage.getItem("pibox_standalone_credentials_v1");
-        if (!raw) return {};
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === "object" ? parsed : {};
-      } catch (_) {
-        return {};
-      }
-    }
-
-    function writeSavedStandaloneCredentialMap(mapObj) {
-      try {
-        localStorage.setItem("pibox_standalone_credentials_v1", JSON.stringify(mapObj));
-      } catch (_) {}
-    }
-
-    function renderStandaloneLoginState() {
-      const toggleBtn = document.getElementById("btnStandaloneLoginToggle");
-      const statusEl = document.getElementById("standaloneSessionStatus");
-      const savedBox = document.getElementById("standaloneSavedAccountBox");
-      const usernameInput = document.getElementById("standaloneLoginUsername");
-
-      const activeUser = detectCurrentUsername();
-      const credMap = readSavedStandaloneCredentialMap();
-      const savedKeys = Object.keys(credMap);
-
-      if (toggleBtn) {
-        if (activeUser) {
-          toggleBtn.textContent = `👤 @${activeUser}`;
-          toggleBtn.className =
-            "px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer transition";
-        } else {
-          toggleBtn.textContent = "🔑 Login";
-          toggleBtn.className =
-            "px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-yellow-500/50 bg-yellow-500/15 text-yellow-300 hover:bg-yellow-500/25 cursor-pointer transition";
-        }
-      }
-
-      if (statusEl) {
-        if (activeUser) {
-          statusEl.textContent = `Status: Terhubung sebagai @${activeUser}`;
-          statusEl.className = "text-[10px] text-emerald-400 font-semibold";
-        } else {
-          statusEl.textContent = "Status: Belum terhubung";
-          statusEl.className = "text-[10px] text-gray-400";
-        }
-      }
-
-      if (usernameInput && activeUser && document.activeElement !== usernameInput && !usernameInput.value.trim()) {
-        usernameInput.value = activeUser;
-      }
-
-      if (savedBox) {
-        if (activeUser || savedKeys.length > 0) {
-          const displayUser = activeUser || savedKeys[0];
-          savedBox.className =
-            "flex items-center justify-between gap-2 bg-gray-900 border border-gray-800 rounded-lg px-2.5 py-1.5 text-[10px]";
-          savedBox.innerHTML = `
-            <span class="text-gray-300 truncate">Akun tersimpan: <strong class="text-yellow-400">@${displayUser}</strong></span>
-            <button type="button" onclick="logoutStandaloneAccount()" class="text-red-400 hover:text-red-300 font-bold cursor-pointer shrink-0">Keluar</button>
-          `;
-        } else {
-          savedBox.className = "hidden";
-          savedBox.innerHTML = "";
-        }
-      }
-
-      syncCreatorAccountField(activeUser);
-    }
-
-    function toggleStandaloneLoginPanel() {
-      const panel = document.getElementById("standaloneLoginPanel");
-      if (!panel) return;
-      panel.classList.toggle("hidden");
-      renderStandaloneLoginState();
-      if (!panel.classList.contains("hidden")) {
-        document.getElementById("standaloneLoginUsername")?.focus();
-      }
-    }
-
-    function closeStandaloneLoginPanel() {
-      const panel = document.getElementById("standaloneLoginPanel");
-      if (panel) panel.classList.add("hidden");
-    }
-
-    async function submitStandaloneLogin() {
-      const usernameEl = document.getElementById("standaloneLoginUsername");
-      const passwordEl = document.getElementById("standaloneLoginPassword");
-      const cleanUser = normalizeUsername(usernameEl?.value || "");
-      const rawPass = String(passwordEl?.value || "");
-
-      if (!cleanUser) {
-        alert("Masukkan username akun terlebih dahulu.");
-        usernameEl?.focus();
-        return;
-      }
-
-      const credMap = readSavedStandaloneCredentialMap();
-      const existingRecord = credMap[cleanUser];
-
-      if (existingRecord && existingRecord.passHash) {
-        if (!rawPass) {
-          alert(`Akun @${cleanUser} memiliki password keamanan tersimpan. Masukkan password untuk masuk.`);
-          passwordEl?.focus();
-          return;
-        }
-        const inputHash = await sha256Hex(`${cleanUser}:${rawPass}`);
-        if (inputHash !== existingRecord.passHash) {
-          alert("Password keamanan tidak cocok untuk akun ini.");
-          passwordEl?.focus();
-          return;
-        }
-      } else if (rawPass) {
-        credMap[cleanUser] = {
-          passHash: await sha256Hex(`${cleanUser}:${rawPass}`),
-          updatedAt: Date.now()
-        };
-        writeSavedStandaloneCredentialMap(credMap);
-      }
-
-      currentPiUser = {
-        ...(currentPiUser || {}),
-        username: cleanUser,
-        authMethod: "standalone_account"
-      };
-      persistSessionUsername(cleanUser);
-      if (passwordEl) passwordEl.value = "";
-
-      evaluateAdminStatus();
-      renderStandaloneLoginState();
-      closeStandaloneLoginPanel();
-      checkReleaseFormCompletion();
-    }
-
-    async function connectStandalonePiSdk() {
-      try {
-        const sdkReady = await waitForPiSdk(3000);
-        if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
-          alert("Pi SDK tidak tersedia di browser ini. Gunakan Pi Browser atau login manual dengan username.");
-          return;
-        }
-        const linkedUser = await autoLinkPiAccount(true);
-        const cleanUser = extractUsernameFromCandidate(linkedUser);
-        if (!cleanUser) {
-          alert("Login Pi SDK belum berhasil atau dibatalkan.");
-          return;
-        }
-        renderStandaloneLoginState();
-        closeStandaloneLoginPanel();
-        checkReleaseFormCompletion();
-      } catch (err) {
-        alert("Gagal menghubungkan Pi SDK: " + (err?.message || "Unknown error"));
-      }
-    }
-
-    function logoutStandaloneAccount() {
-      currentPiUser = null;
-      const clearKeys = [
-        "pibox_username",
-        "pi_username",
-        "pibox_active_user",
-        "pibox_session_user",
-        "pibox_current_user",
-        "pibox_user",
-        "pi_user",
-        "pibox_session",
-        "pi_auth_session",
-        "pibox_session_guard_v1"
-      ];
-      clearKeys.forEach((key) => {
-        try { localStorage.removeItem(key); } catch (_) {}
-        try { sessionStorage.removeItem(key); } catch (_) {}
-      });
-      try {
-        if (window.name && window.name.startsWith("pibox_user:")) {
-          window.name = "";
-        }
-      } catch (_) {}
-
-      const usernameEl = document.getElementById("standaloneLoginUsername");
-      const passwordEl = document.getElementById("standaloneLoginPassword");
-      if (usernameEl) usernameEl.value = "";
-      if (passwordEl) passwordEl.value = "";
-
-      evaluateAdminStatus();
-      renderStandaloneLoginState();
-      checkReleaseFormCompletion();
-    }
-
-    async function autoLinkPiAccount(forcePrompt = false) {
-      if (isAutoAuthenticatingPi) return currentPiUser;
+    async function syncSessionFromMainApp(allowSdkSilentCheck = false) {
+      if (isSyncingMainSession) return currentPiUser;
 
       const existingUser = detectCurrentUsername();
-      if (existingUser && !forcePrompt) {
-        syncCreatorAccountField(existingUser);
+      if (existingUser) {
+        currentPiUser = {
+          ...(currentPiUser || {}),
+          username: existingUser
+        };
+        evaluateAdminStatus();
       }
 
-      isAutoAuthenticatingPi = true;
-      syncCreatorAccountField(existingUser);
+      if (!allowSdkSilentCheck) {
+        return currentPiUser;
+      }
+
+      isSyncingMainSession = true;
+      renderMainSessionState();
 
       try {
-        const sdkReady = await waitForPiSdk(3000);
-        if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
-          return currentPiUser;
+        const sdkReady = await waitForPiSdk(2000);
+        if (sdkReady && window.Pi && typeof window.Pi.authenticate === "function") {
+          const authResult = await window.Pi.authenticate(
+            ["username", "payments"],
+            handleIncompletePiPayment
+          );
+          const authenticatedUsername = extractUsernameFromCandidate(authResult?.user);
+          if (authenticatedUsername) {
+            currentPiUser = {
+              ...(authResult.user || {}),
+              username: authenticatedUsername
+            };
+            persistSessionUsername(authenticatedUsername);
+          }
         }
-
-        const authResult = await window.Pi.authenticate(
-          ["username", "payments"],
-          handleIncompletePiPayment
-        );
-
-        const authenticatedUsername = extractUsernameFromCandidate(authResult?.user);
-        if (authenticatedUsername) {
-          currentPiUser = {
-            ...(authResult.user || {}),
-            username: authenticatedUsername
-          };
-          persistSessionUsername(authenticatedUsername);
-          evaluateAdminStatus();
-          return currentPiUser;
-        }
-      } catch (err) {
-        console.warn("Pi authentication skipped or pending:", err?.message || err);
+      } catch (_) {
+        // Keep persisted main session if SDK prompt is skipped or unavailable
       } finally {
-        isAutoAuthenticatingPi = false;
+        isSyncingMainSession = false;
         evaluateAdminStatus();
       }
 
@@ -797,17 +578,13 @@
         if (document.visibilityState === "visible") {
           evaluateAdminStatus();
           fetchAssetReleaseSetting();
-          if (!detectCurrentUsername()) {
-            autoLinkPiAccount(false);
-          }
+          checkReleaseFormCompletion();
         }
       });
 
       window.addEventListener("focus", () => {
         evaluateAdminStatus();
-        if (!detectCurrentUsername()) {
-          autoLinkPiAccount(false);
-        }
+        checkReleaseFormCompletion();
       });
 
       document.querySelectorAll("input, textarea, select").forEach((el) => {
@@ -847,6 +624,18 @@
       if (networkParam) {
         return networkParam.trim().toLowerCase() === "testnet";
       }
+
+      const storedNetworkKeys = ["pibox_network", "pi_network", "pibox_mode", "network_mode"];
+      for (const key of storedNetworkKeys) {
+        try {
+          const val = String(localStorage.getItem(key) || sessionStorage.getItem(key) || "")
+            .trim()
+            .toLowerCase();
+          if (val === "testnet" || val === "sandbox") return true;
+          if (val === "mainnet" || val === "production") return false;
+        } catch (_) {}
+      }
+
       return false;
     }
 
@@ -854,7 +643,12 @@
       if (!window.Pi || typeof window.Pi.init !== "function") {
         return false;
       }
-      window.Pi.init({ version: "2.0", sandbox: resolvePiSandboxMode() });
+      const nextSandboxMode = resolvePiSandboxMode();
+      if (!piSdkInitialized || piSdkSandboxMode !== nextSandboxMode) {
+        window.Pi.init({ version: "2.0", sandbox: nextSandboxMode });
+        piSdkInitialized = true;
+        piSdkSandboxMode = nextSandboxMode;
+      }
       return true;
     }
 
@@ -903,16 +697,31 @@
         throw new Error("Pi SDK tidak tersedia di browser ini. Buka melalui Pi Browser.");
       }
 
-      const linkedUser = await autoLinkPiAccount(true);
-      const cleanUsername = extractUsernameFromCandidate(linkedUser);
+      const existingUser = detectCurrentUsername();
+      if (existingUser && currentPiUser?.username === existingUser) {
+        return {
+          ...(currentPiUser || {}),
+          username: existingUser
+        };
+      }
+
+      const authResult = await window.Pi.authenticate(
+        ["username", "payments"],
+        handleIncompletePiPayment
+      );
+      const cleanUsername = extractUsernameFromCandidate(authResult?.user);
       if (!cleanUsername) {
         throw new Error("Autentikasi Pi gagal atau dibatalkan.");
       }
 
-      return {
-        ...(linkedUser || {}),
+      currentPiUser = {
+        ...(authResult.user || {}),
         username: cleanUsername
       };
+      persistSessionUsername(cleanUsername);
+      evaluateAdminStatus();
+
+      return currentPiUser;
     }
 
     async function payServerFeeAndProceed() {
@@ -1474,8 +1283,10 @@
     (async function bootstrapReleaseModule() {
       bindRuntimeListenersOnce();
       evaluateAdminStatus();
-      renderStandaloneLoginState();
-      await autoLinkPiAccount(false);
+      const hasSession = Boolean(detectCurrentUsername());
+      if (!hasSession) {
+        await syncSessionFromMainApp(true);
+      }
       await fetchAssetReleaseSetting();
       checkReleaseFormCompletion();
     })();
