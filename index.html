@@ -4863,6 +4863,89 @@
       });
     }
 
+    let isSubmittingDirectBid = false;
+
+    async function submitAuctionBidFromModal(auctionId) {
+      if (isSubmittingDirectBid) return;
+
+      if (!authenticatedPiUser || !authenticatedPiUser.username) {
+        alert(t('loginFirstAlert'));
+        authenticatePiUser(false);
+        return;
+      }
+
+      const item = Array.isArray(activeAuctionsList)
+        ? activeAuctionsList.find(a => String(a.id) === String(auctionId))
+        : selectedAuction;
+      if (!item) return;
+
+      const currentPrice = parseFloat(item.highest_bid ?? item.reserve_price ?? 0) || 0;
+      const inputEl = document.getElementById('modalBidAmountInput');
+      const rawInputVal = inputEl ? inputEl.value : '';
+      const bidAmount = parseDirectBidAmount(rawInputVal);
+
+      if (!String(rawInputVal || '').trim() || Number.isNaN(bidAmount) || bidAmount <= 0) {
+        alert("Silakan masukkan nominal tawaran terlebih dahulu.");
+        if (inputEl) {
+          try { inputEl.focus(); } catch (_) {}
+        }
+        return;
+      }
+
+      if (bidAmount <= currentPrice) {
+        alert("Nominal tawaran belum memenuhi batas penawaran saat ini.");
+        if (inputEl) {
+          try { inputEl.focus(); } catch (_) {}
+        }
+        return;
+      }
+
+      const bidderName = authenticatedPiUser.username.trim().replace(/^@+/, '');
+      isSubmittingDirectBid = true;
+
+      try {
+        await openBidConfirmationPopup(auctionId, bidAmount, bidderName, async () => {
+          item.highest_bid = bidAmount;
+          item.highest_bidder = bidderName;
+
+          if (supabaseClient) {
+            const { error } = await supabaseClient
+              .from('auctions')
+              .update({
+                highest_bid: bidAmount,
+                highest_bidder: bidderName
+              })
+              .eq('id', auctionId);
+            if (error) throw error;
+          }
+
+          if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.recordOkClickToSupabase === 'function') {
+            await window.BidderFrequencySupabaseSync.recordOkClickToSupabase(bidderName, bidAmount, auctionId);
+          }
+
+          try {
+            localStorage.setItem('pibox_live_bid_sync_v1', JSON.stringify({
+              auctionId: auctionId,
+              highest_bid: bidAmount,
+              highest_bidder: bidderName,
+              ts: Date.now()
+            }));
+          } catch (_) {}
+
+          AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
+          updateActiveCounts();
+          filterGallery();
+          closeDetailModal();
+          alert(t('bidSuccessAlert'));
+        });
+      } catch (err) {
+        alert("Gagal menyimpan penawaran: " + (err?.message || err));
+      } finally {
+        isSubmittingDirectBid = false;
+      }
+    }
+
+    
     function updateTimers() {
       // Timer sinkronisasi berjalan lewat checkAuctionSchedule
     }
