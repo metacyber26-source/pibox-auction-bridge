@@ -590,8 +590,8 @@
     }
 
     async function authenticatePiUser(isAuto = false) {
-      if (typeof isAuthenticating !== 'undefined' && isAuthenticating && isAuto) return;
-      if (typeof isAuthenticating !== 'undefined') isAuthenticating = true;
+      if (isAuthenticating && isAuto) return;
+      isAuthenticating = true;
 
       try {
         if (!isAuto) {
@@ -599,11 +599,15 @@
         }
 
         const piInstance = ensurePiSdkReady();
-        if (piInstance && typeof piInstance.authenticate === 'function') {
+        const isPiBrowserEnvironment = Boolean(
+          navigator.userAgent && /PiBrowser/i.test(navigator.userAgent)
+        );
+
+        if (isPiBrowserEnvironment && piInstance && typeof piInstance.authenticate === 'function') {
           try {
             const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
             const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 1500 : 3500)
+              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 1500 : 2500)
             );
             const authRes = await Promise.race([authPromise, timeoutPromise]);
             if (authRes && authRes.user && authRes.user.username) {
@@ -611,22 +615,19 @@
               AuthAccountManager.closeLoginAccountPicker();
               return;
             }
-          } catch (_) {
-            if (isAuto) {
-              const cachedUser = readAnyPersistedUsername();
-              if (cachedUser) {
-                await AuthAccountManager.activateAccount(cachedUser, true);
-              }
-            }
-          }
-        } else if (isAuto) {
+          } catch (_) {}
+        }
+
+        if (isAuto) {
           const cachedUser = readAnyPersistedUsername();
           if (cachedUser) {
             await AuthAccountManager.activateAccount(cachedUser, true);
           }
+        } else {
+          AuthAccountManager.setLoginModalVisibility(true);
         }
       } finally {
-        if (typeof isAuthenticating !== 'undefined') isAuthenticating = false;
+        isAuthenticating = false;
       }
     }
 
