@@ -693,16 +693,133 @@
       }
     }
 
+    const MarketplaceAuthBridge = {
+      sessionKeys: ['pibox_active_session_v1', 'pibox_username', 'pi_username', 'pibox_active_user'],
+
+      normalizeUser: function(rawUser) {
+        return (rawUser || '').toString().trim().replace(/^@+/, '');
+      },
+
+      readMarketplaceSessionUser: function() {
+        const urlParams = new URLSearchParams(window.location.search);
+        const queryUser = this.normalizeUser(urlParams.get('user') || '');
+        if (queryUser) return queryUser;
+
+        try {
+          const rawSession = localStorage.getItem('pibox_active_session_v1') || sessionStorage.getItem('pibox_active_session_v1');
+          if (rawSession) {
+            const parsed = JSON.parse(rawSession);
+            if (parsed && parsed.username) return this.normalizeUser(parsed.username);
+          }
+        } catch (_) {}
+
+        for (const k of ['pibox_username', 'pi_username', 'pibox_active_user']) {
+          try {
+            const val = localStorage.getItem(k) || sessionStorage.getItem(k);
+            if (val && val.trim()) return this.normalizeUser(val);
+          } catch (_) {}
+        }
+
+        try {
+          if (window.name && window.name.startsWith('{')) {
+            const parsedName = JSON.parse(window.name);
+            if (parsedName && parsedName.pibox_username) {
+              return this.normalizeUser(parsedName.pibox_username);
+            }
+          } else if (window.name && window.name.startsWith('pibox_user:')) {
+            return this.normalizeUser(window.name.replace('pibox_user:', ''));
+          }
+        } catch (_) {}
+
+        return '';
+      },
+
+      persistMarketplaceSessionUser: function(username) {
+        const cleanUser = this.normalizeUser(username);
+        if (!cleanUser) return '';
+        const lowerUser = cleanUser.toLowerCase();
+        const sessionObj = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
+
+        try {
+          localStorage.setItem('pibox_active_session_v1', sessionObj);
+          sessionStorage.setItem('pibox_active_session_v1', sessionObj);
+          localStorage.setItem('pibox_username', lowerUser);
+          localStorage.setItem('pi_username', lowerUser);
+          sessionStorage.setItem('pibox_username', lowerUser);
+          sessionStorage.setItem('pi_username', lowerUser);
+        } catch (_) {}
+
+        try {
+          const currentNameObj = (window.name && window.name.startsWith('{')) ? JSON.parse(window.name) : {};
+          window.name = JSON.stringify({ ...currentNameObj, pibox_username: lowerUser });
+        } catch (_) {
+          try { window.name = `pibox_user:${lowerUser}`; } catch (__) {}
+        }
+
+        return cleanUser;
+      },
+
+      tryPiSdkAuthenticate: async function(isAuto = false) {
+        const piInstance = typeof ensurePiSdkReady === 'function' ? ensurePiSdkReady() : (window.Pi || null);
+        const isPiBrowser = Boolean(navigator.userAgent && /PiBrowser/i.test(navigator.userAgent));
+        if (!isPiBrowser || !piInstance || typeof piInstance.authenticate !== 'function') {
+          return '';
+        }
+
+        try {
+          const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
+          const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Pi SDK timeout')), isAuto ? 1500 : 2500)
+          );
+          const authRes = await Promise.race([authPromise, timeoutPromise]);
+          if (authRes && authRes.user && authRes.user.username) {
+            return this.persistMarketplaceSessionUser(authRes.user.username);
+          }
+        } catch (_) {}
+        return '';
+      },
+
+      syncLoginFlow: async function(isAuto = false) {
+        if (typeof isAuthenticating !== 'undefined' && isAuthenticating) return '';
+        if (typeof isAuthenticating !== 'undefined') isAuthenticating = true;
+
+        try {
+          const sdkUser = await this.tryPiSdkAuthenticate(isAuto);
+          if (sdkUser) {
+            await AuthAccountManager.activateAccount(sdkUser, true);
+            AuthAccountManager.closeLoginAccountPicker();
+            return sdkUser;
+          }
+
+          const cachedUser = this.readMarketplaceSessionUser();
+          if (cachedUser) {
+            this.persistMarketplaceSessionUser(cachedUser);
+            await AuthAccountManager.activateAccount(cachedUser, true);
+            AuthAccountManager.closeLoginAccountPicker();
+            return cachedUser;
+          }
+
+          if (!isAuto) {
+            AuthAccountManager.openLoginAccountPicker(true);
+          } else {
+            AuthAccountManager.setLoginModalVisibility(false);
+          }
+          return '';
+        } finally {
+          if (typeof isAuthenticating !== 'undefined') isAuthenticating = false;
+        }
+      }
+    };
+
+    window.MarketplaceAuthBridge = MarketplaceAuthBridge;
+
+    async function authenticatePiUser(isAuto = false) {
+      return MarketplaceAuthBridge.syncLoginFlow(Boolean(isAuto));
+    }
+
     function initAuthenticationBootstrap() {
       bindLoginTriggerFallback();
-      const urlParams = new URLSearchParams(window.location.search);
-      const queryUser = AuthAccountManager.normalizeUsername(urlParams.get('user') || '');
-      const persistedUser = queryUser || readAnyPersistedUsername();
-      if (persistedUser) {
-        AuthAccountManager.activateAccount(persistedUser, true);
-      } else {
-        AuthAccountManager.setLoginModalVisibility(false);
-      }
+      MarketplaceAuthBridge.syncLoginFlow(true);
     }
 
     if (document.readyState === 'loading') {
