@@ -155,23 +155,80 @@
       }
     }
 
-    // Admin Toggle Auction Status Handler
+    function getEffectiveAdminUsername() {
+      if (typeof isTestUserModeActive !== 'undefined' && isTestUserModeActive) return '';
+      const rawUser =
+        (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) ||
+        (window.authenticatedPiUser && window.authenticatedPiUser.username) ||
+        (window.AuthAccountManager && typeof window.AuthAccountManager.readSession === 'function' ? window.AuthAccountManager.readSession() : '') ||
+        '';
+      const cleanUser = rawUser.toString().trim().replace(/^@+/, '');
+      if (!cleanUser) return '';
+      return _SystemAutonomousGuardian.validateExecution('admin_check', cleanUser) ? cleanUser : '';
+    }
+
     async function adminToggleAuctionStatus(auctionId, targetStatus) {
       try {
-        const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
+        const currentUsr = getEffectiveAdminUsername();
         _SystemAutonomousGuardian.enforceStrictLogic("Set Auction Status", currentUsr);
         if (!supabaseClient) throw new Error("Database tidak terhubung.");
 
+        const allowedStatuses = ['active', 'pending', 'finished', 'cancelled'];
+        const normalizedTarget = allowedStatuses.includes((targetStatus || '').toLowerCase())
+          ? targetStatus.toLowerCase()
+          : 'active';
+
         const { error } = await supabaseClient
           .from('auctions')
-          .update({ status: targetStatus })
+          .update({ status: normalizedTarget })
           .eq('id', auctionId);
 
         if (error) throw error;
         await fetchActiveAuctions();
-        alert(`✅ Status aset berhasil diubah menjadi: ${targetStatus.toUpperCase()}`);
+        alert(`✅ Status aset berhasil diubah menjadi: ${normalizedTarget.toUpperCase()}`);
       } catch (err) {
-        alert("Gagal mengubah status: " + err.message);
+        alert("Gagal mengubah status: " + (err?.message || err));
+      }
+    }
+
+    async function adminToggleEventBadge(auctionId, currentEventState) {
+      try {
+        const currentUsr = getEffectiveAdminUsername();
+        _SystemAutonomousGuardian.enforceStrictLogic("Set Auction Event", currentUsr);
+        if (!supabaseClient) throw new Error("Database tidak terhubung.");
+
+        const newEventState = !Boolean(currentEventState);
+        const { error } = await supabaseClient
+          .from('auctions')
+          .update({ is_event: newEventState })
+          .eq('id', auctionId);
+
+        if (error) throw error;
+        await fetchActiveAuctions();
+        alert(`⭐ Status Event aset berhasil diperbarui menjadi: ${newEventState ? 'AKTIF (EVENT)' : 'NON-EVENT'}`);
+      } catch (err) {
+        alert("Gagal memperbarui status event: " + (err?.message || err));
+      }
+    }
+
+    async function adminDeleteAuction(auctionId) {
+      try {
+        const currentUsr = getEffectiveAdminUsername();
+        _SystemAutonomousGuardian.enforceStrictLogic("Delete Auction", currentUsr);
+
+        if (!confirm("⚠️ Apakah Anda yakin ingin menghapus aset ini secara permanen dari sistem?")) return;
+        if (!supabaseClient) throw new Error("Database tidak terhubung.");
+
+        const { error } = await supabaseClient
+          .from('auctions')
+          .delete()
+          .eq('id', auctionId);
+
+        if (error) throw error;
+        await fetchActiveAuctions();
+        alert("🗑️ Aset berhasil dihapus secara permanen.");
+      } catch (err) {
+        alert("Gagal menghapus aset: " + (err?.message || err));
       }
     }
 
