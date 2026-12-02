@@ -4194,6 +4194,33 @@
 
       if (!supabaseClient) return;
 
+      const writeLightweightAuctionCache = (items) => {
+        const cacheKey = 'nusantara_cached_auctions';
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify(items));
+          return;
+        } catch (_) {}
+
+        // Strip large base64 payloads if localStorage quota is exceeded
+        try {
+          const compactItems = items.map((row) => {
+            const copy = { ...row };
+            if (typeof copy.image_url === 'string' && copy.image_url.length > 2048) {
+              copy.image_url = copy.image_url.startsWith('data:') ? '' : copy.image_url;
+            }
+            if (typeof copy.extra_image_url === 'string' && copy.extra_image_url.length > 2048) {
+              copy.extra_image_url = '';
+            }
+            return copy;
+          });
+          localStorage.setItem(cacheKey, JSON.stringify(compactItems));
+        } catch (_) {
+          try {
+            localStorage.removeItem(cacheKey);
+          } catch (__) {}
+        }
+      };
+
       try {
         const { data, error } = await supabaseClient
           .from('auctions')
@@ -4205,10 +4232,11 @@
 
         activeAuctionsList = data || [];
         _SystemAutonomousGuardian.normalizeAuctionPrices(activeAuctionsList);
-        localStorage.setItem('nusantara_cached_auctions', JSON.stringify(activeAuctionsList));
+        writeLightweightAuctionCache(activeAuctionsList);
         updateActiveCounts();
         filterGallery();
       } catch (err) {
+
         if (!cachedData && mainContent) {
           mainContent.innerHTML = `<div class="text-center py-10 text-red-400 text-xs">Gagal memuat galeri: ${SecureShield.sanitizeHTML(err.message)}</div>`;
         }
