@@ -5282,8 +5282,15 @@
       const bidderName = authenticatedPiUser.username.trim().replace(/^@+/, '');
 
       await openBidConfirmationPopup(auctionId, bidAmount, bidderName, async () => {
+        const prevHighestBid = item.highest_bid;
+        const prevHighestBidder = item.highest_bidder;
         item.highest_bid = bidAmount;
         item.highest_bidder = bidderName;
+
+        AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
+        updateActiveCounts();
+        filterGallery();
+        closeDetailModal();
 
         if (supabaseClient) {
           try {
@@ -5296,16 +5303,51 @@
               .eq('id', auctionId);
             if (error) throw error;
           } catch (err) {
+            item.highest_bid = prevHighestBid;
+            item.highest_bidder = prevHighestBidder;
+            AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
+            filterGallery();
             alert("Gagal menyimpan penawaran: " + err.message);
             return;
           }
         }
 
         if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.recordOkClickToSupabase === 'function') {
-          await window.BidderFrequencySupabaseSync.recordOkClickToSupabase(bidderName, bidAmount, auctionId);
+          window.BidderFrequencySupabaseSync.recordOkClickToSupabase(bidderName, bidAmount, auctionId).catch(() => {});
         }
 
         try {
+          localStorage.setItem('pibox_live_bid_sync_v1', JSON.stringify({
+            auctionId: auctionId,
+            highest_bid: bidAmount,
+            highest_bidder: bidderName,
+            ts: Date.now()
+          }));
+        } catch (_) {}
+
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel(BackgroundBidFeeAndSyncEngine.syncChannelName);
+            bc.postMessage({
+              type: 'live_bid_committed',
+              auctionId: auctionId,
+              highest_bid: bidAmount,
+              highest_bidder: bidderName,
+              ts: Date.now()
+            });
+            bc.close();
+          }
+        } catch (_) {}
+
+        BackgroundBidFeeAndSyncEngine.scheduleBackgroundRefresh('bid_committed');
+        alert(t('bidSuccessAlert'));
+      });
+
+        if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.recordOkClickToSupabase === 'function') {
+          await window.BidderFrequencySupabaseSync.recordOkClickToSupabase(bidderName, bidAmount, auctionId);
+        }
+
+        try {9
           localStorage.setItem('pibox_live_bid_sync_v1', JSON.stringify({
             auctionId: auctionId,
             highest_bid: bidAmount,
