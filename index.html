@@ -4136,238 +4136,27 @@
       } catch(e) { buyersList = []; }
     }
 
-    function openChatModal(initialRoom = null) {
-      if (!authenticatedPiUser) { alert(t('loginFirstAlert')); authenticatePiUser(); return; }
-      const modal = document.getElementById('chatModal');
-      if (modal) modal.classList.remove('hidden');
-      const targetTab = initialRoom || currentChatRoom || 'forum';
-      switchChatTab(targetTab);
-    }
-
-    function closeChatModal() {
-      const modal = document.getElementById('chatModal');
-      if (modal) modal.classList.add('hidden');
-    }
-
-    function switchChatTab(roomType) {
-      currentChatRoom = roomType;
-      const btnForum = document.getElementById('tabBtnForum');
-      const btnAdmin = document.getElementById('tabBtnAdmin');
-      const btnP2P = document.getElementById('tabBtnP2P');
-      const btnClaim = document.getElementById('tabBtnClaim');
-      const selectorContainer = document.getElementById('p2pTargetSelectorContainer');
-      const claimBanner = document.getElementById('claimRoomInfoBanner');
-
-      if (btnForum) btnForum.className = "flex-1 min-w-[68px] py-1.5 px-1.5 rounded-lg font-bold transition text-gray-400 hover:text-white cursor-pointer flex items-center justify-center gap-1 relative";
-      if (btnAdmin) btnAdmin.className = "flex-1 min-w-[78px] py-1.5 px-1.5 rounded-lg font-bold transition text-gray-400 hover:text-white cursor-pointer flex items-center justify-center gap-1 relative";
-      if (btnP2P) btnP2P.className = "flex-1 min-w-[58px] py-1.5 px-1.5 rounded-lg font-bold transition text-gray-400 hover:text-white cursor-pointer flex items-center justify-center gap-1 relative";
-      if (btnClaim) btnClaim.className = "flex-1 min-w-[86px] py-1.5 px-1.5 rounded-lg font-bold transition text-amber-300 hover:text-white cursor-pointer flex items-center justify-center gap-1 relative border border-amber-500/30";
-
-      if (selectorContainer) selectorContainer.classList.add('hidden');
-      if (claimBanner) claimBanner.classList.add('hidden');
-
-      if (roomType === 'forum') {
-        if (btnForum) btnForum.className = "flex-1 min-w-[68px] py-1.5 px-1.5 rounded-lg font-bold transition bg-yellow-500 text-gray-950 cursor-pointer flex items-center justify-center gap-1 relative";
-      } else if (roomType === 'admin') {
-        if (btnAdmin) btnAdmin.className = "flex-1 min-w-[78px] py-1.5 px-1.5 rounded-lg font-bold transition bg-purple-600 text-white cursor-pointer flex items-center justify-center gap-1 relative";
-        currentP2PTarget = ADMIN_USERNAMES[0];
-      } else if (roomType === 'claim') {
-        if (btnClaim) btnClaim.className = "flex-1 min-w-[86px] py-1.5 px-1.5 rounded-lg font-bold transition bg-amber-600 text-white cursor-pointer flex items-center justify-center gap-1 relative";
-        if (claimBanner) claimBanner.classList.remove('hidden');
-      } else {
-        if (btnP2P) btnP2P.className = "flex-1 min-w-[58px] py-1.5 px-1.5 rounded-lg font-bold transition bg-indigo-600 text-white cursor-pointer flex items-center justify-center gap-1 relative";
-        if (selectorContainer) selectorContainer.classList.remove('hidden');
-        populateP2PTargetOptions();
-      }
-
-      if (window.ChatNotificationEngine) {
-        window.ChatNotificationEngine.clearRoomUnread(roomType);
-      }
-      loadChatMessages();
-    }
-
-    function populateP2PTargetOptions() {
-      const select = document.getElementById('p2pTargetUserSelect');
-      if (!select) return;
-      const usersSet = new Set();
-      activeAuctionsList.forEach(a => { if (a.seller) usersSet.add(a.seller); });
-      buyersList.forEach(b => { if (b.username) usersSet.add(b.username); });
-      ADMIN_USERNAMES.forEach(adm => usersSet.add(adm));
-
-      let html = `<option value="" data-i18n="p2pSelectDefault">${t('p2pSelectDefault')}</option>`;
-      usersSet.forEach(u => {
-        if (authenticatedPiUser && u !== authenticatedPiUser.username) {
-          const isAdminTag = ADMIN_USERNAMES.includes(u) ? ' [ADMIN]' : '';
-          html += `<option value="${SecureShield.sanitizeStrict(u)}">@${SecureShield.sanitizeHTML(SecureShield.maskUsername(u))}${isAdminTag}</option>`;
-        }
-      });
-      select.innerHTML = html;
-      if (currentP2PTarget) {
-        select.value = currentP2PTarget;
-      }
-    }
-
-    function handleChatImageSelect(input) {
-      if (input.files && input.files[0]) {
-        const file = input.files[0];
-        const reader = new FileReader();
-        reader.onload = function(e) {
-          chatSelectedImageBase64 = e.target.result;
-          const container = document.getElementById('chatImagePreviewContainer');
-          const nameEl = document.getElementById('chatImageFileName');
-          if (container && nameEl) {
-            nameEl.innerText = file.name;
-            container.classList.remove('hidden');
-          }
-        };
-        reader.readAsDataURL(file);
-      }
-    }
-
-    function clearChatImagePreview() {
-      chatSelectedImageBase64 = '';
-      const container = document.getElementById('chatImagePreviewContainer');
-      const fileInput = document.getElementById('chatImageFileInput');
-      if (container) container.classList.add('hidden');
-      if (fileInput) fileInput.value = '';
-    }
-
-    function initP2PChatSession() {
-      const select = document.getElementById('p2pTargetUserSelect');
-      if (!select || !select.value) { 
-        alert("Pilih target user P2P terlebih dahulu!"); 
-        return; 
-      }
-      currentP2PTarget = select.value;
-      loadChatMessages();
-    }
-
-    async function loadChatMessages() {
-      const box = document.getElementById('chatMessagesBox');
-      if (!supabaseClient || !box) return;
-      try {
-        let query = supabaseClient.from('chats').select('*').order('created_at', { ascending: true });
-        if (currentChatRoom === 'forum') {
-          query = query.eq('room_type', 'forum');
-        } else if (currentChatRoom === 'claim') {
-          query = query.eq('room_type', 'claim');
-        } else {
-          if (!currentP2PTarget && currentChatRoom === 'p2p') { 
-            box.innerHTML = `<div class="text-center text-indigo-400 py-6">Pilih lawan chat P2P terlebih dahulu.</div>`; 
-            return; 
-          }
-          const targetAdminOrUser = currentChatRoom === 'admin' ? ADMIN_USERNAMES[0] : currentP2PTarget;
-          query = query.eq('room_type', 'p2p').or(`and(sender.eq.${authenticatedPiUser.username},receiver.eq.${targetAdminOrUser}),and(sender.eq.${targetAdminOrUser},receiver.eq.${authenticatedPiUser.username})`);
-        }
-        
-        const { data, error } = await query;
-        if (error) throw error;
-
-        if (!data || data.length === 0) { 
-          box.innerHTML = `<div class="text-center text-gray-500 py-6">Belum ada pesan.</div>`; 
-          return; 
-        }
-        
-        let html = '';
-        data.forEach((msg, idx) => {
-          const isMe = authenticatedPiUser && msg.sender === authenticatedPiUser.username;
-          const maskedSender = SecureShield.sanitizeHTML(SecureShield.maskUsername(msg.sender));
-          const sanitizedText = SecureShield.sanitizeHTML(msg.message);
-          
-          const imgContent = msg.image_url ? `<div class="w-40 h-40 bg-black/40 rounded-lg overflow-hidden cursor-pointer border border-white/20 mt-1" onclick="openImageZoomModal('${SecureShield.sanitizeStrict(msg.image_url)}')"><img src="${SecureShield.sanitizeStrict(msg.image_url)}" class="w-full h-full object-cover"></div>` : '';
-          
-          html += `<div class="flex flex-col ${isMe ? 'items-end' : 'items-start'} space-y-0.5">
-            <span class="text-[9px] text-gray-400 font-bold">@${maskedSender}</span>
-            <div class="max-w-[85%] px-3 py-2 rounded-xl text-xs flex flex-col gap-1.5 ${isMe ? 'bg-yellow-500 text-gray-950 font-medium' : 'bg-gray-800 text-gray-200'}">
-              ${sanitizedText ? `<span id="msgText-${idx}">${sanitizedText}</span>` : ''}
-              ${imgContent}
-              <div class="flex justify-between items-center pt-1 border-t border-black/10 text-[9px] gap-2">
-                <span class="opacity-60">${new Date(msg.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
-                ${sanitizedText ? `<button type="button" onclick="copyChatMessage(\`${encodeURIComponent(msg.message)}\`, this)" class="underline opacity-80 hover:opacity-100 cursor-pointer flex items-center gap-1 font-bold">📋 Salin</button>` : ''}
-              </div>
-            </div>
-          </div>`;
-        });
-
-        box.innerHTML = html;
-        box.scrollTop = box.scrollHeight;
-      } catch (e) {}
-    }
-
-    function copyChatMessage(encodedText, btnEl) {
-      const text = decodeURIComponent(encodedText || '');
-      if (!text) return;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => {
-          if (btnEl) {
-            const orig = btnEl.innerText;
-            btnEl.innerText = '✓ Tersalin';
-            setTimeout(() => { btnEl.innerText = orig; }, 1200);
-          }
-        }).catch(() => prompt('Salin pesan:', text));
-      } else {
-        prompt('Salin pesan:', text);
-      }
-    }
-
-    async function sendChatMessage() {
+    function openChatModal(initialRoom = null, targetUser = '') {
       if (!authenticatedPiUser) {
         alert(t('loginFirstAlert'));
         authenticatePiUser();
         return;
       }
-
-      const input = document.getElementById('chatMessageInput');
-      const text = input ? input.value.trim() : '';
-      
-      if (!text && !chatSelectedImageBase64) return;
-
-      if (text && SecureShield.checkProhibitedContent(text)) {
-        alert("🚫 Pesan Anda ditolak karena mengandung unsur konten terlarang, pornografi, atau kekerasan.");
-        return;
+      const room = initialRoom || currentChatRoom || 'forum';
+      if (window.ChatNotificationEngine && typeof window.ChatNotificationEngine.clearRoomUnread === 'function') {
+        window.ChatNotificationEngine.clearRoomUnread(room);
       }
-
-      let receiverTarget = null;
-      let dbRoomType = 'forum';
-
-      if (currentChatRoom === 'p2p') {
-        dbRoomType = 'p2p';
-        const selectTarget = document.getElementById('p2pTargetUserSelect');
-        if (selectTarget && selectTarget.value) {
-          currentP2PTarget = selectTarget.value;
-        }
-        if (!currentP2PTarget) { 
-          alert("Pilih target / lawan chat P2P terlebih dahulu melalui dropdown di atas!"); 
-          return; 
-        }
-        receiverTarget = currentP2PTarget;
-      } else if (currentChatRoom === 'admin') {
-        dbRoomType = 'p2p';
-        receiverTarget = ADMIN_USERNAMES[0];
-      } else if (currentChatRoom === 'claim') {
-        dbRoomType = 'claim';
-        receiverTarget = ADMIN_USERNAMES[0];
+      const params = new URLSearchParams();
+      params.set('room', room);
+      if (targetUser) params.set('target', targetUser);
+      if (authenticatedPiUser && authenticatedPiUser.username) {
+        params.set('user', authenticatedPiUser.username.trim().replace(/^@+/, ''));
       }
-      
-      const payload = {
-        sender: authenticatedPiUser.username,
-        message: text || '[Foto Bukti Pembayaran]',
-        room_type: dbRoomType,
-        receiver: receiverTarget,
-        image_url: chatSelectedImageBase64 || null,
-        created_at: new Date().toISOString()
-      };
+      window.location.href = `chat-room.html?${params.toString()}`;
+    }
 
-      if (input) input.value = "";
-      clearChatImagePreview();
-      
-      try {
-        const { error } = await supabaseClient.from('chats').insert([payload]);
-        if (error) throw error;
-        await loadChatMessages();
-      } catch (e) {
-        alert("Gagal mengirim pesan/gambar: " + e.message);
-      }
+    function closeChatModal() {
+      // Handled by chat-room.html navigation
     }
 
     function openBuyersTableModal() {
