@@ -5302,8 +5302,9 @@ function contactSellerDirectP2P(sellerUsername) {
 
    
     const _RealtimeBidEnforcementCore = {
-      version: "1.0.0-real-time-bid-enforcement",
+      version: "1.1.0-real-time-bid-enforcement",
       lastSignature: "",
+      _pollTimer: null,
 
       computeSignature: function(list) {
         if (!Array.isArray(list) || list.length === 0) return "empty";
@@ -5314,7 +5315,9 @@ function contactSellerDirectP2P(sellerUsername) {
 
       pollBidChanges: async function() {
         try {
-          if (!supabaseClient) return;
+          if (!supabaseClient || document.hidden) return;
+          if (window.BackgroundBidFeeAndSyncEngine && window.BackgroundBidFeeAndSyncEngine.hasActiveUserFormInput()) return;
+
           const { data, error } = await supabaseClient
             .from('auctions')
             .select('id, title, description, hash, reserve_price, highest_bid, highest_bidder, seller, pibox_wallet, image_url, extra_image_url, category, transaction_mode, status, is_event, created_at, ends_at')
@@ -5322,12 +5325,19 @@ function contactSellerDirectP2P(sellerUsername) {
             .limit(100);
 
           if (error || !Array.isArray(data)) return;
-          _SystemAutonomousGuardian.normalizeAuctionPrices(data);
-          const nextSig = this.computeSignature(data);
+          const normalized = data.map(row =>
+            (window.AuctionGalleryEngine && typeof window.AuctionGalleryEngine.normalizeAuctionRow === 'function')
+              ? window.AuctionGalleryEngine.normalizeAuctionRow(row)
+              : row
+          );
+          _SystemAutonomousGuardian.normalizeAuctionPrices(normalized);
+          const nextSig = this.computeSignature(normalized);
           if (nextSig !== this.lastSignature) {
             this.lastSignature = nextSig;
-            activeAuctionsList = data;
-            localStorage.setItem('nusantara_cached_auctions', JSON.stringify(activeAuctionsList));
+            activeAuctionsList = normalized;
+            if (window.AuctionGalleryEngine) {
+              window.AuctionGalleryEngine.writeCachedAuctions(activeAuctionsList);
+            }
             if (typeof updateActiveCounts === 'function') updateActiveCounts();
             if (typeof filterGallery === 'function') filterGallery();
           }
@@ -5335,9 +5345,10 @@ function contactSellerDirectP2P(sellerUsername) {
       },
 
       start: function() {
-        setInterval(() => {
+        if (this._pollTimer) clearInterval(this._pollTimer);
+        this._pollTimer = setInterval(() => {
           this.pollBidChanges();
-        }, 2500);
+        }, 3000);
 
         window.addEventListener('storage', (ev) => {
           if (ev.key === 'pibox_live_bid_sync_v1' && ev.newValue) {
@@ -5346,8 +5357,8 @@ function contactSellerDirectP2P(sellerUsername) {
               if (payload && payload.auctionId !== undefined) {
                 const idx = activeAuctionsList.findIndex(a => String(a.id) === String(payload.auctionId));
                 if (idx !== -1) {
-                  activeAuctionsList[idx].highest_bid = payload.highest_bid;
-                  activeAuctionsList[idx].highest_bidder = payload.highest_bidder;
+                  activeAuctionsList[idx].highest_bid = parseFloat(payload.highest_bid) || activeAuctionsList[idx].highest_bid;
+                  activeAuctionsList[idx].highest_bidder = (payload.highest_bidder || '').toString().trim().replace(/^@+/, '');
                   if (typeof updateActiveCounts === 'function') updateActiveCounts();
                   if (typeof filterGallery === 'function') filterGallery();
                 }
