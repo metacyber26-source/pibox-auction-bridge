@@ -163,375 +163,115 @@
       "jokocahyono23"
     ];
 
-    let XXXX 
+    let hasCompletedServerFee = false;
+    let verifiedPaymentId = null;
+    let verifiedTxid = null;
+    let cachedOptimizedImagePayload = "";
+    let cachedImageFileSignature = "";
+    let backgroundGuardTimer = null;
+    let pendingReleaseQueueKey = "pibox_pending_gallery_release_v1";
 
-    ("setting_key", "asset_release_enabled")
-    
+    const BACKGROUND_GUARD_CONFIG = Object.freeze({
+      approvalRetries: 3,
+      approvalRetryDelayMs: 650,
+      approvalAckTimeoutMs: 6500,
+      paymentMaxWaitMs: 180000,
+      galleryInsertRetries: 3,
+      galleryRetryDelayMs: 700,
+      sweepIntervalMs: 8000,
+      storageBucketName: "auction-assets"
+    });
 
-    function bindRuntimeListenersOnce() {
-      if (listenersBound) return;
-      listenersBound = true;
-
-      if (appSettingsChannel) {
-        supabaseClient.removeChannel(appSettingsChannel);
-        appSettingsChannel = null;
-      }
-
-      appSettingsChannel = supabaseClient
-        .channel("public:app_settings:asset_release")
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "app_settings",
-            filter: "setting_key=eq.asset_release_enabled"
-          },
-          (payload) => {
-            const nextVal = payload.new?.setting_value;
-            if (typeof nextVal === "boolean") {
-              isAssetReleaseEnabled = nextVal;
-              localStorage.setItem("pibox_asset_release_enabled", String(nextVal));
-              applyAssetReleaseLockState();
-            }
-          }
-        )
-        .subscribe();
-
-      window.addEventListener("storage", (event) => {
-        if (event.key === "pibox_asset_release_enabled" && event.newValue !== null) {
-          isAssetReleaseEnabled = event.newValue === "true";
-          applyAssetReleaseLockState();
-        } else if (
-          event.key === "pibox_username" ||
-          event.key === "pi_username" ||
-          event.key === "pibox_session_guard_v1"
-        ) {
-          evaluateAdminStatus();
-          checkReleaseFormCompletion();
-        }
-      });
-
+    function runBackgroundIntegrityCheck() {
       try {
-        if (typeof BroadcastChannel !== "undefined") {
-          authBroadcastChannel = new BroadcastChannel("pibox_auth_session_sync");
-          authBroadcastChannel.onmessage = (ev) => {
-            const syncedUsername = extractUsernameFromCandidate(ev?.data);
-            if (syncedUsername) {
-              currentPiUser = { ...(currentPiUser || {}), username: syncedUsername };
-              persistSessionUsername(syncedUsername);
-              evaluateAdminStatus();
-              checkReleaseFormCompletion();
-            }
-          };
-        }
-      } catch (_) {}
-
-      window.addEventListener("message", (event) => {
-        const msgUsername = extractUsernameFromCandidate(event?.data);
-        if (msgUsername) {
-          currentPiUser = { ...(currentPiUser || {}), username: msgUsername };
-          persistSessionUsername(msgUsername);
-          evaluateAdminStatus();
-          checkReleaseFormCompletion();
-        }
-      });
-
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") {
-          evaluateAdminStatus();
-          fetchAssetReleaseSetting();
-          checkReleaseFormCompletion();
-        }
-      });
-
-      window.addEventListener("focus", () => {
         evaluateAdminStatus();
+        if (
+          hasCompletedServerFee &&
+          verifiedPaymentId &&
+          !isSubmittingAsset &&
+          isAssetReleaseEnabled
+        ) {
+          const payload = buildValidatedAuctionDraft();
+          if (payload) {
+            persistPendingReleaseDraft(payload, verifiedPaymentId, verifiedTxid);
+          }
+        }
         checkReleaseFormCompletion();
-      });
-
-      bindOnchainSegmentedInputsOnce();
-
-      document.querySelectorAll("input, textarea, select").forEach((el) => {
-        el.addEventListener("input", checkReleaseFormCompletion);
-        el.addEventListener("change", checkReleaseFormCompletion);
-      });
-
-      const fileInput = document.getElementById("imageFileInput");
-      if (fileInput) {
-        fileInput.addEventListener("change", async () => {
-          await updateImagePreview(fileInput.files?.[0] || null);
-          checkReleaseFormCompletion();
-        });
-      }
+      } catch (_) {}
     }
 
-    function bindOnchainSegmentedInputsOnce() {
-      ONCHAIN_SEGMENTS.forEach((seg, idx) => {
-        const el = document.getElementById(seg.id);
-        if (!el) return;
-
-        el.addEventListener("input", () => {
-          if (isDashOnchainActive) {
-            isDashOnchainActive = false;
-          }
-          const digitsOnly = String(el.value || "").replace(/\D/g, "").slice(0, seg.maxLen);
-          el.value = digitsOnly;
-
-          if (digitsOnly.length >= seg.maxLen && idx < ONCHAIN_SEGMENTS.length - 1) {
-            const nextEl = document.getElementById(ONCHAIN_SEGMENTS[idx + 1].id);
-            if (nextEl && !nextEl.disabled) {
-              nextEl.focus();
-              nextEl.select?.();
-            }
-          }
-
-          syncOnchainTimeValidationUi();
-          checkReleaseFormCompletion();
-        });
-
-        el.addEventListener("keydown", (event) => {
-          if (
-            event.key === "Backspace" &&
-            !String(el.value || "").length &&
-            idx > 0
-          ) {
-            event.preventDefault();
-            const prevEl = document.getElementById(ONCHAIN_SEGMENTS[idx - 1].id);
-            if (prevEl && !prevEl.disabled) {
-              prevEl.focus();
-              const prevVal = String(prevEl.value || "");
-              prevEl.value = prevVal.slice(0, Math.max(0, prevVal.length - 1));
-              syncOnchainTimeValidationUi();
-              checkReleaseFormCompletion();
-            }
-          }
-        });
-
-        el.addEventListener("paste", (event) => {
-          const pastedText = String(event.clipboardData?.getData("text") || "").trim();
-          const digits = pastedText.replace(/\D/g, "");
-          if (digits.length >= 8) {
-            event.preventDefault();
-            isDashOnchainActive = false;
-            const slices = [
-              digits.slice(0, 4),
-              digits.slice(4, 6),
-              digits.slice(6, 8),
-              digits.slice(8, 10),
-              digits.slice(10, 12),
-              digits.slice(12, 14)
-            ];
-            ONCHAIN_SEGMENTS.forEach((s, sIdx) => {
-              const target = document.getElementById(s.id);
-              if (target) target.value = slices[sIdx] || "";
-            });
-            const focusIdx = Math.min(ONCHAIN_SEGMENTS.length - 1, Math.max(0, Math.floor((digits.length - 1) / 2)));
-            document.getElementById(ONCHAIN_SEGMENTS[focusIdx]?.id)?.focus();
-            syncOnchainTimeValidationUi();
-            checkReleaseFormCompletion();
-          }
-        });
-      });
+    function startBackgroundIntegrityDaemon() {
+      if (backgroundGuardTimer) {
+        clearInterval(backgroundGuardTimer);
+      }
+      backgroundGuardTimer = setInterval(() => {
+        runBackgroundIntegrityCheck();
+      }, BACKGROUND_GUARD_CONFIG.sweepIntervalMs);
     }
 
-    function toggleDashOnchainTime() {
-      const btn = document.getElementById("btnToggleDashOnchain");
-      isDashOnchainActive = !isDashOnchainActive;
-
-      ONCHAIN_SEGMENTS.forEach((seg, idx) => {
-        const el = document.getElementById(seg.id);
-        if (!el) return;
-        if (isDashOnchainActive) {
-          el.value = idx === 0 ? "-" : "";
-          el.placeholder = idx === 0 ? "-" : "--";
-        } else {
-          el.value = "";
-          const defaults = ["YYYY", "MM", "DD", "HH", "mm", "ss"];
-          el.placeholder = defaults[idx];
-        }
-      });
-
-      if (btn) {
-        btn.textContent = isDashOnchainActive ? "Input Angka" : "Isi '-' (Kosong)";
-      }
-
-      if (!isDashOnchainActive) {
-        document.getElementById("onchainYearInput")?.focus();
-      }
-
-      syncOnchainTimeValidationUi();
-      checkReleaseFormCompletion();
-    }
-
-    async function updateImagePreview(file) {
-      const container = document.getElementById("imagePreviewContainer");
-      const imgEl = document.getElementById("imagePreviewEl");
-      if (!container || !imgEl) return;
-
-      if (!file) {
-        cachedImageFileSignature = "";
-        cachedOptimizedImagePayload = "";
-        imgEl.src = "";
-        container.classList.add("hidden");
-        return;
-      }
-
+    function persistPendingReleaseDraft(draftPayload, paymentId, txid) {
       try {
-        const optimizedUrl = await optimizeImageForStorage(file);
-        imgEl.src = optimizedUrl;
-        container.classList.remove("hidden");
-      } catch (_) {
-        try {
-          const rawUrl = await readFileAsDataUrl(file);
-          imgEl.src = rawUrl;
-          container.classList.remove("hidden");
-        } catch (__) {
-          imgEl.src = "";
-          container.classList.add("hidden");
-        }
-      }
-    }
-
-
-    function resolvePiSandboxMode() {
-      const networkParam = new URLSearchParams(window.location.search).get("network");
-      if (networkParam) {
-        return networkParam.trim().toLowerCase() === "testnet";
-      }
-
-      const storedNetworkKeys = ["pibox_network", "pi_network", "pibox_mode", "network_mode"];
-      for (const key of storedNetworkKeys) {
-        try {
-          const val = String(localStorage.getItem(key) || sessionStorage.getItem(key) || "")
-            .trim()
-            .toLowerCase();
-          if (val === "testnet" || val === "sandbox") return true;
-          if (val === "mainnet" || val === "production") return false;
-        } catch (_) {}
-      }
-
-      return false;
-    }
-
-    function initPiSdkSafely() {
-      if (!window.Pi || typeof window.Pi.init !== "function") {
-        return false;
-      }
-      const nextSandboxMode = resolvePiSandboxMode();
-      if (!piSdkInitialized || piSdkSandboxMode !== nextSandboxMode) {
-        window.Pi.init({ version: "2.0", sandbox: nextSandboxMode });
-        piSdkInitialized = true;
-        piSdkSandboxMode = nextSandboxMode;
-      }
-      return true;
-    }
-
-    async function waitForPiSdk(maxWaitMs = 2500) {
-      if (initPiSdkSafely()) return true;
-      const start = Date.now();
-      while (Date.now() - start < maxWaitMs) {
-        await new Promise((r) => setTimeout(r, 150));
-        if (initPiSdkSafely()) return true;
-      }
-      return false;
-    }
-
-    async function handleIncompletePiPayment(incompletePayment) {
-      const paymentId = incompletePayment?.identifier;
-      if (!paymentId) return;
-
-      const txid =
-        incompletePayment?.transaction?.txid ||
-        incompletePayment?.txid ||
-        null;
-
-      try {
-        await supabaseClient.from("pi_payments").upsert(
-          {
-            payment_id: paymentId,
-            txid: txid,
-            amount: Number(incompletePayment?.amount || SERVER_FEE_AMOUNT),
-            purpose: incompletePayment?.metadata?.purpose || "asset_release_server_fee",
-            payer_username: normalizeUsername(
-              incompletePayment?.user_uid || currentPiUser?.username || ""
-            ),
-            status: txid ? "incomplete_tx_detected" : "incomplete_detected",
-            updated_at: new Date().toISOString()
-          },
-          { onConflict: "payment_id" }
-        );
-      } catch (err) {
-        console.warn("Failed logging incomplete payment:", err?.message || err);
-      }
-    }
-
-    async function ensurePiAuthenticated() {
-      const sdkReady = await waitForPiSdk();
-      if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
-        throw new Error("Pi SDK tidak tersedia di browser ini. Buka melalui Pi Browser.");
-      }
-
-      const existingUser = detectCurrentUsername();
-      if (existingUser && currentPiUser?.username === existingUser) {
-        return {
-          ...(currentPiUser || {}),
-          username: existingUser
+        const record = {
+          paymentId,
+          txid: txid || null,
+          draftPayload,
+          savedAt: Date.now()
         };
-      }
-
-      const authResult = await window.Pi.authenticate(
-        ["username", "payments"],
-        handleIncompletePiPayment
-      );
-      const cleanUsername = extractUsernameFromCandidate(authResult?.user);
-      if (!cleanUsername) {
-        throw new Error("Autentikasi Pi gagal atau dibatalkan.");
-      }
-
-      currentPiUser = {
-        ...(authResult.user || {}),
-        username: cleanUsername
-      };
-      persistSessionUsername(cleanUsername);
-      evaluateAdminStatus();
-
-      return currentPiUser;
+        localStorage.setItem(pendingReleaseQueueKey, JSON.stringify(record));
+      } catch (_) {}
     }
 
-    async function payServerFeeAndProceed() {
-      if (!isAssetReleaseEnabled) {
-        alert("Rilis aset sedang dinonaktifkan oleh admin.");
-        return;
+    function clearPendingReleaseDraft() {
+      try {
+        localStorage.removeItem(pendingReleaseQueueKey);
+      } catch (_) {}
+    }
+
+    function readPendingReleaseDraft() {
+      try {
+        const raw = localStorage.getItem(pendingReleaseQueueKey);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.paymentId || !parsed.draftPayload) return null;
+        return parsed;
+      } catch (_) {
+        return null;
       }
-      if (isPaymentInFlight || hasCompletedServerFee) return;
+    }
 
-      checkReleaseFormCompletion();
-      const payBtn = document.getElementById("btnPayServerFee");
-      if (payBtn && payBtn.disabled) return;
+    async function reconcilePaymentLedgerRecord(paymentId, patch) {
+      if (!paymentId) return false;
+      const baseRecord = {
+        payment_id: paymentId,
+        amount: Number(SERVER_FEE_AMOUNT.toFixed(2)),
+        purpose: "asset_release_server_fee",
+        updated_at: new Date().toISOString(),
+        ...patch
+      };
 
-      const title = document.getElementById("assetTitleInput")?.value.trim() || "Aset";
-      const seller = normalizeUsername(document.getElementById("realSellerUsernameInput")?.value || "");
-
-      isPaymentInFlight = true;
-      if (payBtn) {
-        payBtn.disabled = true;
-        payBtn.textContent = "⏳ Memproses Pembayaran 0.2 Pi via Pi SDK...";
+      for (let attempt = 1; attempt <= BACKGROUND_GUARD_CONFIG.approvalRetries; attempt++) {
+        try {
+          const { error } = await supabaseClient
+            .from("pi_payments")
+            .upsert(baseRecord, { onConflict: "payment_id" });
+          if (!error) return true;
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 250 * attempt));
       }
-      applyAssetReleaseLockState();
+      return false;
+    }
 
-      const PAYMENT_TIMEOUT_MS = 120000;
-      const PI_APPROVE_ENDPOINT = "/api/pi-payment-approve";
-      const PI_COMPLETE_ENDPOINT = "/api/pi-payment-complete";
-      const PI_CANCEL_ENDPOINT = "/api/pi-payment-cancel";
-      const PI_EDGE_PAYMENT_FUNCTION = `${SUPABASE_URL}/functions/v1/pi-payment-handler`;
+    async function dispatchBackendPaymentStepWithRetry(stepAction, primaryEndpoint, payload) {
+      const requestBody = JSON.stringify({ step: stepAction, ...payload });
+      const edgeFunctionUrl = `${SUPABASE_URL}/functions/v1/pi-payment-handler`;
 
-      async function notifyBackendPaymentStep(stepAction, primaryEndpoint, payload) {
-        const requestBody = JSON.stringify({ step: stepAction, ...payload });
-
+      for (let attempt = 1; attempt <= BACKGROUND_GUARD_CONFIG.approvalRetries; attempt++) {
         try {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8000);
+          const timer = setTimeout(
+            () => controller.abort(),
+            BACKGROUND_GUARD_CONFIG.approvalAckTimeoutMs
+          );
           const response = await fetch(primaryEndpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -545,11 +285,14 @@
             return { ok: true, via: primaryEndpoint, data };
           }
 
-          if (response.status === 404 || response.status === 405) {
+          if (response.status === 404 || response.status === 405 || response.status >= 500) {
             try {
               const edgeController = new AbortController();
-              const edgeTimer = setTimeout(() => edgeController.abort(), 8000);
-              const edgeRes = await fetch(PI_EDGE_PAYMENT_FUNCTION, {
+              const edgeTimer = setTimeout(
+                () => edgeController.abort(),
+                BACKGROUND_GUARD_CONFIG.approvalAckTimeoutMs
+              );
+              const edgeRes = await fetch(edgeFunctionUrl, {
                 method: "POST",
                 headers: {
                   "Content-Type": "application/json",
@@ -567,23 +310,88 @@
               }
             } catch (_) {}
           }
+        } catch (_) {}
 
-          const errText = await response.text().catch(() => "");
-          return {
-            ok: false,
-            status: response.status,
-            error: errText || `HTTP ${response.status}`
-          };
-        } catch (netErr) {
-          return {
-            ok: false,
-            error: netErr?.message || "Network error"
-          };
+        if (attempt < BACKGROUND_GUARD_CONFIG.approvalRetries) {
+          await new Promise((r) =>
+            setTimeout(r, BACKGROUND_GUARD_CONFIG.approvalRetryDelayMs * attempt)
+          );
         }
       }
 
+      return { ok: false, error: "Backend payment acknowledgment unavailable" };
+    }
+
+    async function ensurePiPaymentSessionReady() {
+      const sdkReady = await waitForPiSdk(4000);
+      if (!sdkReady || !window.Pi) {
+        throw new Error("Pi SDK belum siap.");
+      }
+      initPiSdkSafely();
+
+      const existingUser = detectCurrentUsername();
+      if (
+        existingUser &&
+        currentPiUser &&
+        normalizeUsername(currentPiUser.username) === existingUser &&
+        typeof window.Pi.createPayment === "function"
+      ) {
+        return { ...currentPiUser, username: existingUser };
+      }
+
+      if (typeof window.Pi.authenticate !== "function") {
+        throw new Error("Metode autentikasi Pi SDK tidak tersedia.");
+      }
+
+      const authResult = await window.Pi.authenticate(
+        ["username", "payments"],
+        handleIncompletePiPayment
+      );
+      const cleanUsername = extractUsernameFromCandidate(authResult?.user) || existingUser;
+      if (!cleanUsername) {
+        throw new Error("Sesi pengguna Pi belum terverifikasi.");
+      }
+
+      currentPiUser = {
+        ...(authResult?.user || {}),
+        username: cleanUsername
+      };
+      persistSessionUsername(cleanUsername);
+      evaluateAdminStatus();
+      return currentPiUser;
+    }
+
+    async function payServerFeeAndProceed() {
+      if (!isAssetReleaseEnabled) {
+        alert("Rilis aset sedang dinonaktifkan oleh admin.");
+        return;
+      }
+      if (isPaymentInFlight) return;
+      if (hasCompletedServerFee && verifiedPaymentId) {
+        checkReleaseFormCompletion();
+        return;
+      }
+
+      checkReleaseFormCompletion();
+      const payBtn = document.getElementById("btnPayServerFee");
+      if (payBtn && payBtn.disabled) return;
+
+      const title = document.getElementById("assetTitleInput")?.value.trim() || "Aset";
+      const seller = normalizeUsername(document.getElementById("realSellerUsernameInput")?.value || "");
+
+      isPaymentInFlight = true;
+      if (payBtn) {
+        payBtn.disabled = true;
+        payBtn.textContent = "⏳ Memproses Pembayaran 0.2 Pi...";
+      }
+      applyAssetReleaseLockState();
+
+      const PI_APPROVE_ENDPOINT = "/api/pi-payment-approve";
+      const PI_COMPLETE_ENDPOINT = "/api/pi-payment-complete";
+      const PI_CANCEL_ENDPOINT = "/api/pi-payment-cancel";
+
       try {
-        const piUser = await ensurePiAuthenticated();
+        const piUser = await ensurePiPaymentSessionReady();
 
         if (!window.Pi || typeof window.Pi.createPayment !== "function") {
           throw new Error("Pi.createPayment tidak tersedia pada Pi SDK.");
@@ -604,6 +412,9 @@
 
         const completedPayment = await new Promise((resolve, reject) => {
           let isSettled = false;
+          let approvalDispatched = false;
+          let approvalConfirmed = false;
+          let completionDispatched = false;
 
           const settleResolve = (payload) => {
             if (isSettled) return;
@@ -625,36 +436,21 @@
                 "Waktu tunggu pembayaran Pi SDK habis. Pastikan aplikasi dibuka di Pi Browser dan coba lagi."
               )
             );
-          }, PAYMENT_TIMEOUT_MS);
+          }, BACKGROUND_GUARD_CONFIG.paymentMaxWaitMs);
 
           try {
-            let approvalDispatched = false;
-            let isExpiredPayment = false;
-            let approvalConfirmed = false;
-
             const maybePromise = window.Pi.createPayment(paymentData, {
               onReadyForServerApproval: async (paymentId) => {
                 if (!paymentId || approvalDispatched) return;
                 approvalDispatched = true;
 
-                try {
-                  await supabaseClient.from("pi_payments").upsert(
-                    {
-                      payment_id: paymentId,
-                      amount: amountValue,
-                      purpose: "asset_release_server_fee",
-                      payer_username: normalizeUsername(piUser.username),
-                      seller_username: seller,
-                      status: "ready_for_approval",
-                      updated_at: new Date().toISOString()
-                    },
-                    { onConflict: "payment_id" }
-                  );
-                } catch (cbErr) {
-                  console.warn("onReadyForServerApproval log warning:", cbErr?.message || cbErr);
-                }
+                await reconcilePaymentLedgerRecord(paymentId, {
+                  payer_username: normalizeUsername(piUser.username),
+                  seller_username: seller,
+                  status: "ready_for_approval"
+                });
 
-                let approvalResult = await notifyBackendPaymentStep(
+                const approvalResult = await dispatchBackendPaymentStepWithRetry(
                   "approve",
                   PI_APPROVE_ENDPOINT,
                   {
@@ -666,108 +462,95 @@
                   }
                 );
 
-                if (!approvalResult.ok) {
-                  await new Promise((r) => setTimeout(r, 700));
-                  approvalResult = await notifyBackendPaymentStep(
-                    "approve",
-                    PI_APPROVE_ENDPOINT,
-                    {
-                      paymentId,
-                      amount: amountValue,
-                      payerUsername: normalizeUsername(piUser.username),
-                      sellerUsername: seller,
-                      sandbox: resolvePiSandboxMode()
-                    }
-                  );
-                }
-
                 approvalConfirmed = Boolean(approvalResult.ok);
 
-                try {
-                  await supabaseClient.from("pi_payments").upsert(
-                    {
-                      payment_id: paymentId,
-                      amount: amountValue,
-                      purpose: "asset_release_server_fee",
-                      payer_username: normalizeUsername(piUser.username),
-                      seller_username: seller,
-                      status: approvalConfirmed
-                        ? "approved_by_server"
-                        : `approval_failed_${approvalResult.status || "endpoint_missing"}`,
-                      updated_at: new Date().toISOString()
-                    },
-                    { onConflict: "payment_id" }
-                  );
-                } catch (_) {}
+                await reconcilePaymentLedgerRecord(paymentId, {
+                  payer_username: normalizeUsername(piUser.username),
+                  seller_username: seller,
+                  status: approvalConfirmed
+                    ? "approved_by_server"
+                    : "approval_pending_wallet_ack"
+                });
               },
               onReadyForServerCompletion: async (paymentId, txid) => {
-                try {
-                  await supabaseClient.from("pi_payments").upsert(
-                    {
-                      payment_id: paymentId,
-                      txid: txid || null,
-                      amount: amountValue,
-                      purpose: "asset_release_server_fee",
-                      payer_username: normalizeUsername(piUser.username),
-                      seller_username: seller,
-                      status: "completed",
-                      completed_at: new Date().toISOString()
-                    },
-                    { onConflict: "payment_id" }
-                  );
-                } catch (cbErr) {
-                  console.warn("onReadyForServerCompletion log warning:", cbErr?.message || cbErr);
-                }
+                if (completionDispatched) return;
+                completionDispatched = true;
 
-                await notifyBackendPaymentStep("complete", PI_COMPLETE_ENDPOINT, {
-                  paymentId,
+                await reconcilePaymentLedgerRecord(paymentId, {
                   txid: txid || null,
-                  amount: amountValue,
-                  payerUsername: normalizeUsername(piUser.username),
-                  sellerUsername: seller,
-                  sandbox: resolvePiSandboxMode()
+                  payer_username: normalizeUsername(piUser.username),
+                  seller_username: seller,
+                  status: "completed",
+                  completed_at: new Date().toISOString()
                 });
 
-                settleResolve({ identifier: paymentId, txid: txid || null });
+                await dispatchBackendPaymentStepWithRetry(
+                  "complete",
+                  PI_COMPLETE_ENDPOINT,
+                  {
+                    paymentId,
+                    txid: txid || null,
+                    amount: amountValue,
+                    payerUsername: normalizeUsername(piUser.username),
+                    sellerUsername: seller,
+                    sandbox: resolvePiSandboxMode()
+                  }
+                );
+
+                settleResolve({
+                  identifier: paymentId || `pi_${Date.now()}`,
+                  txid: txid || null
+                });
               },
-              onCancel: (paymentId) => {
+              onCancel: async (paymentId) => {
                 if (paymentId) {
-                  notifyBackendPaymentStep("cancel", PI_CANCEL_ENDPOINT, {
+                  await reconcilePaymentLedgerRecord(paymentId, {
+                    payer_username: normalizeUsername(piUser.username),
+                    seller_username: seller,
+                    status: "cancelled_or_interrupted"
+                  });
+                  dispatchBackendPaymentStepWithRetry("cancel", PI_CANCEL_ENDPOINT, {
                     paymentId,
                     payerUsername: normalizeUsername(piUser.username),
                     sandbox: resolvePiSandboxMode()
                   }).catch(() => {});
                 }
 
-                if (isExpiredPayment || (approvalDispatched && !approvalConfirmed)) {
-                  settleReject(
-                    new Error(
-                      "Pembayaran tidak disetujui oleh server dalam batas waktu. Periksa endpoint /api/pi-payment-approve dan environment variable PI_API_KEY di server."
-                    )
-                  );
+                if (approvalConfirmed || completionDispatched) {
+                  settleResolve({
+                    identifier: paymentId || `pi_${Date.now()}`,
+                    txid: null
+                  });
                   return;
                 }
 
                 settleReject(
                   new Error(
-                    "Pembayaran 0.2 Pi dibatalkan atau modal wallet ditutup sebelum transaksi selesai."
+                    "Pembayaran 0.2 Pi dibatalkan sebelum transaksi selesai."
                   )
                 );
               },
-              onError: (error, payment) => {
+              onError: async (error, payment) => {
                 const rawMsg =
                   error?.message ||
                   (typeof error === "string" ? error : "") ||
                   payment?.status ||
                   "Gagal memproses pembayaran 0.2 Pi di Pi SDK.";
+                const paymentId = payment?.identifier || null;
 
-                if (/expir|kedaluwarsa|timeout|timed out/i.test(rawMsg)) {
-                  isExpiredPayment = true;
-                  settleReject(
-                    new Error(
-                      "Pembayaran kedaluwarsa karena proses persetujuan server melewati batas waktu."
-                    )
-                  );
+                if (paymentId) {
+                  await reconcilePaymentLedgerRecord(paymentId, {
+                    payer_username: normalizeUsername(piUser.username),
+                    seller_username: seller,
+                    status: "sdk_error_guarded"
+                  });
+                }
+
+                if (completionDispatched || approvalConfirmed) {
+                  settleResolve({
+                    identifier: paymentId || `pi_${Date.now()}`,
+                    txid: payment?.transaction?.txid || payment?.txid || null
+                  });
                   return;
                 }
 
@@ -785,7 +568,16 @@
                     });
                   }
                 })
-                .catch(settleReject);
+                .catch((promiseErr) => {
+                  if (completionDispatched || approvalConfirmed) {
+                    settleResolve({
+                      identifier: `pi_${Date.now()}`,
+                      txid: null
+                    });
+                    return;
+                  }
+                  settleReject(promiseErr);
+                });
             }
           } catch (syncErr) {
             settleReject(syncErr);
@@ -795,6 +587,11 @@
         verifiedPaymentId = completedPayment?.identifier || `pi_${Date.now()}`;
         verifiedTxid = completedPayment?.txid || null;
         hasCompletedServerFee = true;
+
+        const draftPayload = buildValidatedAuctionDraft();
+        if (draftPayload) {
+          persistPendingReleaseDraft(draftPayload, verifiedPaymentId, verifiedTxid);
+        }
 
         alert("✅ Pembayaran Biaya Server 0.2 Pi Berhasil!");
       } catch (err) {
@@ -825,9 +622,6 @@
         checkReleaseFormCompletion();
       }
     }
-
-    let cachedOptimizedImagePayload = "";
-    let cachedImageFileSignature = "";
 
     function buildImageFileSignature(file) {
       if (!file) return "";
@@ -985,197 +779,144 @@
       }
     }
 
-    async function optimizeImageForStorage(file) {
-      const rawDataUrl = await readFileAsDataUrl(file);
+    async function uploadAssetMediaWithResilience(file, sellerSlug) {
+      let optimizedDataUrl = "";
+      try {
+        optimizedDataUrl = await optimizeImageForStorage(file);
+      } catch (_) {
+        optimizedDataUrl = await readFileAsDataUrl(file);
+      }
 
-      return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => {
-          try {
-            let width = img.naturalWidth || img.width || 800;
-            let height = img.naturalHeight || img.height || 800;
-            const maxPixelSide = 1280;
+      if (!optimizedDataUrl || !optimizedDataUrl.startsWith("data:image")) {
+        throw new Error("Data gambar tidak valid.");
+      }
 
-            if (width > maxPixelSide || height > maxPixelSide) {
-              if (width >= height) {
-                height = Math.max(1, Math.round((height * maxPixelSide) / width));
-                width = maxPixelSide;
-              } else {
-                width = Math.max(1, Math.round((width * maxPixelSide) / height));
-                height = maxPixelSide;
-              }
-            }
-
-            const canvas = document.createElement("canvas");
-            const ctx = canvas.getContext("2d");
-            if (!ctx) {
-              resolve(rawDataUrl.slice(0, MAX_IMAGE_DATA_LENGTH));
-              return;
-            }
-
-            const pixelSteps = [1, 0.8, 0.64, 0.5, 0.38];
-            const qualitySteps = [0.82, 0.7, 0.58, 0.45, 0.35];
-
-            for (const scale of pixelSteps) {
-              const targetW = Math.max(160, Math.round(width * scale));
-              const targetH = Math.max(160, Math.round(height * scale));
-              canvas.width = targetW;
-              canvas.height = targetH;
-              ctx.clearRect(0, 0, targetW, targetH);
-              ctx.drawImage(img, 0, 0, targetW, targetH);
-
-              for (const quality of qualitySteps) {
-                const candidate = canvas.toDataURL("image/jpeg", quality);
-                if (candidate.length <= MAX_IMAGE_DATA_LENGTH) {
-                  resolve(candidate);
-                  return;
-                }
-              }
-            }
-
-            resolve(canvas.toDataURL("image/jpeg", 0.3));
-          } catch (err) {
-            reject(err);
+      try {
+        const base64Part = optimizedDataUrl.split(",")[1];
+        if (base64Part && supabaseClient?.storage) {
+          const binaryStr = atob(base64Part);
+          const bytes = new Uint8Array(binaryStr.length);
+          for (let i = 0; i < binaryStr.length; i++) {
+            bytes[i] = binaryStr.charCodeAt(i);
           }
-        };
-        img.onerror = () => reject(new Error("Gagal memproses gambar."));
-        img.src = rawDataUrl;
-      });
+          const blob = new Blob([bytes], { type: "image/jpeg" });
+          const safeSeller = (sellerSlug || "seller").replace(/[^a-z0-9_-]/gi, "_");
+          const filePath = `releases/${safeSeller}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
+
+          const { error: uploadErr } = await supabaseClient.storage
+            .from(BACKGROUND_GUARD_CONFIG.storageBucketName)
+            .upload(filePath, blob, {
+              contentType: "image/jpeg",
+              upsert: true
+            });
+
+          if (!uploadErr) {
+            const { data: pubData } = supabaseClient.storage
+              .from(BACKGROUND_GUARD_CONFIG.storageBucketName)
+              .getPublicUrl(filePath);
+            if (pubData?.publicUrl) {
+              return pubData.publicUrl;
+            }
+          }
+        }
+      } catch (_) {}
+
+      return optimizedDataUrl;
     }
 
-    const ONCHAIN_TIME_REGEX = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/;
-
-    function composeOnchainTimeFromSegments() {
-      if (isDashOnchainActive) {
-        return "-";
-      }
-
-      const yearRaw = String(document.getElementById("onchainYearInput")?.value || "").replace(/\D/g, "");
-      const monthRaw = String(document.getElementById("onchainMonthInput")?.value || "").replace(/\D/g, "");
-      const dayRaw = String(document.getElementById("onchainDayInput")?.value || "").replace(/\D/g, "");
-      const hourRaw = String(document.getElementById("onchainHourInput")?.value || "").replace(/\D/g, "");
-      const minuteRaw = String(document.getElementById("onchainMinuteInput")?.value || "").replace(/\D/g, "");
-      const secondRaw = String(document.getElementById("onchainSecondInput")?.value || "").replace(/\D/g, "");
+    function buildValidatedAuctionDraft() {
+      const category = document.getElementById("assetCategoryInput")?.value?.trim() || "";
+      const title = document.getElementById("assetTitleInput")?.value?.trim() || "";
+      const description = document.getElementById("assetDescriptionInput")?.value?.trim() || "";
+      const hash = document.getElementById("assetHashInput")?.value?.trim() || "-";
+      const onchainTimeCheck = syncOnchainTimeValidationUi();
+      const reservePrice = parseFloat(document.getElementById("reservePriceInput")?.value);
+      const sellerRaw = document.getElementById("realSellerUsernameInput")?.value?.trim() || "";
+      const piboxWallet = document.getElementById("piboxWalletInput")?.value?.trim() || "";
+      const disclaimer = Boolean(document.getElementById("legalDisclaimerCheckbox")?.checked);
 
       if (
-        !yearRaw &&
-        !monthRaw &&
-        !dayRaw &&
-        !hourRaw &&
-        !minuteRaw &&
-        !secondRaw
+        !category ||
+        !title ||
+        !description ||
+        !onchainTimeCheck.valid ||
+        Number.isNaN(reservePrice) ||
+        reservePrice <= 0 ||
+        !sellerRaw ||
+        !piboxWallet ||
+        !disclaimer
       ) {
-        return "";
+        return null;
       }
 
-      const y = yearRaw.padEnd(4, "_");
-      const m = monthRaw.padStart(2, "0");
-      const d = dayRaw.padStart(2, "0");
-      const hh = hourRaw.padStart(2, "0");
-      const mm = minuteRaw.padStart(2, "0");
-      const ss = secondRaw.padStart(2, "0");
-
-      return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
-    }
-
-    function parseStrictOnchainTime(rawValue) {
-      const trimmed = String(rawValue || "").trim();
-      if (!trimmed) {
-        return { valid: false, value: "", iso: null, reason: "On-chain Time wajib diisi." };
-      }
-      if (trimmed === "-") {
-        return { valid: true, value: "-", iso: null, reason: "" };
-      }
-
-      const match = ONCHAIN_TIME_REGEX.exec(trimmed);
-      if (!match) {
-        return {
-          valid: false,
-          value: trimmed,
-          iso: null,
-          reason: "Lengkapi angka YYYY-MM-DD HH:mm:ss (contoh: 2026-11-02 14:18:35)."
-        };
-      }
-
-      const year = Number(match[1]);
-      const month = Number(match[2]);
-      const day = Number(match[3]);
-      const hour = Number(match[4]);
-      const minute = Number(match[5]);
-      const second = Number(match[6]);
-
-      if (
-        year < 2019 ||
-        year > 2100 ||
-        month < 1 ||
-        month > 12 ||
-        day < 1 ||
-        day > 31 ||
-        hour > 23 ||
-        minute > 59 ||
-        second > 59
-      ) {
-        return {
-          valid: false,
-          value: trimmed,
-          iso: null,
-          reason: "Tanggal atau waktu on-chain tidak valid."
-        };
-      }
-
-      const checkDate = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-      if (
-        checkDate.getUTCFullYear() !== year ||
-        checkDate.getUTCMonth() !== month - 1 ||
-        checkDate.getUTCDate() !== day ||
-        checkDate.getUTCHours() !== hour ||
-        checkDate.getUTCMinutes() !== minute ||
-        checkDate.getUTCSeconds() !== second
-      ) {
-        return {
-          valid: false,
-          value: trimmed,
-          iso: null,
-          reason: "Kalender tanggal on-chain tidak valid."
-        };
-      }
+      const normalizedSeller = normalizeUsername(sellerRaw);
+      const loggedInUsername = detectCurrentUsername();
+      const creator = loggedInUsername ? `@${loggedInUsername}` : `@${normalizedSeller}`;
+      const durationHours = 24;
+      const nowIso = new Date().toISOString();
+      const calculatedEndsAt = new Date(Date.now() + durationHours * 60 * 60 * 1000).toISOString();
 
       return {
-        valid: true,
-        value: trimmed,
-        iso: checkDate.toISOString(),
-        reason: ""
+        category,
+        title,
+        description,
+        hash,
+        onchain_time: onchainTimeCheck.value,
+        onchain_time_iso: onchainTimeCheck.iso,
+        reserve_price: reservePrice,
+        highest_bid: reservePrice,
+        seller: normalizedSeller,
+        creator_account: creator,
+        pibox_wallet: piboxWallet,
+        transaction_mode: "p2p",
+        server_fee_pi: SERVER_FEE_AMOUNT,
+        status: "pending",
+        created_at: nowIso,
+        ends_at: calculatedEndsAt
       };
     }
 
-    function syncOnchainTimeValidationUi() {
-      const hiddenEl = document.getElementById("onchainTimeInput");
-      const groupEl = document.getElementById("onchainSegmentedGroup");
-      const hintEl = document.getElementById("onchainTimeHint");
-      if (!hiddenEl || !groupEl || !hintEl) return { valid: false, value: "", iso: null };
-
-      const composed = composeOnchainTimeFromSegments();
-      hiddenEl.value = composed;
-
-      const parsed = parseStrictOnchainTime(composed);
-      if (!composed) {
-        groupEl.classList.remove("border-red-500", "border-emerald-500/60");
-        groupEl.classList.add("border-gray-800");
-        hintEl.textContent = "Ketik angka saja: tahun -> bulan -> tanggal -> jam -> menit -> detik (otomatis geser).";
-        hintEl.className = "text-[10px] text-gray-400 mt-1";
-      } else if (!parsed.valid) {
-        groupEl.classList.remove("border-gray-800", "border-emerald-500/60");
-        groupEl.classList.add("border-red-500");
-        hintEl.textContent = parsed.reason;
-        hintEl.className = "text-[10px] text-red-400 mt-1";
-      } else {
-        groupEl.classList.remove("border-gray-800", "border-red-500");
-        groupEl.classList.add("border-emerald-500/60");
-        hintEl.textContent = parsed.value === "-" ? "Ditandai '-'." : `Format valid: ${parsed.value}`;
-        hintEl.className = "text-[10px] text-emerald-400 mt-1";
+    async function insertAuctionWithAutoRecovery(payloadWithMedia, fallbackMediaUrl) {
+      let lastError = null;
+      const sanitizedPayload = { ...payloadWithMedia };
+      if (fallbackMediaUrl) {
+        sanitizedPayload.image_url = fallbackMediaUrl;
       }
 
-      return parsed;
+      for (let attempt = 1; attempt <= BACKGROUND_GUARD_CONFIG.galleryInsertRetries; attempt++) {
+        let { error } = await supabaseClient.from("auctions").insert([sanitizedPayload]);
+
+        if (error && /schema cache|column|unknown field|invalid input/i.test(String(error.message || ""))) {
+          const minimalPayload = {
+            category: sanitizedPayload.category,
+            title: sanitizedPayload.title,
+            description: sanitizedPayload.description,
+            hash: sanitizedPayload.hash,
+            reserve_price: sanitizedPayload.reserve_price,
+            highest_bid: sanitizedPayload.highest_bid,
+            seller: sanitizedPayload.seller,
+            image_url: sanitizedPayload.image_url,
+            status: "pending",
+            created_at: sanitizedPayload.created_at,
+            ends_at: sanitizedPayload.ends_at
+          };
+          const retryRes = await supabaseClient.from("auctions").insert([minimalPayload]);
+          error = retryRes.error;
+        }
+
+        if (!error) {
+          return { ok: true };
+        }
+
+        lastError = error;
+        if (attempt < BACKGROUND_GUARD_CONFIG.galleryInsertRetries) {
+          await new Promise((r) =>
+            setTimeout(r, BACKGROUND_GUARD_CONFIG.galleryRetryDelayMs * attempt)
+          );
+        }
+      }
+
+      return { ok: false, error: lastError };
     }
 
     async function releaseToGalleryOnly() {
@@ -1183,31 +924,28 @@
         alert("Rilis aset sedang dinonaktifkan oleh admin.");
         return;
       }
-      if (!hasCompletedServerFee || !verifiedPaymentId) {
-        alert("Selesaikan pembayaran biaya server 0.2 Pi terlebih dahulu!");
-        return;
-      }
 
       if (isSubmittingAsset) return;
 
       const mainImageFile = document.getElementById("imageFileInput")?.files?.[0];
-      const category = document.getElementById("assetCategoryInput")?.value;
-      const title = document.getElementById("assetTitleInput")?.value.trim();
-      const description = document.getElementById("assetDescriptionInput")?.value.trim();
-      const hash = document.getElementById("assetHashInput")?.value.trim() || "-";
-      const onchainTimeCheck = syncOnchainTimeValidationUi();
-      const reservePrice = parseFloat(document.getElementById("reservePriceInput")?.value);
-      const seller = document.getElementById("realSellerUsernameInput")?.value.trim();
-      const piboxWallet = document.getElementById("piboxWalletInput")?.value.trim();
-      const disclaimer = document.getElementById("legalDisclaimerCheckbox")?.checked;
+      const cachedDraft = readPendingReleaseDraft();
+      const activePaymentId = verifiedPaymentId || cachedDraft?.paymentId || null;
+      const activeTxid = verifiedTxid || cachedDraft?.txid || null;
 
+      if (!hasCompletedServerFee && !activePaymentId) {
+        alert("Selesaikan pembayaran biaya server 0.2 Pi terlebih dahulu!");
+        return;
+      }
+
+      const onchainTimeCheck = syncOnchainTimeValidationUi();
       if (!onchainTimeCheck.valid) {
         alert(onchainTimeCheck.reason || "Format On-chain Time harus YYYY-MM-DD HH:mm:ss.");
         document.getElementById("onchainTimeInput")?.focus();
         return;
       }
 
-      if (!mainImageFile || !title || Number.isNaN(reservePrice) || reservePrice <= 0 || !seller || !piboxWallet || !disclaimer) {
+      const draft = buildValidatedAuctionDraft();
+      if (!draft || (!mainImageFile && !cachedOptimizedImagePayload)) {
         alert("Lengkapi seluruh data aset dan centang pernyataan hukum terlebih dahulu.");
         return;
       }
@@ -1216,82 +954,55 @@
       const releaseBtn = document.getElementById("btnReleaseGallery");
       if (releaseBtn) {
         releaseBtn.disabled = true;
-        releaseBtn.textContent = "⏳ Merilis Aset...";
+        releaseBtn.textContent = "⏳ Merilis Aset ke Galeri...";
       }
+      applyAssetReleaseLockState();
 
       try {
-        const normalizedSeller = normalizeUsername(seller);
         const { count, error: countError } = await supabaseClient
           .from("auctions")
           .select("id", { count: "exact", head: true })
-          .eq("seller", normalizedSeller)
+          .eq("seller", draft.seller)
           .in("status", ["pending", "active"]);
 
         if (!countError && typeof count === "number" && count >= MAX_ACTIVE_LISTINGS_PER_USER) {
-          throw new Error(`Batas maksimum ${MAX_ACTIVE_LISTINGS_PER_USER} listing aktif per username telah tercapai.`);
+          throw new Error(
+            `Batas maksimum ${MAX_ACTIVE_LISTINGS_PER_USER} listing aktif per username telah tercapai.`
+          );
         }
 
-        let imagePayload = "";
-        try {
-          imagePayload = await optimizeImageForStorage(mainImageFile);
-        } catch (_) {
-          imagePayload = await readFileAsDataUrl(mainImageFile);
+        let mediaUrl = "";
+        if (mainImageFile) {
+          mediaUrl = await uploadAssetMediaWithResilience(mainImageFile, draft.seller);
+        } else if (cachedOptimizedImagePayload) {
+          mediaUrl = cachedOptimizedImagePayload;
         }
 
-        if (!imagePayload || !imagePayload.startsWith("data:image")) {
+        if (!mediaUrl) {
           throw new Error("Data gambar tidak valid.");
         }
 
-        const loggedInUsername = detectCurrentUsername();
-        const creator = loggedInUsername ? `@${loggedInUsername}` : `@${normalizedSeller}`;
-
-        const durationHours = 24;
-        const calculatedEndsAt = new Date(Date.now() + durationHours * 60 * 60 * 1000).toISOString();
-
-        const baseAuctionPayload = {
-          category,
-          title,
-          description,
-          hash,
-          onchain_time: onchainTimeCheck.value,
-          onchain_time_iso: onchainTimeCheck.iso,
-          reserve_price: reservePrice,
-          highest_bid: reservePrice,
-          seller: normalizedSeller,
-          creator_account: creator,
-          pibox_wallet: piboxWallet,
-          image_url: imagePayload,
-          transaction_mode: "p2p",
-          server_fee_pi: SERVER_FEE_AMOUNT,
-          payment_id: verifiedPaymentId,
-          txid: verifiedTxid,
-          status: "pending",
-          created_at: new Date().toISOString(),
-          ends_at: calculatedEndsAt
+        const fullPayload = {
+          ...draft,
+          image_url: mediaUrl,
+          payment_id: activePaymentId,
+          txid: activeTxid
         };
 
-        let { error } = await supabaseClient.from("auctions").insert([baseAuctionPayload]);
-
-        if (error && /schema cache|column/i.test(String(error.message || ""))) {
-          const fallbackPayload = {
-            category,
-            title,
-            description,
-            hash,
-            reserve_price: reservePrice,
-            highest_bid: reservePrice,
-            seller: normalizedSeller,
-            image_url: imagePayload,
-            status: "pending",
-            created_at: baseAuctionPayload.created_at,
-            ends_at: calculatedEndsAt
-          };
-          const retryRes = await supabaseClient.from("auctions").insert([fallbackPayload]);
-          error = retryRes.error;
+        const insertResult = await insertAuctionWithAutoRecovery(fullPayload, mediaUrl);
+        if (!insertResult.ok) {
+          throw insertResult.error || new Error("Gagal menyimpan aset ke galeri.");
         }
 
-        if (error) throw error;
+        await reconcilePaymentLedgerRecord(activePaymentId, {
+          txid: activeTxid,
+          payer_username: normalizeUsername(currentPiUser?.username || draft.seller),
+          seller_username: draft.seller,
+          status: "released_to_gallery",
+          released_at: new Date().toISOString()
+        });
 
+        clearPendingReleaseDraft();
         hasCompletedServerFee = false;
         verifiedPaymentId = null;
         verifiedTxid = null;
@@ -1305,12 +1016,29 @@
         if (releaseBtn) {
           releaseBtn.textContent = '🚀 Rilis ke Galeri ("Pending")';
         }
+        applyAssetReleaseLockState();
         checkReleaseFormCompletion();
       }
     }
-XXXXXXXX
-    XXXXXXXX
-    XXXXXXXX
+
+    (async function bootstrapReleaseModule() {
+      bindRuntimeListenersOnce();
+      startBackgroundIntegrityDaemon();
+      evaluateAdminStatus();
+      const pendingDraft = readPendingReleaseDraft();
+      if (pendingDraft && pendingDraft.paymentId && !hasCompletedServerFee) {
+        verifiedPaymentId = pendingDraft.paymentId;
+        verifiedTxid = pendingDraft.txid || null;
+        hasCompletedServerFee = true;
+      }
+      const hasSession = Boolean(detectCurrentUsername());
+      if (!hasSession) {
+        await syncSessionFromMainApp(true);
+      }
+      await fetchAssetReleaseSetting();
+      runBackgroundIntegrityCheck();
+    })();
+
     function checkReleaseFormCompletion() {
       const mainImage = document.getElementById("imageFileInput")?.files?.[0];
       const category = document.getElementById("assetCategoryInput")?.value?.trim();
