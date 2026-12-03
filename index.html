@@ -418,7 +418,7 @@
     }
 
     async function authenticatePiUser(isAuto = false) {
-      if (typeof isAuthenticating !== 'undefined' && isAuthenticating) return;
+      if (isAuthenticating) return;
       isAuthenticating = true;
       try {
         const piInstance = ensurePiSdkReady();
@@ -443,12 +443,7 @@
             }
           }
         }
-        if (!isAuto && typeof openSemiAutoLoginModal === 'function') {
-          openSemiAutoLoginModal();
-        }
-      } catch (err) {
-        console.error('[Auth] Failed to authenticate Pi user:', err);
-        if (!isAuto && typeof openSemiAutoLoginModal === 'function') {
+        if (!isAuto) {
           openSemiAutoLoginModal();
         }
       } finally {
@@ -457,7 +452,6 @@
     }
 
     setTimeout(() => {
-
       const persistedUser = SessionGuard.readSession();
       if (persistedUser) {
         SessionGuard.applySessionState(persistedUser, true);
@@ -560,10 +554,8 @@
     }
 
     async function processManualLoginSubmit() {
-      const usernameInput = document.getElementById('manualLoginUsername');
-      const passwordInput = document.getElementById('manualLoginPassword');
-      const rawUser = (usernameInput?.value || '').trim().replace(/^@+/, '');
-      const rawPass = (passwordInput?.value || '').trim();
+      const rawUser = (document.getElementById('manualLoginUsername')?.value || '').trim().replace(/^@/, '');
+      const rawPass = (document.getElementById('manualLoginPassword')?.value || '').trim();
 
       if (!rawUser || !rawPass) {
         alert("⚠️ Harap isi Username dan Password Keamanan Anda.");
@@ -572,7 +564,7 @@
 
       if (typeof supabaseClient !== 'undefined' && supabaseClient) {
         try {
-          const { data: secRecord, error } = await supabaseClient
+          let { data: secRecord, error } = await supabaseClient
             .from('pioneers_security')
             .select('*')
             .eq('username', rawUser)
@@ -581,15 +573,13 @@
           if (error) throw error;
 
           if (!secRecord) {
-            const { data: existingPass, error: passLookupErr } = await supabaseClient
+            let { data: existingPass } = await supabaseClient
               .from('pioneers_security')
-              .select('username')
+              .select('*')
               .eq('password_hash', rawPass)
               .maybeSingle();
 
-            if (passLookupErr) throw passLookupErr;
-
-            if (existingPass && existingPass.username) {
+            if (existingPass) {
               alert(`⛔ Password ini sudah dipakai oleh @${existingPass.username}. Gunakan password lain.`);
               return;
             }
@@ -604,39 +594,30 @@
             return;
           }
         } catch (err) {
-          console.error('[Auth] Manual login verification error:', err);
-          alert("Gagal verifikasi ke server: " + (err?.message || 'Terjadi kesalahan'));
+          alert("Gagal verifikasi ke server: " + err.message);
           return;
         }
       }
 
       saveAccountToDevice(rawUser, rawPass);
-      if (passwordInput) passwordInput.value = '';
       finalizeLoginSession(rawUser);
       closeSemiAutoLoginModal();
     }
 
     async function quickLoginWithSavedAccount(username, savedToken) {
-      const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
+      const cleanUser = (username || '').toString().trim().replace(/^@/, '');
       if (!cleanUser) return;
-
       if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-        try {
-          const { data: secRecord, error } = await supabaseClient
-            .from('pioneers_security')
-            .select('password_hash')
-            .eq('username', cleanUser)
-            .maybeSingle();
+        const { data: secRecord } = await supabaseClient
+          .from('pioneers_security')
+          .select('password_hash')
+          .eq('username', cleanUser)
+          .maybeSingle();
 
-          if (error) throw error;
-
-          if (secRecord && savedToken && secRecord.password_hash !== savedToken) {
-            alert("⚠️ Sesi kadaluarsa atau password telah diubah. Silakan masukkan password kembali.");
-            removeSavedAccount(cleanUser);
-            return;
-          }
-        } catch (err) {
-          console.error('[Auth] Quick login verification error:', err);
+        if (secRecord && secRecord.password_hash !== savedToken) {
+          alert("⚠️ Sesi kadaluarsa atau password telah diubah. Silakan masukkan password kembali.");
+          removeSavedAccount(cleanUser);
+          return;
         }
       }
 
@@ -645,7 +626,6 @@
     }
 
     function saveAccountToDevice(username, token) {
-
       let saved = [];
       try {
         saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
@@ -4407,15 +4387,15 @@
         mainContent.innerHTML = `
           <div class="text-center py-12 space-y-3">
             <p class="text-gray-500 text-xs">${tr('emptyGallery', 'Galeri lelang masih kosong.')}</p>
+            <button type="button" onclick="handleOpenCreateModal()" class="bg-yellow-500 text-gray-950 font-bold px-4 py-2 rounded-xl text-xs shadow-lg hover:bg-yellow-400 transition cursor-pointer">
+              ${tr('firstReleaseBtn', '+ Rilis Aset Pertama')}
+            </button>
           </div>
         `;
         return;
       }
 
-      const currentUsername = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
-        ? authenticatedPiUser.username
-        : (window.authenticatedPiUser && window.authenticatedPiUser.username ? window.authenticatedPiUser.username : '');
-
+      const currentUsername = authenticatedPiUser ? authenticatedPiUser.username : '';
       const isAdminOrDev = ADMIN_USERNAMES.includes(currentUsername);
 
       const htmlChunks = [];
@@ -5151,3 +5131,8 @@
   </script>
 </body>
 </html>
+
+
+
+
+Tombol refresh data hanya untuk admi
