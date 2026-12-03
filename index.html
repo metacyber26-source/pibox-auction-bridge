@@ -100,29 +100,65 @@
       }
     };
 
-    // Asset / Item List Modal Handler (Guarded in background)
-    function handleOpenCreateModal() {
+    // Open asset listing modal for all authenticated or active session users without restriction
+    async function handleOpenCreateModal() {
       try {
-        const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
-        
-        if (!_SystemAutonomousGuardian.validateExecution("List Asset", currentUsr)) {
-          alert("⛔ AKSES DITOLAK: Fitur Rilis/List Aset dikunci secara otomatis oleh sistem penjaga di balik layar.");
+        let activeUserRaw = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
+          ? authenticatedPiUser.username
+          : (window.authenticatedPiUser && window.authenticatedPiUser.username ? window.authenticatedPiUser.username : '');
+
+        if (!activeUserRaw && window.SessionGuard && typeof window.SessionGuard.readSession === 'function') {
+          activeUserRaw = window.SessionGuard.readSession() || '';
+        }
+
+        if (!activeUserRaw && typeof authenticatePiUser === 'function') {
+          try {
+            await authenticatePiUser(true);
+            activeUserRaw = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
+              ? authenticatedPiUser.username
+              : (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' ? window.SessionGuard.readSession() : '');
+          } catch (_) {}
+        }
+
+        const cleanUser = (activeUserRaw || '').toString().trim().replace(/^@+/, '');
+        if (!cleanUser) {
+          if (typeof openSemiAutoLoginModal === 'function') {
+            openSemiAutoLoginModal();
+          } else if (typeof authenticatePiUser === 'function') {
+            authenticatePiUser(false);
+          }
           return;
         }
 
+        if (window.SessionGuard && typeof window.SessionGuard.applySessionState === 'function' && !window.authenticatedPiUser) {
+          window.SessionGuard.applySessionState(cleanUser, false);
+        }
+
         const creatorInput = document.getElementById('creatorAdminInput');
-        if (creatorInput) creatorInput.value = currentUsr;
-        
+        if (creatorInput) creatorInput.value = cleanUser;
+
         const realSellerInput = document.getElementById('realSellerUsernameInput');
         const walletInput = document.getElementById('piboxWalletInput');
-        
-        if (realSellerInput && !realSellerInput.value) realSellerInput.value = currentUsr;
-        if (walletInput && !walletInput.value) walletInput.value = currentUsr;
+
+        if (realSellerInput && !realSellerInput.value.trim()) realSellerInput.value = cleanUser;
+        if (walletInput && !walletInput.value.trim()) walletInput.value = cleanUser;
 
         const modal = document.getElementById('createModal');
-        if (modal) modal.classList.remove('hidden');
+        if (modal) {
+          modal.classList.remove('hidden');
+          modal.style.display = 'flex';
+        }
+
+        if (typeof checkReleaseFormCompletion === 'function') {
+          checkReleaseFormCompletion();
+        }
       } catch (err) {
-        alert(err.message);
+        console.error('[CreateModal] Failed to open modal:', err);
+        const fallbackModal = document.getElementById('createModal');
+        if (fallbackModal) {
+          fallbackModal.classList.remove('hidden');
+          fallbackModal.style.display = 'flex';
+        }
       }
     }
 
