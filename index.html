@@ -560,8 +560,10 @@
     }
 
     async function processManualLoginSubmit() {
-      const rawUser = (document.getElementById('manualLoginUsername')?.value || '').trim().replace(/^@/, '');
-      const rawPass = (document.getElementById('manualLoginPassword')?.value || '').trim();
+      const usernameInput = document.getElementById('manualLoginUsername');
+      const passwordInput = document.getElementById('manualLoginPassword');
+      const rawUser = (usernameInput?.value || '').trim().replace(/^@+/, '');
+      const rawPass = (passwordInput?.value || '').trim();
 
       if (!rawUser || !rawPass) {
         alert("⚠️ Harap isi Username dan Password Keamanan Anda.");
@@ -570,7 +572,7 @@
 
       if (typeof supabaseClient !== 'undefined' && supabaseClient) {
         try {
-          let { data: secRecord, error } = await supabaseClient
+          const { data: secRecord, error } = await supabaseClient
             .from('pioneers_security')
             .select('*')
             .eq('username', rawUser)
@@ -579,13 +581,15 @@
           if (error) throw error;
 
           if (!secRecord) {
-            let { data: existingPass } = await supabaseClient
+            const { data: existingPass, error: passLookupErr } = await supabaseClient
               .from('pioneers_security')
-              .select('*')
+              .select('username')
               .eq('password_hash', rawPass)
               .maybeSingle();
 
-            if (existingPass) {
+            if (passLookupErr) throw passLookupErr;
+
+            if (existingPass && existingPass.username) {
               alert(`⛔ Password ini sudah dipakai oleh @${existingPass.username}. Gunakan password lain.`);
               return;
             }
@@ -600,30 +604,39 @@
             return;
           }
         } catch (err) {
-          alert("Gagal verifikasi ke server: " + err.message);
+          console.error('[Auth] Manual login verification error:', err);
+          alert("Gagal verifikasi ke server: " + (err?.message || 'Terjadi kesalahan'));
           return;
         }
       }
 
       saveAccountToDevice(rawUser, rawPass);
+      if (passwordInput) passwordInput.value = '';
       finalizeLoginSession(rawUser);
       closeSemiAutoLoginModal();
     }
 
     async function quickLoginWithSavedAccount(username, savedToken) {
-      const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+      const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
       if (!cleanUser) return;
-      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-        const { data: secRecord } = await supabaseClient
-          .from('pioneers_security')
-          .select('password_hash')
-          .eq('username', cleanUser)
-          .maybeSingle();
 
-        if (secRecord && secRecord.password_hash !== savedToken) {
-          alert("⚠️ Sesi kadaluarsa atau password telah diubah. Silakan masukkan password kembali.");
-          removeSavedAccount(cleanUser);
-          return;
+      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+        try {
+          const { data: secRecord, error } = await supabaseClient
+            .from('pioneers_security')
+            .select('password_hash')
+            .eq('username', cleanUser)
+            .maybeSingle();
+
+          if (error) throw error;
+
+          if (secRecord && savedToken && secRecord.password_hash !== savedToken) {
+            alert("⚠️ Sesi kadaluarsa atau password telah diubah. Silakan masukkan password kembali.");
+            removeSavedAccount(cleanUser);
+            return;
+          }
+        } catch (err) {
+          console.error('[Auth] Quick login verification error:', err);
         }
       }
 
@@ -632,6 +645,7 @@
     }
 
     function saveAccountToDevice(username, token) {
+
       let saved = [];
       try {
         saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
