@@ -100,31 +100,47 @@
       }
     };
 
-    // Asset / Item List Modal Handler (Guarded in background)
-    function handleOpenCreateModal() {
+    // Asset / Item Release Navigation Handler (Accessible to all users)
+    function resolveActiveReleaseUsername() {
       try {
-        const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
-        
-        if (!_SystemAutonomousGuardian.validateExecution("List Asset", currentUsr)) {
-          alert("⛔ AKSES DITOLAK: Fitur Rilis/List Aset dikunci secara otomatis oleh sistem penjaga di balik layar.");
-          return;
+        if (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) {
+          return String(authenticatedPiUser.username).trim().replace(/^@+/, '');
         }
+        if (window.authenticatedPiUser && window.authenticatedPiUser.username) {
+          return String(window.authenticatedPiUser.username).trim().replace(/^@+/, '');
+        }
+        if (window.SessionGuard && typeof window.SessionGuard.readSession === 'function') {
+          const sessionUser = window.SessionGuard.readSession();
+          if (sessionUser) return String(sessionUser).trim().replace(/^@+/, '');
+        }
+        const statusEl = document.getElementById('userStatusDisplay');
+        if (statusEl && statusEl.textContent) {
+          const match = statusEl.textContent.match(/@([A-Za-z0-9_.-]+)/);
+          if (match && match[1]) return match[1].trim();
+        }
+      } catch (_) {}
+      return '';
+    }
 
-        const creatorInput = document.getElementById('creatorAdminInput');
-        if (creatorInput) creatorInput.value = currentUsr;
-        
-        const realSellerInput = document.getElementById('realSellerUsernameInput');
-        const walletInput = document.getElementById('piboxWalletInput');
-        
-        if (realSellerInput && !realSellerInput.value) realSellerInput.value = currentUsr;
-        if (walletInput && !walletInput.value) walletInput.value = currentUsr;
-
-        const modal = document.getElementById('createModal');
-        if (modal) modal.classList.remove('hidden');
-      } catch (err) {
-        alert(err.message);
+    function handleOpenCreateModal(event) {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      try {
+        const currentUsr = resolveActiveReleaseUsername();
+        const url = new URL('release-asset.html', window.location.href);
+        if (currentUsr) {
+          url.searchParams.set('user', currentUsr);
+        }
+        window.location.href = url.toString();
+      } catch (_) {
+        const currentUsr = resolveActiveReleaseUsername();
+        const query = currentUsr ? `?user=${encodeURIComponent(currentUsr)}` : '';
+        window.location.href = `release-asset.html${query}`;
       }
     }
+
+    window.handleOpenCreateModal = handleOpenCreateModal;
 
     // Admin Toggle Auction Status Handler
     async function adminToggleAuctionStatus(auctionId, targetStatus) {
