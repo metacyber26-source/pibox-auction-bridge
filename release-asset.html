@@ -1193,17 +1193,163 @@
       }
     }
 
+    let cachedOptimizedImagePayload = "";
+    let cachedImageFileSignature = "";
+
+    function buildImageFileSignature(file) {
+      if (!file) return "";
+      return `${file.name || "img"}:${file.size || 0}:${file.lastModified || 0}:${file.type || ""}`;
+    }
+
     function readFileAsDataUrl(file) {
       return new Promise((resolve, reject) => {
-        if (!file || !String(file.type || "").startsWith("image/")) {
-          reject(new Error("File gambar tidak valid."));
+        if (!file) {
+          reject(new Error("File gambar belum dipilih."));
           return;
         }
+        const mimeType = String(file.type || "").toLowerCase();
+        const fileName = String(file.name || "").toLowerCase();
+        const looksLikeImage =
+          mimeType.startsWith("image/") ||
+          /\.(jpg|jpeg|png|webp|gif|heic|heif|bmp|avif)$/i.test(fileName);
+
+        if (!looksLikeImage) {
+          reject(new Error("Format file gambar tidak didukung."));
+          return;
+        }
+
         const reader = new FileReader();
-        reader.onload = (e) => resolve(String(e.target?.result || ""));
-        reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
+        reader.onload = (e) => {
+          const resultStr = String(e.target?.result || "");
+          if (!resultStr || resultStr === "data:" || !resultStr.includes(",")) {
+            reject(new Error("Konten file gambar kosong atau tidak terbaca."));
+            return;
+          }
+          resolve(resultStr);
+        };
+        reader.onerror = () => reject(new Error("Gagal membaca file gambar dari perangkat."));
         reader.readAsDataURL(file);
       });
+    }
+
+    function decodeImageWithTimeout(srcUrl, timeoutMs = 6000) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        let settled = false;
+
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          img.src = "";
+          reject(new Error("Timeout saat memuat gambar."));
+        }, timeoutMs);
+
+        img.onload = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(img);
+        };
+
+        img.onerror = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error("Gagal memproses decoding gambar."));
+        };
+
+        img.src = srcUrl;
+      });
+    }
+
+    async function optimizeImageForStorage(file) {
+      const signature = buildImageFileSignature(file);
+      if (signature && cachedImageFileSignature === signature && cachedOptimizedImagePayload) {
+        return cachedOptimizedImagePayload;
+      }
+
+      const rawDataUrl = await readFileAsDataUrl(file);
+      let objectUrl = "";
+
+      try {
+        let img = null;
+        try {
+          img = await decodeImageWithTimeout(rawDataUrl, 5000);
+        } catch (_) {
+          if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+            objectUrl = URL.createObjectURL(file);
+            img = await decodeImageWithTimeout(objectUrl, 5000);
+          }
+        }
+
+        if (!img) {
+          if (rawDataUrl.length <= MAX_IMAGE_DATA_LENGTH) {
+            cachedImageFileSignature = signature;
+            cachedOptimizedImagePayload = rawDataUrl;
+            return rawDataUrl;
+          }
+          throw new Error("Ukuran gambar terlalu besar dan gagal dikompresi.");
+        }
+
+        let width = img.naturalWidth || img.width || 800;
+        let height = img.naturalHeight || img.height || 800;
+        const maxPixelSide = 1024;
+
+        if (width > maxPixelSide || height > maxPixelSide) {
+          if (width >= height) {
+            height = Math.max(1, Math.round((height * maxPixelSide) / width));
+            width = maxPixelSide;
+          } else {
+            width = Math.max(1, Math.round((width * maxPixelSide) / height));
+            height = maxPixelSide;
+          }
+        }
+
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          if (rawDataUrl.length <= MAX_IMAGE_DATA_LENGTH) {
+            cachedImageFileSignature = signature;
+            cachedOptimizedImagePayload = rawDataUrl;
+            return rawDataUrl;
+          }
+          throw new Error("Canvas tidak tersedia untuk memproses gambar.");
+        }
+
+        const pixelSteps = [1, 0.75, 0.55, 0.4, 0.3];
+        const qualitySteps = [0.78, 0.65, 0.52, 0.4];
+
+        for (const scale of pixelSteps) {
+          const targetW = Math.max(120, Math.round(width * scale));
+          const targetH = Math.max(120, Math.round(height * scale));
+          canvas.width = targetW;
+          canvas.height = targetH;
+          ctx.clearRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          for (const quality of qualitySteps) {
+            const candidate = canvas.toDataURL("image/jpeg", quality);
+            if (candidate && candidate.length > 32 && candidate.length <= MAX_IMAGE_DATA_LENGTH) {
+              cachedImageFileSignature = signature;
+              cachedOptimizedImagePayload = candidate;
+              return candidate;
+            }
+          }
+        }
+
+        const compactFallback = canvas.toDataURL("image/jpeg", 0.3);
+        if (compactFallback && compactFallback.length > 32) {
+          cachedImageFileSignature = signature;
+          cachedOptimizedImagePayload = compactFallback;
+          return compactFallback;
+        }
+
+        throw new Error("Gagal mengompresi ukuran gambar.");
+      } finally {
+        if (objectUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+          try { URL.revokeObjectURL(objectUrl); } catch (_) {}
+        }
+      }
     }
 
     async function optimizeImageForStorage(file) {
