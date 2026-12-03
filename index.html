@@ -122,12 +122,60 @@
       return '';
     }
 
+    function resolveActiveReleaseUsername() {
+      try {
+        if (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) {
+          return String(authenticatedPiUser.username).trim().replace(/^@+/, '');
+        }
+        if (window.authenticatedPiUser && window.authenticatedPiUser.username) {
+          return String(window.authenticatedPiUser.username).trim().replace(/^@+/, '');
+        }
+        if (window.SessionGuard && typeof window.SessionGuard.readSession === 'function') {
+          const sessionUser = window.SessionGuard.readSession();
+          if (sessionUser) return String(sessionUser).trim().replace(/^@+/, '');
+        }
+        try {
+          const savedRaw = localStorage.getItem('pibox_saved_verified_accounts');
+          if (savedRaw) {
+            const parsedSaved = JSON.parse(savedRaw);
+            if (Array.isArray(parsedSaved) && parsedSaved[0] && parsedSaved[0].username) {
+              return String(parsedSaved[0].username).trim().replace(/^@+/, '');
+            }
+          }
+        } catch (_) {}
+        const statusEl = document.getElementById('userStatusDisplay');
+        if (statusEl && statusEl.textContent) {
+          const match = statusEl.textContent.match(/@([A-Za-z0-9_.-]+)/);
+          if (match && match[1]) return match[1].trim();
+        }
+      } catch (_) {}
+      return '';
+    }
+
+    function persistReleaseSessionBridge(username) {
+      const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
+      if (!cleanUser) return;
+      try {
+        if (window.SessionGuard && typeof window.SessionGuard.writeSession === 'function') {
+          window.SessionGuard.writeSession(cleanUser);
+        }
+      } catch (_) {}
+      try {
+        const payload = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
+        localStorage.setItem('pibox_active_session_v1', payload);
+        sessionStorage.setItem('pibox_active_session_v1', payload);
+      } catch (_) {}
+    }
+
     function handleOpenCreateModal(event) {
       if (event && typeof event.preventDefault === 'function') {
         event.preventDefault();
       }
       try {
         const currentUsr = resolveActiveReleaseUsername();
+        if (currentUsr) {
+          persistReleaseSessionBridge(currentUsr);
+        }
         const url = new URL('release-asset.html', window.location.href);
         if (currentUsr) {
           url.searchParams.set('user', currentUsr);
