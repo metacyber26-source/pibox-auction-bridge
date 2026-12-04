@@ -19,18 +19,17 @@
         <p id="quotaDisplay" class="text-[10px] text-yellow-400 font-medium truncate">Maks 3 Listing Aktif Per Username</p>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
-        <span id="mainSessionBadge" class="px-2 py-1 rounded-lg text-[10px] font-bold border border-emerald-500/40 bg-gray-950 text-emerald-300 whitespace-nowrap">
-          @Tamu
+        <span id="mainSessionBadge" class="px-2 py-1 rounded-lg text-[10px] font-bold border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 whitespace-nowrap">
+          @Ful21
         </span>
         <button id="btnAdminToggleRelease" type="button" onclick="toggleAdminAssetRelease()" class="hidden px-2 py-1 rounded-lg text-[10px] font-bold border border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 cursor-pointer transition whitespace-nowrap">
-          Admin: Memuat...
+          Rilis: Aktif
         </button>
-        <a href="index.html" class="text-gray-300 hover:text-white font-bold text-[11px] px-2 py-1 rounded-lg bg-gray-800/80 hover:bg-gray-800 cursor-pointer transition whitespace-nowrap">
+        <a href="index.html" onclick="navigateBackToGallery(event)" class="text-gray-300 hover:text-white font-bold text-[11px] px-2 py-1 rounded-lg bg-gray-800/80 hover:bg-gray-800 cursor-pointer transition whitespace-nowrap">
           &times; Kembali
         </a>
       </div>
     </div>
-
 
     <!-- Admin Lock Banner -->
     <div id="assetReleaseDisabledBanner" class="hidden bg-red-950/50 border border-red-500/50 rounded-xl p-3 text-xs text-red-200 space-y-1">
@@ -91,6 +90,7 @@
         <p class="text-[10px] text-amber-300/90 mt-1">Wajib format valid (<span class="font-mono text-gray-200">-</span> atau karakter alfanumerik/hex/hash minimal 4 karakter tanpa spasi) karena divalidasi langsung oleh sistem.</p>
       </div>
 
+      <!-- On-chain Time -->
       <div>
         <div class="flex items-center justify-between mb-1 gap-2">
           <label class="block font-semibold text-gray-300">On-chain Time (Format: YYYY-MM-DD HH:mm:ss)</label>
@@ -114,8 +114,6 @@
         <input type="hidden" id="onchainTimeInput" value="">
         <p id="onchainTimeHint" class="text-[10px] text-amber-300/90 mt-1">Format wajib <span class="font-mono text-gray-200">YYYY-MM-DD HH:mm:ss</span> atau <span class="font-mono text-gray-200">-</span>. Ketik angka saja (otomatis geser) karena dicek ketat oleh sistem.</p>
       </div>
-
-
 
       <!-- Akun Pembuat Listing, Username Penjual Asli, PiBox Wallet Penjual Asli -->
       <div class="space-y-2 bg-gray-950 p-3 rounded-xl border border-gray-800">
@@ -155,18 +153,25 @@
     <div class="flex flex-col gap-2 pt-2">
       <button id="btnPayServerFee" type="button" onclick="payServerFeeAndProceed()" class="w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed" disabled>💳 Bayar 0.2 Pi (Biaya Server)</button>
       <button id="btnReleaseGallery" type="button" onclick="releaseToGalleryOnly()" class="w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed" disabled>🚀 Rilis ke Galeri ("Pending")</button>
-      <a href="index.html" class="w-full bg-gray-900 hover:bg-gray-800 text-gray-300 text-center py-2 rounded-xl text-xs transition">Selesai / Kembali ke Galeri</a>
+      <a href="index.html" onclick="navigateBackToGallery(event)" class="w-full bg-gray-900 hover:bg-gray-800 text-gray-300 text-center py-2 rounded-xl text-xs transition">Selesai / Kembali ke Galeri</a>
     </div>
   </div>
 
   <script>
     const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
-    const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    const supabaseClient = window.supabase && typeof window.supabase.createClient === "function"
+      ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+      : null;
 
     const SERVER_FEE_AMOUNT = 0.2;
     const MAX_ACTIVE_LISTINGS_PER_USER = 3;
     const MAX_IMAGE_DATA_LENGTH = 900000;
+    const DEFAULT_LOGIN_FALLBACK = "Ful21";
+    const SESSION_STORAGE_KEY = "pibox_active_session_v1";
+    const AUTH_CHANNEL_NAME = "pibox_auth_session_sync";
+    const PENDING_RELEASE_QUEUE_KEY = "pibox_pending_gallery_release_v1";
+
     const ADMIN_USERNAMES = [
       "Ful21",
       "muhammadefendi123",
@@ -174,14 +179,6 @@
       "s9t9munah",
       "jokocahyono23"
     ];
-
-    let hasCompletedServerFee = false;
-    let verifiedPaymentId = null;
-    let verifiedTxid = null;
-    let cachedOptimizedImagePayload = "";
-    let cachedImageFileSignature = "";
-    let backgroundGuardTimer = null;
-    let pendingReleaseQueueKey = "pibox_pending_gallery_release_v1";
 
     const BACKGROUND_GUARD_CONFIG = Object.freeze({
       approvalRetries: 3,
@@ -194,31 +191,445 @@
       storageBucketName: "auction-assets"
     });
 
-    function runBackgroundIntegrityCheck() {
-      try {
-        evaluateAdminStatus();
-        if (
-          hasCompletedServerFee &&
-          verifiedPaymentId &&
-          !isSubmittingAsset &&
-          isAssetReleaseEnabled
-        ) {
-          const payload = buildValidatedAuctionDraft();
-          if (payload) {
-            persistPendingReleaseDraft(payload, verifiedPaymentId, verifiedTxid);
-          }
+    const KNOWN_EVENT_STAMP_RULES = Object.freeze([
+      { code: "Halloween", patterns: [/halloween/i] },
+      { code: "Pi2Day2026", patterns: [/pi\s*2\s*day\s*2026/i, /pi2day2026/i] },
+      { code: "PiDay2026", patterns: [/pi\s*day\s*2026/i, /piday2026/i] }
+    ]);
+
+    let hasCompletedServerFee = false;
+    let verifiedPaymentId = null;
+    let verifiedTxid = null;
+    let cachedOptimizedImagePayload = "";
+    let cachedImageFileSignature = "";
+    let backgroundGuardTimer = null;
+    let sessionPollTimer = null;
+    let isAssetReleaseEnabled = true;
+    let isPaymentInFlight = false;
+    let isSubmittingAsset = false;
+    let isPiAuthInFlight = false;
+    let isReleaseModuleBootstrapped = false;
+    let currentPiUser = { username: DEFAULT_LOGIN_FALLBACK };
+    let resolvedEventStampCode = "";
+    let resolvedEventMatchMeta = null;
+
+    function normalizeUsername(rawVal) {
+      if (!rawVal) return "";
+      return String(rawVal).trim().replace(/^@+/, "");
+    }
+
+    function extractUsernameFromCandidate(candidate) {
+      if (!candidate) return "";
+      if (typeof candidate === "string") {
+        const raw = candidate.trim();
+        if (!raw) return "";
+        if (raw.startsWith("{") || raw.startsWith("[")) {
+          try {
+            return extractUsernameFromCandidate(JSON.parse(raw));
+          } catch (_) {}
         }
-        checkReleaseFormCompletion();
+        const trimmed = raw.replace(/^@+/, "").trim();
+        if (!trimmed || ["guest", "tamu", "anonymous", "undefined", "null"].includes(trimmed.toLowerCase())) {
+          return "";
+        }
+        return trimmed;
+      }
+      if (typeof candidate === "object") {
+        if (Array.isArray(candidate)) {
+          for (let i = 0; i < candidate.length; i++) {
+            const found = extractUsernameFromCandidate(candidate[i]);
+            if (found) return found;
+          }
+          return "";
+        }
+        const directFields = [
+          candidate.username,
+          candidate.pi_username,
+          candidate.piUsername,
+          candidate.user_name,
+          candidate.userName,
+          candidate.handle,
+          candidate.account,
+          candidate.name
+        ];
+        for (let i = 0; i < directFields.length; i++) {
+          const found = extractUsernameFromCandidate(directFields[i]);
+          if (found) return found;
+        }
+        if (candidate.user) {
+          const foundUser = extractUsernameFromCandidate(candidate.user);
+          if (foundUser) return foundUser;
+        }
+        if (candidate.data) {
+          const foundData = extractUsernameFromCandidate(candidate.data);
+          if (foundData) return foundData;
+        }
+      }
+      return "";
+    }
+
+    function persistSessionUsername(username) {
+      const cleanUser = normalizeUsername(username);
+      if (!cleanUser) return;
+      const payload = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
+      try { localStorage.setItem(SESSION_STORAGE_KEY, payload); } catch (_) {}
+      try { sessionStorage.setItem(SESSION_STORAGE_KEY, payload); } catch (_) {}
+    }
+
+    function broadcastSessionUsername(username) {
+      const cleanUser = normalizeUsername(username);
+      if (!cleanUser) return;
+      const msg = { type: "auth_session_sync", username: cleanUser, ts: Date.now() };
+      try {
+        if (typeof BroadcastChannel !== "undefined") {
+          const bc = new BroadcastChannel(AUTH_CHANNEL_NAME);
+          bc.postMessage(msg);
+          bc.close();
+        }
       } catch (_) {}
     }
 
-    function startBackgroundIntegrityDaemon() {
-      if (backgroundGuardTimer) {
-        clearInterval(backgroundGuardTimer);
+    function detectCurrentUsername() {
+      try {
+        const urlParams = new URLSearchParams(window.location.search || "");
+        const queryKeys = ["user", "username", "pi_user", "piUsername", "account", "member"];
+        for (let i = 0; i < queryKeys.length; i++) {
+          const fromQuery = extractUsernameFromCandidate(urlParams.get(queryKeys[i]));
+          if (fromQuery) {
+            persistSessionUsername(fromQuery);
+            return fromQuery;
+          }
+        }
+      } catch (_) {}
+
+      try {
+        const hashStr = String(window.location.hash || "").replace(/^#/, "");
+        if (hashStr) {
+          const hashParams = new URLSearchParams(hashStr.includes("=") ? hashStr : `user=${hashStr}`);
+          const hashKeys = ["user", "username", "pi_user", "piUsername", "account", "member"];
+          for (let i = 0; i < hashKeys.length; i++) {
+            const fromHash = extractUsernameFromCandidate(hashParams.get(hashKeys[i]));
+            if (fromHash) {
+              persistSessionUsername(fromHash);
+              return fromHash;
+            }
+          }
+        }
+      } catch (_) {}
+
+      if (currentPiUser && currentPiUser.username) {
+        const fromCurrent = extractUsernameFromCandidate(currentPiUser);
+        if (fromCurrent) {
+          persistSessionUsername(fromCurrent);
+          return fromCurrent;
+        }
       }
-      backgroundGuardTimer = setInterval(() => {
-        runBackgroundIntegrityCheck();
-      }, BACKGROUND_GUARD_CONFIG.sweepIntervalMs);
+
+      if (window.authenticatedPiUser) {
+        const fromWindow = extractUsernameFromCandidate(window.authenticatedPiUser);
+        if (fromWindow) {
+          persistSessionUsername(fromWindow);
+          return fromWindow;
+        }
+      }
+
+      const priorityKeys = [
+        SESSION_STORAGE_KEY,
+        "pibox_logged_in_user",
+        "pibox_current_user",
+        "pibox_user",
+        "pibox_username",
+        "pi_user",
+        "pi_username",
+        "pibox_saved_verified_accounts",
+        "pibox_verified_accounts"
+      ];
+
+      for (let i = 0; i < priorityKeys.length; i++) {
+        const key = priorityKeys[i];
+        try {
+          const raw = localStorage.getItem(key) || sessionStorage.getItem(key);
+          if (!raw) continue;
+          const found = extractUsernameFromCandidate(raw);
+          if (found) {
+            persistSessionUsername(found);
+            return found;
+          }
+        } catch (_) {}
+      }
+
+      try {
+        const cookiePairs = String(document.cookie || "").split(";");
+        for (let i = 0; i < cookiePairs.length; i++) {
+          const [rawName, ...restVal] = cookiePairs[i].split("=");
+          const cookieName = String(rawName || "").trim();
+          const cookieVal = decodeURIComponent(restVal.join("=") || "").trim();
+          if (cookieVal && /user|session|pi|auth|account|member/i.test(cookieName)) {
+            const foundCookie = extractUsernameFromCandidate(cookieVal);
+            if (foundCookie) {
+              persistSessionUsername(foundCookie);
+              return foundCookie;
+            }
+          }
+        }
+      } catch (_) {}
+
+      try {
+        const hostCandidates = [window.opener, window.parent].filter((w) => w && w !== window);
+        for (let i = 0; i < hostCandidates.length; i++) {
+          const hostWin = hostCandidates[i];
+          const fromHost =
+            extractUsernameFromCandidate(hostWin.currentPiUser) ||
+            extractUsernameFromCandidate(hostWin.authenticatedPiUser) ||
+            extractUsernameFromCandidate(hostWin.localStorage?.getItem(SESSION_STORAGE_KEY)) ||
+            extractUsernameFromCandidate(hostWin.sessionStorage?.getItem(SESSION_STORAGE_KEY));
+          if (fromHost) {
+            persistSessionUsername(fromHost);
+            return fromHost;
+          }
+        }
+      } catch (_) {}
+
+      return "";
+    }
+
+    function resolveActiveLoginUsername() {
+      const detected = detectCurrentUsername();
+      const activeUser = detected || DEFAULT_LOGIN_FALLBACK;
+      currentPiUser = { ...(currentPiUser || {}), username: activeUser };
+      window.authenticatedPiUser = currentPiUser;
+      persistSessionUsername(activeUser);
+      return activeUser;
+    }
+
+    function syncSessionBadgeAndCreator() {
+      const cleanUser = resolveActiveLoginUsername();
+      const badgeEl = document.getElementById("mainSessionBadge");
+      const creatorEl = document.getElementById("creatorAdminInput");
+      const sellerEl = document.getElementById("realSellerUsernameInput");
+
+      if (badgeEl) {
+        badgeEl.textContent = `@${cleanUser}`;
+        badgeEl.className =
+          "px-2 py-1 rounded-lg text-[10px] font-bold border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 whitespace-nowrap";
+      }
+
+      if (creatorEl) {
+        creatorEl.value = `@${cleanUser}`;
+      }
+      if (sellerEl && !sellerEl.value.trim()) {
+        sellerEl.value = cleanUser;
+      }
+    }
+
+    function evaluateAdminStatus() {
+      syncSessionBadgeAndCreator();
+      const cleanUser = resolveActiveLoginUsername();
+      const toggleBtn = document.getElementById("btnAdminToggleRelease");
+      if (!toggleBtn) return;
+
+      const isAdmin = Boolean(
+        cleanUser &&
+        ADMIN_USERNAMES.some((adminName) => adminName.toLowerCase() === cleanUser.toLowerCase())
+      );
+
+      if (isAdmin) {
+        toggleBtn.classList.remove("hidden");
+        toggleBtn.textContent = isAssetReleaseEnabled ? "Rilis: Aktif" : "Rilis: Nonaktif";
+      } else {
+        toggleBtn.classList.add("hidden");
+      }
+    }
+
+    function applyAssetReleaseLockState() {
+      const banner = document.getElementById("assetReleaseDisabledBanner");
+      if (banner) {
+        if (isAssetReleaseEnabled) {
+          banner.classList.add("hidden");
+        } else {
+          banner.classList.remove("hidden");
+        }
+      }
+      evaluateAdminStatus();
+    }
+
+    async function fetchAssetReleaseSetting() {
+      try {
+        if (!supabaseClient) return;
+        const { data } = await supabaseClient
+          .from("app_settings")
+          .select("value")
+          .eq("key", "asset_release_enabled")
+          .maybeSingle();
+
+        if (data && data.value !== undefined && data.value !== null) {
+          const val = data.value;
+          if (typeof val === "boolean") {
+            isAssetReleaseEnabled = val;
+          } else if (typeof val === "object" && val.enabled !== undefined) {
+            isAssetReleaseEnabled = Boolean(val.enabled);
+          } else {
+            isAssetReleaseEnabled = String(val).toLowerCase() !== "false";
+          }
+        }
+      } catch (_) {}
+      applyAssetReleaseLockState();
+    }
+
+    async function toggleAdminAssetRelease() {
+      const cleanUser = resolveActiveLoginUsername();
+      const isAdmin = Boolean(
+        cleanUser &&
+        ADMIN_USERNAMES.some((adminName) => adminName.toLowerCase() === cleanUser.toLowerCase())
+      );
+      if (!isAdmin) return;
+
+      isAssetReleaseEnabled = !isAssetReleaseEnabled;
+      applyAssetReleaseLockState();
+      checkReleaseFormCompletion();
+
+      try {
+        if (supabaseClient) {
+          await supabaseClient
+            .from("app_settings")
+            .upsert(
+              [
+                {
+                  key: "asset_release_enabled",
+                  value: { enabled: isAssetReleaseEnabled, updatedBy: cleanUser },
+                  updated_at: new Date().toISOString()
+                }
+              ],
+              { onConflict: "key" }
+            );
+        }
+      } catch (_) {}
+    }
+
+    function waitForPiSdk(timeoutMs = 3000) {
+      return new Promise((resolve) => {
+        if (window.Pi && typeof window.Pi.authenticate === "function") {
+          resolve(true);
+          return;
+        }
+        const start = Date.now();
+        const timer = setInterval(() => {
+          if (window.Pi && typeof window.Pi.authenticate === "function") {
+            clearInterval(timer);
+            resolve(true);
+            return;
+          }
+          if (Date.now() - start >= timeoutMs) {
+            clearInterval(timer);
+            resolve(false);
+          }
+        }, 120);
+      });
+    }
+
+    function resolvePiSandboxMode() {
+      return true;
+    }
+
+    function initPiSdkSafely() {
+      try {
+        if (window.Pi && typeof window.Pi.init === "function" && !window.__piReleaseSdkInitialized) {
+          window.Pi.init({ version: "2.0", sandbox: resolvePiSandboxMode() });
+          window.__piReleaseSdkInitialized = true;
+        }
+      } catch (_) {}
+    }
+
+    function handleIncompletePiPayment(payment) {
+      try {
+        if (payment && payment.identifier) {
+          finalizeIncompletePaymentIfAny(payment).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    function requestSessionFromHostWindows() {
+      try {
+        if (window.opener && window.opener !== window) {
+          window.opener.postMessage({ type: "PIBOX_REQUEST_SESSION", source: "release-asset" }, "*");
+        }
+      } catch (_) {}
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: "PIBOX_REQUEST_SESSION", source: "release-asset" }, "*");
+        }
+      } catch (_) {}
+    }
+
+    async function syncSessionFromMainApp(silent = true) {
+      const existing = detectCurrentUsername();
+      if (existing) {
+        currentPiUser = { ...(currentPiUser || {}), username: existing };
+        persistSessionUsername(existing);
+        syncSessionBadgeAndCreator();
+        evaluateAdminStatus();
+        return existing;
+      }
+
+      requestSessionFromHostWindows();
+
+      if (!isPiAuthInFlight) {
+        isPiAuthInFlight = true;
+        try {
+          const sdkReady = await waitForPiSdk(silent ? 3500 : 6500);
+          if (sdkReady && window.Pi && typeof window.Pi.authenticate === "function") {
+            initPiSdkSafely();
+            const authPromise = window.Pi.authenticate(
+              ["username", "payments"],
+              handleIncompletePiPayment
+            );
+            const timeoutPromise = new Promise((resolve) =>
+              setTimeout(() => resolve(null), silent ? 4500 : 8000)
+            );
+            const res = await Promise.race([authPromise, timeoutPromise]);
+            const resolved =
+              extractUsernameFromCandidate(res?.user) ||
+              extractUsernameFromCandidate(res?.authResult?.user) ||
+              extractUsernameFromCandidate(res);
+            if (resolved) {
+              const scopes = Array.isArray(res?.scopes)
+                ? res.scopes
+                : Array.isArray(res?.authResult?.scopes)
+                  ? res.authResult.scopes
+                  : [];
+              currentPiUser = {
+                ...(res?.user || res?.authResult?.user || {}),
+                username: resolved,
+                hasPaymentsScope:
+                  scopes.includes("payments") || Boolean(currentPiUser?.hasPaymentsScope)
+              };
+              persistSessionUsername(resolved);
+              broadcastSessionUsername(resolved);
+              syncSessionBadgeAndCreator();
+              evaluateAdminStatus();
+              return resolved;
+            }
+          }
+        } catch (_) {
+        } finally {
+          isPiAuthInFlight = false;
+        }
+      }
+
+      const resolvedFallback = resolveActiveLoginUsername();
+      syncSessionBadgeAndCreator();
+      evaluateAdminStatus();
+      return resolvedFallback;
+    }
+
+    function navigateBackToGallery(event) {
+      if (event) event.preventDefault();
+      const activeUser = resolveActiveLoginUsername();
+      persistSessionUsername(activeUser);
+      const targetUrl = activeUser
+        ? `index.html?user=${encodeURIComponent(activeUser)}`
+        : "index.html";
+      window.location.href = targetUrl;
     }
 
     function persistPendingReleaseDraft(draftPayload, paymentId, txid) {
@@ -229,19 +640,19 @@
           draftPayload,
           savedAt: Date.now()
         };
-        localStorage.setItem(pendingReleaseQueueKey, JSON.stringify(record));
+        localStorage.setItem(PENDING_RELEASE_QUEUE_KEY, JSON.stringify(record));
       } catch (_) {}
     }
 
     function clearPendingReleaseDraft() {
       try {
-        localStorage.removeItem(pendingReleaseQueueKey);
+        localStorage.removeItem(PENDING_RELEASE_QUEUE_KEY);
       } catch (_) {}
     }
 
     function readPendingReleaseDraft() {
       try {
-        const raw = localStorage.getItem(pendingReleaseQueueKey);
+        const raw = localStorage.getItem(PENDING_RELEASE_QUEUE_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (!parsed || !parsed.paymentId || !parsed.draftPayload) return null;
@@ -252,7 +663,7 @@
     }
 
     async function reconcilePaymentLedgerRecord(paymentId, patch) {
-      if (!paymentId) return false;
+      if (!paymentId || !supabaseClient) return false;
       const baseRecord = {
         payment_id: paymentId,
         amount: Number(SERVER_FEE_AMOUNT.toFixed(2)),
@@ -341,7 +752,7 @@
       }
       initPiSdkSafely();
 
-      const existingUser = detectCurrentUsername();
+      const existingUser = resolveActiveLoginUsername();
       if (
         existingUser &&
         currentPiUser &&
@@ -371,12 +782,12 @@
         hasPaymentsScope: true
       };
       persistSessionUsername(cleanUsername);
+      broadcastSessionUsername(cleanUsername);
       evaluateAdminStatus();
       return currentPiUser;
     }
 
     async function finalizeIncompletePaymentIfAny(payment) {
-
       if (!payment || !payment.identifier) return;
       const paymentId = String(payment.identifier);
       const txid = payment.transaction?.txid || payment.txid || null;
@@ -666,7 +1077,6 @@
         verifiedPaymentId = null;
         verifiedTxid = null;
         clearPendingReleaseDraft();
-        resetFailedFirstBidPaymentCycle();
         const msg = err?.message || "Unknown error";
         const isMissingPaymentsScope = /cannot create a payment without ["']?payments["']? scope/i.test(
           msg
@@ -696,7 +1106,6 @@
           );
         }
       } finally {
-
         isPaymentInFlight = false;
         if (payBtn) {
           payBtn.disabled = false;
@@ -908,15 +1317,6 @@
       return optimizedDataUrl;
     }
 
-    const KNOWN_EVENT_STAMP_RULES = Object.freeze([
-      { code: "Halloween", patterns: [/halloween/i] },
-      { code: "Pi2Day2026", patterns: [/pi\s*2\s*day\s*2026/i, /pi2day2026/i] },
-      { code: "PiDay2026", patterns: [/pi\s*day\s*2026/i, /piday2026/i] }
-    ]);
-
-    let resolvedEventStampCode = "";
-    let resolvedEventMatchMeta = null;
-
     function normalizeCreatorHandleInput(rawVal) {
       const cleaned = String(rawVal || "").trim().replace(/\s+/g, "");
       if (!cleaned) return "";
@@ -1014,6 +1414,76 @@
       };
     }
 
+    async function runSafeEventVisualHook(options = {}) {
+      try {
+        const titleVal = String(options.title ?? document.getElementById("assetTitleInput")?.value ?? "").trim();
+        const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
+        const creatorHandleVal = normalizeCreatorHandleInput(
+          options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
+        );
+        const sellerVal = normalizeUsername(
+          options.sellerUsername ?? document.getElementById("realSellerUsernameInput")?.value ?? ""
+        );
+        const imageFile = options.imageFile ?? document.getElementById("imageFileInput")?.files?.[0] ?? null;
+
+        let visualMatch = null;
+        if (
+          imageFile &&
+          window.EventVerifierCore &&
+          typeof window.EventVerifierCore.verifyEventAsset === "function"
+        ) {
+          visualMatch = await window.EventVerifierCore.verifyEventAsset({
+            imageSource: imageFile,
+            sellerUsername: sellerVal || normalizeUsername(creatorHandleVal),
+            title: titleVal
+          });
+        }
+
+        const matchedCode =
+          visualMatch && visualMatch.matched && visualMatch.decision === "auto_verified"
+            ? String(visualMatch.eventCode || "").trim()
+            : "";
+
+        const evalResult = await evaluateDynamicEventStamp({
+          imageFile,
+          title: titleVal,
+          description: descVal,
+          creatorHandle: creatorHandleVal,
+          sellerUsername: sellerVal
+        });
+
+        const finalStamp =
+          matchedCode ||
+          evalResult?.eventStampCode ||
+          detectEventStampFromText(titleVal, descVal, resolvedEventStampCode);
+
+        if (finalStamp) {
+          resolvedEventStampCode = finalStamp;
+        }
+        if (visualMatch) {
+          resolvedEventMatchMeta = visualMatch;
+        }
+
+        return {
+          matched: Boolean(finalStamp),
+          eventStampCode: finalStamp || "",
+          visualMatch
+        };
+      } catch (_) {
+        const fallbackTitle = String(document.getElementById("assetTitleInput")?.value ?? "").trim();
+        const fallbackDesc = String(document.getElementById("assetDescriptionInput")?.value ?? "").trim();
+        const fallbackStamp = detectEventStampFromText(fallbackTitle, fallbackDesc, resolvedEventStampCode);
+        if (fallbackStamp) {
+          resolvedEventStampCode = fallbackStamp;
+        }
+        return {
+          matched: Boolean(fallbackStamp),
+          eventStampCode: fallbackStamp || "",
+          visualMatch: null
+        };
+      }
+    }
+
     function buildValidatedAuctionDraft() {
       const category = document.getElementById("assetCategoryInput")?.value?.trim() || "";
       const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
@@ -1044,7 +1514,7 @@
 
       const normalizedCreatorHandle = normalizeCreatorHandleInput(creatorHandleRaw);
       const normalizedSeller = normalizeUsername(sellerRaw);
-      const loggedInUsername = detectCurrentUsername();
+      const loggedInUsername = resolveActiveLoginUsername();
       const creator = loggedInUsername ? `@${loggedInUsername}` : normalizedCreatorHandle;
       const stampCode = detectEventStampFromText(title, description, resolvedEventStampCode);
       const durationHours = 24;
@@ -1075,9 +1545,11 @@
       };
     }
 
-      
-
     async function insertAuctionWithAutoRecovery(payloadWithMedia, fallbackMediaUrl) {
+      if (!supabaseClient) {
+        return { ok: false, error: new Error("Database tidak terhubung.") };
+      }
+
       let lastError = null;
       const sanitizedPayload = { ...payloadWithMedia };
       if (fallbackMediaUrl) {
@@ -1159,115 +1631,6 @@
         return;
       }
 
-      async function runSafeEventVisualHook(options = {}) {
-      try {
-        const titleVal = String(options.title ?? document.getElementById("assetTitleInput")?.value ?? "").trim();
-        const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
-        const creatorHandleVal = normalizeCreatorHandleInput(
-          options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
-        );
-        const sellerVal = normalizeUsername(
-          options.sellerUsername ?? document.getElementById("realSellerUsernameInput")?.value ?? ""
-        );
-        const imageFile = options.imageFile ?? document.getElementById("imageFileInput")?.files?.[0] ?? null;
-
-        let visualMatch = null;
-        if (
-          imageFile &&
-          window.EventVerifierCore &&
-          typeof window.EventVerifierCore.verifyEventAsset === "function"
-        ) {
-          visualMatch = await window.EventVerifierCore.verifyEventAsset({
-            imageSource: imageFile,
-            sellerUsername: sellerVal || normalizeUsername(creatorHandleVal),
-            title: titleVal
-          });
-        }
-
-        const matchedCode =
-          visualMatch && visualMatch.matched && visualMatch.decision === "auto_verified"
-            ? String(visualMatch.eventCode || "").trim()
-            : "";
-
-        const evalResult = await evaluateDynamicEventStamp({
-          imageFile,
-          title: titleVal,
-          description: descVal,
-          creatorHandle: creatorHandleVal,
-          sellerUsername: sellerVal
-        });
-
-        const finalStamp =
-          matchedCode ||
-          evalResult?.eventStampCode ||
-          detectEventStampFromText(titleVal, descVal, resolvedEventStampCode);
-
-        if (finalStamp) {
-          resolvedEventStampCode = finalStamp;
-        }
-        if (visualMatch) {
-          resolvedEventMatchMeta = visualMatch;
-        }
-
-        return {
-          matched: Boolean(finalStamp),
-          eventStampCode: finalStamp || "",
-          visualMatch
-        };
-      } catch (_) {
-        const fallbackTitle = String(document.getElementById("assetTitleInput")?.value ?? "").trim();
-        const fallbackDesc = String(document.getElementById("assetDescriptionInput")?.value ?? "").trim();
-        const fallbackStamp = detectEventStampFromText(fallbackTitle, fallbackDesc, resolvedEventStampCode);
-        if (fallbackStamp) {
-          resolvedEventStampCode = fallbackStamp;
-        }
-        return {
-          matched: Boolean(fallbackStamp),
-          eventStampCode: fallbackStamp || "",
-          visualMatch: null
-        };
-      }
-    }
-
-    async function releaseToGalleryOnly() {
-      if (!isAssetReleaseEnabled) {
-        alert("Rilis aset sedang dinonaktifkan oleh admin.");
-        return;
-      }
-
-      if (isSubmittingAsset) return;
-
-      const mainImageFile = document.getElementById("imageFileInput")?.files?.[0];
-      const cachedDraft = readPendingReleaseDraft();
-      const activePaymentId = verifiedPaymentId || cachedDraft?.paymentId || null;
-      const activeTxid = verifiedTxid || cachedDraft?.txid || null;
-
-      if (!hasCompletedServerFee && !activePaymentId) {
-        alert("Selesaikan pembayaran biaya server 0.2 Pi terlebih dahulu!");
-        return;
-      }
-
-      const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
-      if (!isValidCreatorHandle(creatorHandleRaw)) {
-        alert("Format Creator harus diawali '@' (contoh: @namacreator).");
-        document.getElementById("assetCreatorHandleInput")?.focus();
-        return;
-      }
-
-      const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
-      if (!hashCheck.valid) {
-        alert(hashCheck.reason || "Format Kode Ref / Hash tidak valid.");
-        document.getElementById("assetHashInput")?.focus();
-        return;
-      }
-
-      const onchainTimeCheck = syncOnchainTimeValidationUi();
-      if (!onchainTimeCheck.valid) {
-        alert(onchainTimeCheck.reason || "Format On-chain Time harus YYYY-MM-DD HH:mm:ss.");
-        document.getElementById("onchainTimeInput")?.focus();
-        return;
-      }
-
       const titleVal = document.getElementById("assetTitleInput")?.value?.trim() || "";
       const descVal = document.getElementById("assetDescriptionInput")?.value?.trim() || "";
       const sellerVal = document.getElementById("realSellerUsernameInput")?.value?.trim() || "";
@@ -1280,10 +1643,6 @@
       });
 
       const draft = buildValidatedAuctionDraft();
-
-
-      const draft = buildValidatedAuctionDraft();
-
       if (!draft || (!mainImageFile && !cachedOptimizedImagePayload)) {
         alert("Lengkapi seluruh data aset dan centang pernyataan hukum terlebih dahulu.");
         return;
@@ -1298,16 +1657,18 @@
       applyAssetReleaseLockState();
 
       try {
-        const { count, error: countError } = await supabaseClient
-          .from("auctions")
-          .select("id", { count: "exact", head: true })
-          .eq("seller", draft.seller)
-          .in("status", ["pending", "active"]);
+        if (supabaseClient) {
+          const { count, error: countError } = await supabaseClient
+            .from("auctions")
+            .select("id", { count: "exact", head: true })
+            .eq("seller", draft.seller)
+            .in("status", ["pending", "active"]);
 
-        if (!countError && typeof count === "number" && count >= MAX_ACTIVE_LISTINGS_PER_USER) {
-          throw new Error(
-            `Batas maksimum ${MAX_ACTIVE_LISTINGS_PER_USER} listing aktif per username telah tercapai.`
-          );
+          if (!countError && typeof count === "number" && count >= MAX_ACTIVE_LISTINGS_PER_USER) {
+            throw new Error(
+              `Batas maksimum ${MAX_ACTIVE_LISTINGS_PER_USER} listing aktif per username telah tercapai.`
+            );
+          }
         }
 
         let mediaUrl = "";
@@ -1347,7 +1708,8 @@
         verifiedTxid = null;
 
         alert("🎉 Sukses! Aset berhasil dirilis ke galeri utama.");
-        window.location.href = "index.html";
+        const activeUser = resolveActiveLoginUsername();
+        window.location.href = `index.html?user=${encodeURIComponent(activeUser)}`;
       } catch (err) {
         alert("Gagal merilis aset: " + (err?.message || "Unknown error"));
       } finally {
@@ -1359,448 +1721,6 @@
         checkReleaseFormCompletion();
       }
     }
-
-    function normalizeUsername(rawVal) {
-      if (!rawVal) return "";
-      return String(rawVal).trim().replace(/^@+/, "");
-    }
-
-    function extractUsernameFromCandidate(candidate) {
-      if (!candidate) return "";
-      if (typeof candidate === "string") {
-        const trimmed = candidate.trim().replace(/^@+/, "");
-        if (!trimmed || trimmed.toLowerCase() === "guest" || trimmed.toLowerCase() === "tamu") {
-          return "";
-        }
-        return trimmed;
-      }
-      if (typeof candidate === "object" && candidate.username) {
-        return extractUsernameFromCandidate(candidate.username);
-      }
-      return "";
-    }
-
-    function persistSessionUsername(username) {
-      const cleanUser = normalizeUsername(username);
-      if (!cleanUser) return;
-      try {
-        const payload = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
-        localStorage.setItem("pibox_active_session_v1", payload);
-        sessionStorage.setItem("pibox_active_session_v1", payload);
-      } catch (_) {}
-    }
-
-    function extractUsernameFromCandidate(candidate) {
-      if (!candidate) return "";
-      if (typeof candidate === "string") {
-        const raw = candidate.trim();
-        if (!raw) return "";
-        if (raw.startsWith("{") || raw.startsWith("[")) {
-          try {
-            return extractUsernameFromCandidate(JSON.parse(raw));
-          } catch (_) {}
-        }
-        const trimmed = raw.replace(/^@+/, "").trim();
-        if (!trimmed || ["guest", "tamu", "anonymous", "undefined", "null"].includes(trimmed.toLowerCase())) {
-          return "";
-        }
-        return trimmed;
-      }
-      if (typeof candidate === "object") {
-        if (Array.isArray(candidate)) {
-          for (let i = 0; i < candidate.length; i++) {
-            const found = extractUsernameFromCandidate(candidate[i]);
-            if (found) return found;
-          }
-          return "";
-        }
-        const directFields = [
-          candidate.username,
-          candidate.pi_username,
-          candidate.piUsername,
-          candidate.user_name,
-          candidate.userName,
-          candidate.handle,
-          candidate.account,
-          candidate.name
-        ];
-        for (let i = 0; i < directFields.length; i++) {
-          const found = extractUsernameFromCandidate(directFields[i]);
-          if (found) return found;
-        }
-        if (candidate.user) {
-          const foundUser = extractUsernameFromCandidate(candidate.user);
-          if (foundUser) return foundUser;
-        }
-        if (candidate.data) {
-          const foundData = extractUsernameFromCandidate(candidate.data);
-          if (foundData) return foundData;
-        }
-      }
-      return "";
-    }
-
-    function persistSessionUsername(username) {
-      const cleanUser = normalizeUsername(username);
-      if (!cleanUser) return;
-      try {
-        const payload = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
-        localStorage.setItem("pibox_active_session_v1", payload);
-        sessionStorage.setItem("pibox_active_session_v1", payload);
-      } catch (_) {}
-    }
-
-    function detectCurrentUsername() {
-      try {
-        const urlParams = new URLSearchParams(window.location.search || "");
-        const queryKeys = ["user", "username", "pi_user", "piUsername", "account", "member"];
-        for (let i = 0; i < queryKeys.length; i++) {
-          const fromQuery = extractUsernameFromCandidate(urlParams.get(queryKeys[i]));
-          if (fromQuery) {
-            persistSessionUsername(fromQuery);
-            return fromQuery;
-          }
-        }
-      } catch (_) {}
-
-      if (typeof currentPiUser !== "undefined" && currentPiUser) {
-        const fromCurrent = extractUsernameFromCandidate(currentPiUser);
-        if (fromCurrent) {
-          persistSessionUsername(fromCurrent);
-          return fromCurrent;
-        }
-      }
-
-      if (window.authenticatedPiUser) {
-        const fromWindow = extractUsernameFromCandidate(window.authenticatedPiUser);
-        if (fromWindow) {
-          persistSessionUsername(fromWindow);
-          return fromWindow;
-        }
-      }
-
-      try {
-        const hashStr = String(window.location.hash || "").replace(/^#/, "");
-        if (hashStr) {
-          const hashParams = new URLSearchParams(hashStr.includes("=") ? hashStr : `user=${hashStr}`);
-          const hashKeys = ["user", "username", "pi_user", "piUsername", "account", "member"];
-          for (let i = 0; i < hashKeys.length; i++) {
-            const fromHash = extractUsernameFromCandidate(hashParams.get(hashKeys[i]));
-            if (fromHash) {
-              persistSessionUsername(fromHash);
-              return fromHash;
-            }
-          }
-        }
-      } catch (_) {}
-
-      const priorityKeys = [
-        "pibox_active_session_v1",
-        "pibox_logged_in_user",
-        "pibox_current_user",
-        "pibox_user",
-        "pibox_username",
-        "pi_user",
-        "pi_username",
-        "pibox_saved_verified_accounts",
-        "pibox_verified_accounts"
-      ];
-
-      for (let i = 0; i < priorityKeys.length; i++) {
-        const key = priorityKeys[i];
-        try {
-          const raw = localStorage.getItem(key) || sessionStorage.getItem(key);
-          if (!raw) continue;
-          const found = extractUsernameFromCandidate(raw);
-          if (found) {
-            persistSessionUsername(found);
-            return found;
-          }
-        } catch (_) {}
-      }
-
-      try {
-        const cookiePairs = String(document.cookie || "").split(";");
-        for (let i = 0; i < cookiePairs.length; i++) {
-          const [rawName, ...restVal] = cookiePairs[i].split("=");
-          const cookieName = String(rawName || "").trim();
-          const cookieVal = decodeURIComponent(restVal.join("=") || "").trim();
-          if (cookieVal && /user|session|pi|auth|account|member/i.test(cookieName)) {
-            const foundCookie = extractUsernameFromCandidate(cookieVal);
-            if (foundCookie) {
-              persistSessionUsername(foundCookie);
-              return foundCookie;
-            }
-          }
-        }
-      } catch (_) {}
-
-
-      try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (!key) continue;
-          if (/user|session|pi|auth|account|member/i.test(key)) {
-            const found = extractUsernameFromCandidate(localStorage.getItem(key));
-            if (found) {
-              persistSessionUsername(found);
-              return found;
-            }
-          }
-        }
-      } catch (_) {}
-
-      try {
-        const hostCandidates = [window.opener, window.parent].filter((w) => w && w !== window);
-        for (let i = 0; i < hostCandidates.length; i++) {
-          const hostWin = hostCandidates[i];
-          const fromHost =
-            extractUsernameFromCandidate(hostWin.currentPiUser) ||
-            extractUsernameFromCandidate(hostWin.authenticatedPiUser) ||
-            extractUsernameFromCandidate(hostWin.localStorage?.getItem("pibox_active_session_v1")) ||
-            extractUsernameFromCandidate(hostWin.sessionStorage?.getItem("pibox_active_session_v1"));
-          if (fromHost) {
-            persistSessionUsername(fromHost);
-            return fromHost;
-          }
-        }
-      } catch (_) {}
-
-      return "";
-    }
-
-
-    function syncSessionBadgeAndCreator() {
-      const cleanUser = detectCurrentUsername();
-      const badgeEl = document.getElementById("mainSessionBadge");
-      const creatorEl = document.getElementById("creatorAdminInput");
-      const sellerEl = document.getElementById("realSellerUsernameInput");
-
-      if (badgeEl) {
-        if (cleanUser) {
-          badgeEl.textContent = `@${cleanUser}`;
-          badgeEl.className = "px-2 py-1 rounded-lg text-[10px] font-bold border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 whitespace-nowrap";
-        } else {
-          badgeEl.textContent = "@Tamu";
-          badgeEl.className = "px-2 py-1 rounded-lg text-[10px] font-bold border border-gray-700 bg-gray-950 text-gray-300 whitespace-nowrap";
-        }
-      }
-
-      if (creatorEl && cleanUser && !creatorEl.value) {
-        creatorEl.value = `@${cleanUser}`;
-      }
-      if (sellerEl && cleanUser && !sellerEl.value) {
-        sellerEl.value = cleanUser;
-      }
-    }
-
-    function evaluateAdminStatus() {
-      syncSessionBadgeAndCreator();
-      const cleanUser = detectCurrentUsername();
-      const toggleBtn = document.getElementById("btnAdminToggleRelease");
-      if (!toggleBtn) return;
-
-      const isAdmin = Boolean(
-        cleanUser &&
-        ADMIN_USERNAMES.some((adminName) => adminName.toLowerCase() === cleanUser.toLowerCase())
-      );
-
-      if (isAdmin) {
-        toggleBtn.classList.remove("hidden");
-        toggleBtn.textContent = isAssetReleaseEnabled ? "Rilis: Aktif" : "Rilis: Nonaktif";
-      } else {
-        toggleBtn.classList.add("hidden");
-      }
-    }
-
-    function applyAssetReleaseLockState() {
-      const banner = document.getElementById("assetReleaseDisabledBanner");
-      if (banner) {
-        if (isAssetReleaseEnabled) {
-          banner.classList.add("hidden");
-        } else {
-          banner.classList.remove("hidden");
-        }
-      }
-      evaluateAdminStatus();
-    }
-
-    async function fetchAssetReleaseSetting() {
-      try {
-        if (!supabaseClient) return;
-        const { data } = await supabaseClient
-          .from("app_settings")
-          .select("value")
-          .eq("key", "asset_release_enabled")
-          .maybeSingle();
-
-        if (data && data.value !== undefined && data.value !== null) {
-          const val = data.value;
-          if (typeof val === "boolean") {
-            isAssetReleaseEnabled = val;
-          } else if (typeof val === "object" && val.enabled !== undefined) {
-            isAssetReleaseEnabled = Boolean(val.enabled);
-          } else {
-            isAssetReleaseEnabled = String(val).toLowerCase() !== "false";
-          }
-        }
-      } catch (_) {}
-      applyAssetReleaseLockState();
-    }
-
-    async function toggleAdminAssetRelease() {
-      const cleanUser = detectCurrentUsername();
-      const isAdmin = Boolean(
-        cleanUser &&
-        ADMIN_USERNAMES.some((adminName) => adminName.toLowerCase() === cleanUser.toLowerCase())
-      );
-      if (!isAdmin) return;
-
-      isAssetReleaseEnabled = !isAssetReleaseEnabled;
-      applyAssetReleaseLockState();
-      checkReleaseFormCompletion();
-
-      try {
-        await supabaseClient
-          .from("app_settings")
-          .upsert(
-            [
-              {
-                key: "asset_release_enabled",
-                value: { enabled: isAssetReleaseEnabled, updatedBy: cleanUser },
-                updated_at: new Date().toISOString()
-              }
-            ],
-            { onConflict: "key" }
-          );
-      } catch (_) {}
-    }
-
-    function waitForPiSdk(timeoutMs = 3000) {
-      return new Promise((resolve) => {
-        if (window.Pi && typeof window.Pi.authenticate === "function") {
-          resolve(true);
-          return;
-        }
-        const start = Date.now();
-        const timer = setInterval(() => {
-          if (window.Pi && typeof window.Pi.authenticate === "function") {
-            clearInterval(timer);
-            resolve(true);
-            return;
-          }
-          if (Date.now() - start >= timeoutMs) {
-            clearInterval(timer);
-            resolve(false);
-          }
-        }, 120);
-      });
-    }
-
-    function resolvePiSandboxMode() {
-      return true;
-    }
-
-    function initPiSdkSafely() {
-      try {
-        if (window.Pi && typeof window.Pi.init === "function" && !window.__piReleaseSdkInitialized) {
-          window.Pi.init({ version: "2.0", sandbox: resolvePiSandboxMode() });
-          window.__piReleaseSdkInitialized = true;
-        }
-      } catch (_) {}
-    }
-
-    function handleIncompletePiPayment(payment) {
-      try {
-        if (payment && payment.identifier) {
-          finalizeIncompletePaymentIfAny(payment).catch(() => {});
-        }
-      } catch (_) {}
-    }
-
-
-    async function requestSessionFromHostWindows() {
-      try {
-        if (window.opener && window.opener !== window) {
-          window.opener.postMessage({ type: "PIBOX_REQUEST_SESSION", source: "release-asset" }, "*");
-        }
-      } catch (_) {}
-      try {
-        if (window.parent && window.parent !== window) {
-          window.parent.postMessage({ type: "PIBOX_REQUEST_SESSION", source: "release-asset" }, "*");
-        }
-      } catch (_) {}
-    }
-
-    let isPiAuthInFlight = false;
-
-    async function syncSessionFromMainApp(silent = true) {
-      const existing = detectCurrentUsername();
-      if (existing) {
-        currentPiUser = { ...(currentPiUser || {}), username: existing };
-        persistSessionUsername(existing);
-        syncSessionBadgeAndCreator();
-        evaluateAdminStatus();
-        return existing;
-      }
-
-      requestSessionFromHostWindows();
-
-      if (!isPiAuthInFlight) {
-        isPiAuthInFlight = true;
-        try {
-          const sdkReady = await waitForPiSdk(silent ? 4500 : 7500);
-          if (sdkReady && window.Pi && typeof window.Pi.authenticate === "function") {
-            initPiSdkSafely();
-            const authPromise = window.Pi.authenticate(
-              ["username", "payments"],
-              handleIncompletePiPayment
-            );
-            const timeoutPromise = new Promise((resolve) =>
-              setTimeout(() => resolve(null), silent ? 6000 : 9000)
-            );
-            const res = await Promise.race([authPromise, timeoutPromise]);
-            const resolved =
-              extractUsernameFromCandidate(res?.user) ||
-              extractUsernameFromCandidate(res?.authResult?.user) ||
-              extractUsernameFromCandidate(res);
-            if (resolved) {
-              const scopes = Array.isArray(res?.scopes)
-                ? res.scopes
-                : Array.isArray(res?.authResult?.scopes)
-                  ? res.authResult.scopes
-                  : [];
-              currentPiUser = {
-                ...(res?.user || res?.authResult?.user || {}),
-                username: resolved,
-                hasPaymentsScope:
-                  scopes.includes("payments") || Boolean(currentPiUser?.hasPaymentsScope)
-              };
-              persistSessionUsername(resolved);
-              syncSessionBadgeAndCreator();
-              evaluateAdminStatus();
-              return resolved;
-            }
-          }
-        } catch (_) {
-        } finally {
-          isPiAuthInFlight = false;
-        }
-      }
-
-      const afterSyncUser = detectCurrentUsername();
-      if (afterSyncUser) {
-        currentPiUser = { ...(currentPiUser || {}), username: afterSyncUser };
-        persistSessionUsername(afterSyncUser);
-        syncSessionBadgeAndCreator();
-        evaluateAdminStatus();
-        return afterSyncUser;
-      }
-
-      syncSessionBadgeAndCreator();
-      return "";
-    }
-
 
     function syncOnchainTimeValidationUi() {
       const yearVal = (document.getElementById("onchainYearInput")?.value || "").trim();
@@ -1878,206 +1798,7 @@
       checkReleaseFormCompletion();
     }
 
-    function bindRuntimeListenersOnce() {
-      if (window.__releaseModuleListenersBound) return;
-      window.__releaseModuleListenersBound = true;
-
-      const formIds = [
-        "assetCategoryInput",
-        "assetCreatorHandleInput",
-        "imageFileInput",
-        "assetTitleInput",
-        "assetDescriptionInput",
-        "assetHashInput",
-        "onchainYearInput",
-        "onchainMonthInput",
-        "onchainDayInput",
-        "onchainHourInput",
-        "onchainMinuteInput",
-        "onchainSecondInput",
-        "realSellerUsernameInput",
-        "piboxWalletInput",
-        "reservePriceInput",
-        "legalDisclaimerCheckbox"
-      ];
-
-      formIds.forEach((id) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        el.addEventListener("input", () => {
-          if (id === "imageFileInput") {
-            const file = el.files && el.files[0];
-            const previewWrap = document.getElementById("imagePreviewContainer");
-            const previewImg = document.getElementById("imagePreviewEl");
-            if (file && previewWrap && previewImg) {
-              const reader = new FileReader();
-              reader.onload = (ev) => {
-                previewImg.src = String(ev.target?.result || "");
-                previewWrap.classList.remove("hidden");
-              };
-              reader.readAsDataURL(file);
-              runSafeEventVisualHook({ imageFile: file })
-                .then(() => checkReleaseFormCompletion())
-                .catch(() => {});
-            }
-          }
-          checkReleaseFormCompletion();
-
-        el.addEventListener("change", () => {
-          checkReleaseFormCompletion();
-        });
-      });
-
-      const segIds = [
-        { id: "onchainYearInput", max: 4, next: "onchainMonthInput" },
-        { id: "onchainMonthInput", max: 2, next: "onchainDayInput" },
-        { id: "onchainDayInput", max: 2, next: "onchainHourInput" },
-        { id: "onchainHourInput", max: 2, next: "onchainMinuteInput" },
-        { id: "onchainMinuteInput", max: 2, next: "onchainSecondInput" },
-        { id: "onchainSecondInput", max: 2, next: null }
-      ];
-
-      segIds.forEach((cfg) => {
-        const inputEl = document.getElementById(cfg.id);
-        if (!inputEl) return;
-        inputEl.addEventListener("input", () => {
-          if (inputEl.value.trim() !== "-") {
-            inputEl.value = inputEl.value.replace(/\D/g, "").slice(0, cfg.max);
-            if (inputEl.value.length === cfg.max && cfg.next) {
-              document.getElementById(cfg.next)?.focus();
-            }
-          }
-          checkReleaseFormCompletion();
-        });
-      });
-
-      const handleSessionSyncRefresh = () => {
-        syncSessionBadgeAndCreator();
-        evaluateAdminStatus();
-        checkReleaseFormCompletion();
-      };
-
-      window.addEventListener("storage", handleSessionSyncRefresh);
-      window.addEventListener("focus", () => {
-        syncSessionFromMainApp(true).then(handleSessionSyncRefresh).catch(handleSessionSyncRefresh);
-      });
-      document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) {
-          syncSessionFromMainApp(true).then(handleSessionSyncRefresh).catch(handleSessionSyncRefresh);
-        }
-      });
-      window.addEventListener("message", (event) => {
-        try {
-          const payload = event?.data;
-          const detected =
-            extractUsernameFromCandidate(payload?.user) ||
-            extractUsernameFromCandidate(payload?.username) ||
-            extractUsernameFromCandidate(payload?.session) ||
-            extractUsernameFromCandidate(payload);
-          if (detected) {
-            persistSessionUsername(detected);
-            currentPiUser = {
-              ...(currentPiUser || {}),
-              ...(typeof payload?.user === "object" ? payload.user : {}),
-              username: detected
-            };
-            handleSessionSyncRefresh();
-          }
-        } catch (_) {}
-      });
-
-      let sessionPollAttempts = 0;
-      const sessionPollTimer = setInterval(() => {
-        sessionPollAttempts++;
-        const currentUser = detectCurrentUsername();
-        if (currentUser) {
-          currentPiUser = { ...(currentPiUser || {}), username: currentUser };
-          persistSessionUsername(currentUser);
-          handleSessionSyncRefresh();
-          clearInterval(sessionPollTimer);
-          return;
-        }
-        requestSessionFromHostWindows();
-        if (sessionPollAttempts >= 8) {
-          clearInterval(sessionPollTimer);
-        }
-      }, 1000);
-    }
-
-
-    (async function bootstrapReleaseModule() {
-      bindRuntimeListenersOnce();
-      startBackgroundIntegrityDaemon();
-      syncSessionBadgeAndCreator();
-      evaluateAdminStatus();
-      const pendingDraft = readPendingReleaseDraft();
-      if (pendingDraft && pendingDraft.paymentId && !hasCompletedServerFee) {
-        verifiedPaymentId = pendingDraft.paymentId;
-        verifiedTxid = pendingDraft.txid || null;
-        hasCompletedServerFee = true;
-      }
-      syncSessionBadgeAndCreator();
-      const resolvedInitialUser = await syncSessionFromMainApp(false);
-      if (!resolvedInitialUser) {
-        requestSessionFromHostWindows();
-        syncSessionBadgeAndCreator();
-      }
-      await fetchAssetReleaseSetting();
-      runBackgroundIntegrityCheck();
-
-    })();
-
-
-    function resetFailedFirstBidPaymentCycle() {
-      try {
-        hasCompletedServerFee = false;
-        verifiedPaymentId = null;
-        verifiedTxid = null;
-        window.__piFirstBidPaid = false;
-        window.__piFirstBidPaymentId = null;
-        window.__piFirstBidTxid = null;
-        window.__piFirstBidAttemptCount = 0;
-
-        const cleanUser = normalizeUsername(
-          detectCurrentUsername() ||
-            document.getElementById("realSellerUsernameInput")?.value ||
-            ""
-        );
-        const scopedKey = cleanUser ? `pibox_first_bid_state_${cleanUser.toLowerCase()}` : null;
-        const targetKeys = [
-          "pibox_first_bid_state",
-          "pibox_pending_first_bid",
-          "pibox_pending_bid_payment",
-          "pibox_bid_server_fee_state"
-        ];
-        if (scopedKey) targetKeys.push(scopedKey);
-
-        targetKeys.forEach((key) => {
-          try {
-            localStorage.removeItem(key);
-            sessionStorage.removeItem(key);
-          } catch (_) {}
-        });
-
-        window.dispatchEvent(
-          new CustomEvent("pibox:server-fee-failed", {
-            detail: {
-              feeAmount: SERVER_FEE_AMOUNT,
-              firstBidAccepted: false,
-              nextBidCountsAsFirst: true,
-              requiresServerFee: true,
-              username: cleanUser || null,
-              timestamp: Date.now()
-            }
-          })
-        );
-      } catch (_) {}
-    }
-
-    window.resetFailedFirstBidPaymentCycle = resetFailedFirstBidPaymentCycle;
-
     function hasAnyImageSourceReady() {
-
       const hasFile = Boolean(document.getElementById("imageFileInput")?.files?.[0]);
       const hasCachedImage = Boolean(cachedOptimizedImagePayload && cachedOptimizedImagePayload.length > 32);
       const pendingRecord = readPendingReleaseDraft();
@@ -2146,7 +1867,6 @@
         return;
       }
 
-
       releaseBtn.disabled = true;
       releaseBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed";
 
@@ -2166,11 +1886,192 @@
       payBtn.textContent = `💳 Bayar ${SERVER_FEE_AMOUNT} Pi (Biaya Server)`;
     }
 
-    let isAssetReleaseEnabled = true;
-    let isPaymentInFlight = false;
-    let isSubmittingAsset = false;
-    let currentPiUser = null;
-    let isReleaseModuleBootstrapped = false;
+    function runBackgroundIntegrityCheck() {
+      try {
+        evaluateAdminStatus();
+        if (
+          hasCompletedServerFee &&
+          verifiedPaymentId &&
+          !isSubmittingAsset &&
+          isAssetReleaseEnabled
+        ) {
+          const payload = buildValidatedAuctionDraft();
+          if (payload) {
+            persistPendingReleaseDraft(payload, verifiedPaymentId, verifiedTxid);
+          }
+        }
+        checkReleaseFormCompletion();
+      } catch (_) {}
+    }
+
+    function startBackgroundIntegrityDaemon() {
+      if (backgroundGuardTimer) {
+        clearInterval(backgroundGuardTimer);
+      }
+      backgroundGuardTimer = setInterval(() => {
+        runBackgroundIntegrityCheck();
+      }, BACKGROUND_GUARD_CONFIG.sweepIntervalMs);
+    }
+
+    function setupRealtimeSettingSubscription() {
+      if (!supabaseClient) return;
+      try {
+        supabaseClient
+          .channel("public-release-settings-sync")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "app_settings", filter: "key=eq.asset_release_enabled" },
+            () => {
+              fetchAssetReleaseSetting().then(() => checkReleaseFormCompletion()).catch(() => {});
+            }
+          )
+          .subscribe();
+      } catch (_) {}
+    }
+
+    function bindRuntimeListenersOnce() {
+      if (window.__releaseModuleListenersBound) return;
+      window.__releaseModuleListenersBound = true;
+
+      const formIds = [
+        "assetCategoryInput",
+        "assetCreatorHandleInput",
+        "imageFileInput",
+        "assetTitleInput",
+        "assetDescriptionInput",
+        "assetHashInput",
+        "onchainYearInput",
+        "onchainMonthInput",
+        "onchainDayInput",
+        "onchainHourInput",
+        "onchainMinuteInput",
+        "onchainSecondInput",
+        "realSellerUsernameInput",
+        "piboxWalletInput",
+        "reservePriceInput",
+        "legalDisclaimerCheckbox"
+      ];
+
+      formIds.forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener("input", () => {
+          if (id === "imageFileInput") {
+            const file = el.files && el.files[0];
+            const previewWrap = document.getElementById("imagePreviewContainer");
+            const previewImg = document.getElementById("imagePreviewEl");
+            if (file && previewWrap && previewImg) {
+              const reader = new FileReader();
+              reader.onload = (ev) => {
+                previewImg.src = String(ev.target?.result || "");
+                previewWrap.classList.remove("hidden");
+              };
+              reader.readAsDataURL(file);
+              runSafeEventVisualHook({ imageFile: file })
+                .then(() => checkReleaseFormCompletion())
+                .catch(() => {});
+            }
+          }
+          checkReleaseFormCompletion();
+        });
+
+        el.addEventListener("change", () => {
+          checkReleaseFormCompletion();
+        });
+      });
+
+      const segIds = [
+        { id: "onchainYearInput", max: 4, next: "onchainMonthInput" },
+        { id: "onchainMonthInput", max: 2, next: "onchainDayInput" },
+        { id: "onchainDayInput", max: 2, next: "onchainHourInput" },
+        { id: "onchainHourInput", max: 2, next: "onchainMinuteInput" },
+        { id: "onchainMinuteInput", max: 2, next: "onchainSecondInput" },
+        { id: "onchainSecondInput", max: 2, next: null }
+      ];
+
+      segIds.forEach((cfg) => {
+        const inputEl = document.getElementById(cfg.id);
+        if (!inputEl) return;
+        inputEl.addEventListener("input", () => {
+          if (inputEl.value.trim() !== "-") {
+            inputEl.value = inputEl.value.replace(/\D/g, "").slice(0, cfg.max);
+            if (inputEl.value.length === cfg.max && cfg.next) {
+              document.getElementById(cfg.next)?.focus();
+            }
+          }
+          checkReleaseFormCompletion();
+        });
+      });
+
+      const handleSessionSyncRefresh = () => {
+        syncSessionBadgeAndCreator();
+        evaluateAdminStatus();
+        checkReleaseFormCompletion();
+      };
+
+      try {
+        if (typeof BroadcastChannel !== "undefined") {
+          const bc = new BroadcastChannel(AUTH_CHANNEL_NAME);
+          bc.onmessage = (ev) => {
+            const msg = ev && ev.data ? ev.data : {};
+            const detected = extractUsernameFromCandidate(msg.username || msg.user);
+            if (detected) {
+              persistSessionUsername(detected);
+              currentPiUser = { ...(currentPiUser || {}), username: detected };
+              handleSessionSyncRefresh();
+            }
+          };
+        }
+      } catch (_) {}
+
+      window.addEventListener("storage", handleSessionSyncRefresh);
+      window.addEventListener("focus", () => {
+        syncSessionFromMainApp(true).then(handleSessionSyncRefresh).catch(handleSessionSyncRefresh);
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          syncSessionFromMainApp(true).then(handleSessionSyncRefresh).catch(handleSessionSyncRefresh);
+        }
+      });
+      window.addEventListener("message", (event) => {
+        try {
+          const payload = event?.data;
+          const detected =
+            extractUsernameFromCandidate(payload?.user) ||
+            extractUsernameFromCandidate(payload?.username) ||
+            extractUsernameFromCandidate(payload?.session) ||
+            extractUsernameFromCandidate(payload);
+          if (detected) {
+            persistSessionUsername(detected);
+            currentPiUser = {
+              ...(currentPiUser || {}),
+              ...(typeof payload?.user === "object" ? payload.user : {}),
+              username: detected
+            };
+            handleSessionSyncRefresh();
+          }
+        } catch (_) {}
+      });
+
+      let sessionPollAttempts = 0;
+      if (sessionPollTimer) clearInterval(sessionPollTimer);
+      sessionPollTimer = setInterval(() => {
+        sessionPollAttempts++;
+        const currentUser = detectCurrentUsername();
+        if (currentUser) {
+          currentPiUser = { ...(currentPiUser || {}), username: currentUser };
+          persistSessionUsername(currentUser);
+          handleSessionSyncRefresh();
+          clearInterval(sessionPollTimer);
+          return;
+        }
+        requestSessionFromHostWindows();
+        handleSessionSyncRefresh();
+        if (sessionPollAttempts >= 8) {
+          clearInterval(sessionPollTimer);
+        }
+      }, 1000);
+    }
 
     async function bootstrapReleaseModuleOnce() {
       if (isReleaseModuleBootstrapped) return;
@@ -2188,12 +2089,9 @@
         hasCompletedServerFee = true;
       }
 
-      const hasSession = Boolean(detectCurrentUsername());
-      if (!hasSession) {
-        await syncSessionFromMainApp(true);
-      }
-
+      await syncSessionFromMainApp(true);
       await fetchAssetReleaseSetting();
+      setupRealtimeSettingSubscription();
       runBackgroundIntegrityCheck();
     }
 
