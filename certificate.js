@@ -191,6 +191,8 @@ function updateCertificateUI(data) {
     title: record.title || record.asset_name || record.assetName || record.name || cachedFallback.title || "-",
     hash: resolvedTxId,
     seller: resolvedSeller,
+    creator_handle: resolvedCreator,
+    creator_account: resolvedCreator,
     highest_bidder: resolvedWinner,
     highest_bid: resolvedPrice,
     created_at: resolvedTime,
@@ -211,6 +213,7 @@ function updateCertificateUI(data) {
   const priceElem = document.getElementById("closing-price");
   const closingElem = document.getElementById("closing-time");
   const sellerElem = document.getElementById("seller-username");
+  const creatorElem = document.getElementById("creator-username");
   const winnerElem = document.getElementById("winner-username");
 
   if (refElem) refElem.innerText = `NFT-GM/AUC-CERT/2026/10/${shortId}`;
@@ -235,8 +238,10 @@ function updateCertificateUI(data) {
   const cleanSeller = normalizeCertUsername(mergedData.seller);
   if (sellerElem) sellerElem.innerText = cleanSeller ? `@${cleanSeller}` : "-";
 
+  if (creatorElem) creatorElem.innerText = resolvedCreator || "-";
+
   const cleanWinner = normalizeCertUsername(mergedData.highest_bidder);
-  if (winnerElem) winnerElem.innerText = cleanWinner ? `@${cleanWinner}` : "-";
+  
 
   const primaryPreviewEls = [
     document.getElementById("ss-utama-img-primary"),
