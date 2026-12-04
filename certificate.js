@@ -29,19 +29,52 @@ function extractAuctionRecordFromPayload(rawInput) {
   return null;
 }
 
+function normalizeCreatorHandle(rawHandle, fallbackUsername) {
+  const candidate = String(rawHandle || "").trim();
+  if (candidate) {
+    const clean = candidate.replace(/^@+/, "").trim();
+    if (clean) return `@${clean}`;
+  }
+  const fallbackClean = normalizeCertUsername(fallbackUsername);
+  return fallbackClean ? `@${fallbackClean}` : "";
+}
+
+function readReleaseAssetCreatorCache(assetId) {
+  try {
+    const pendingRaw = localStorage.getItem("pibox_pending_gallery_release_v1");
+    if (pendingRaw) {
+      const parsedPending = JSON.parse(pendingRaw);
+      const draft = parsedPending?.draftPayload || parsedPending;
+      if (draft && (!assetId || !draft.id || String(draft.id) === String(assetId))) {
+        return {
+          creator_handle: draft.creator_handle || draft.creator_account || "",
+          creator_account: draft.creator_account || draft.creator_handle || "",
+          seller: draft.seller || ""
+        };
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 function readCachedAuctionRecord(assetId) {
   try {
+    const releaseCreator = readReleaseAssetCreatorCache(assetId) || {};
+
     if (assetId) {
       const byIdRaw = localStorage.getItem(`pibox_cert_asset_${assetId}`);
       const byId = extractAuctionRecordFromPayload(byIdRaw ? JSON.parse(byIdRaw) : null);
-      if (byId && (!byId.id || String(byId.id) === String(assetId))) return byId;
+      if (byId && (!byId.id || String(byId.id) === String(assetId))) {
+        return { ...releaseCreator, ...byId };
+      }
     }
 
     const activeRaw = localStorage.getItem("pibox_active_certificate_data");
     const active = extractAuctionRecordFromPayload(activeRaw ? JSON.parse(activeRaw) : null);
     if (active && (!assetId || !active.id || String(active.id) === String(assetId))) {
-      return active;
+      return { ...releaseCreator, ...active };
     }
+
 
     const cacheRaw = localStorage.getItem("nusantara_cached_auctions");
     if (cacheRaw) {
