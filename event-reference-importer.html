@@ -77,15 +77,59 @@
       });
     }
 
+    let isImporterBusy = false;
+
+    function normalizeParticipantUsername(rawValue) {
+      return String(rawValue || "")
+        .trim()
+        .replace(/^@+/, "")
+        .replace(/\s+/g, "");
+    }
+
+    function normalizePerceptualHash(rawHash) {
+      const cleaned = String(rawHash || "").trim().toLowerCase();
+      if (!cleaned) return "";
+      return /^[0-9a-f]{8,128}$/.test(cleaned) ? cleaned : "";
+    }
+
+    function getEventContextValues() {
+      const eventCode = (document.getElementById("eventCodeInput")?.value || "PiDay2026").trim() || "PiDay2026";
+      const eventBatch = (document.getElementById("eventBatchInput")?.value || "Event 3").trim() || "Event 3";
+      return { eventCode, eventBatch };
+    }
+
+    function setImporterBusyState(busy) {
+      isImporterBusy = Boolean(busy);
+      const singleBtn = document.getElementById("btnSaveSingle");
+      const bulkBtn = document.getElementById("btnSaveBulk");
+      if (singleBtn) {
+        singleBtn.disabled = isImporterBusy;
+        singleBtn.classList.toggle("opacity-50", isImporterBusy);
+        singleBtn.classList.toggle("cursor-not-allowed", isImporterBusy);
+      }
+      if (bulkBtn) {
+        bulkBtn.disabled = isImporterBusy;
+        bulkBtn.classList.toggle("opacity-50", isImporterBusy);
+        bulkBtn.classList.toggle("cursor-not-allowed", isImporterBusy);
+      }
+    }
+
     async function saveSingleParticipant() {
+      if (isImporterBusy) return;
+      setImporterBusyState(true);
+
       try {
         if (!dbClient) {
           setLog("Koneksi database belum siap.", true);
           return;
         }
-        const eventCode = (document.getElementById("eventCodeInput")?.value || "PiDay2026").trim();
-        const eventBatch = document.getElementById("eventBatchInput")?.value || "Event 3";
-        const creatorUsername = (document.getElementById("singleUsernameInput")?.value || "").trim().replace(/^@/, "");
+        if (!window.EventVerifierCore || typeof window.EventVerifierCore.computeImageHashFromSource !== "function") {
+          setLog("Modul verifikasi gambar belum siap.", true);
+          return;
+        }
+
+        const { eventCode, eventBatch } = getEventContextValues();
+        const creatorUsername = normalizeParticipantUsername(document.getElementById("singleUsernameInput")?.value);
         const nftTitle = (document.getElementById("singleTitleInput")?.value || "").trim();
         const file = document.getElementById("singleImageInput")?.files?.[0];
 
@@ -95,10 +139,11 @@
         }
 
         const dataUrl = await readFileAsDataUrl(file);
-        const phash = await window.EventVerifierCore.computeImageHashFromSource(dataUrl);
+        const rawHash = await window.EventVerifierCore.computeImageHashFromSource(dataUrl);
+        const phash = normalizePerceptualHash(rawHash);
 
         if (!phash) {
-          setLog("Gagal menghitung sidik jari visual gambar.", true);
+          setLog("Gagal menghitung sidik jari visual gambar yang valid.", true);
           return;
         }
 
@@ -119,24 +164,31 @@
           return;
         }
 
-        window.EventVerifierCore.clearCache();
+        if (typeof window.EventVerifierCore.clearCache === "function") {
+          window.EventVerifierCore.clearCache();
+        }
         document.getElementById("singleUsernameInput").value = "";
         document.getElementById("singleTitleInput").value = "";
         document.getElementById("singleImageInput").value = "";
         setLog(`Tersimpan: @${creatorUsername} (${nftTitle}) | Hash: ${phash}`);
       } catch (err) {
         setLog("Terjadi kesalahan: " + (err?.message || err), true);
+      } finally {
+        setImporterBusyState(false);
       }
     }
 
     async function saveBulkParticipants() {
+      if (isImporterBusy) return;
+      setImporterBusyState(true);
+
       try {
         if (!dbClient) {
           setLog("Koneksi database belum siap.", true);
           return;
         }
-        const eventCode = (document.getElementById("eventCodeInput")?.value || "PiDay2026").trim();
-        const eventBatch = document.getElementById("eventBatchInput")?.value || "Event 3";
+
+        const { eventCode, eventBatch } = getEventContextValues();
         const rawText = (document.getElementById("bulkRowsInput")?.value || "").trim();
 
         if (!rawText) {
@@ -144,26 +196,39 @@
           return;
         }
 
-        const rows = rawText
+        const lines = rawText
           .split(/\r?\n/)
           .map((line) => line.trim())
-          .filter(Boolean)
-          .map((line) => {
-            const parts = line.split("|").map((p) => p.trim());
-            return {
-              event_code: eventCode,
-              event_batch: eventBatch,
-              creator_username: (parts[0] || "").replace(/^@/, ""),
-              nft_title: parts[1] || "",
-              image_phash: (parts[2] || "").toLowerCase(),
-              thumbnail_url: "",
-              verification_status: "indexed"
-            };
-          })
-          .filter((r) => r.creator_username && r.nft_title);
+          .filter(Boolean);
+
+        const rows = [];
+        let skippedCount = 0;
+
+        for (let i = 0; i < lines.length; i++) {
+          const parts = lines[i].split("|").map((p) => p.trim());
+          const creatorUsername = normalizeParticipantUsername(parts[0]);
+          const nftTitle = parts[1] || "";
+          const rawHashPart = parts[2] || "";
+          const normalizedHash = normalizePerceptualHash(rawHashPart);
+
+          if (!creatorUsername || !nftTitle || (rawHashPart && !normalizedHash)) {
+            skippedCount++;
+            continue;
+          }
+
+          rows.push({
+            event_code: eventCode,
+            event_batch: eventBatch,
+            creator_username: creatorUsername,
+            nft_title: nftTitle,
+            image_phash: normalizedHash,
+            thumbnail_url: "",
+            verification_status: "indexed"
+          });
+        }
 
         if (rows.length === 0) {
-          setLog("Format baris tidak valid. Gunakan: username | judul karya", true);
+          setLog("Format baris tidak valid. Gunakan: username | judul karya | phash_opsional", true);
           return;
         }
 
@@ -173,11 +238,16 @@
           return;
         }
 
-        window.EventVerifierCore.clearCache();
+        if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
+          window.EventVerifierCore.clearCache();
+        }
         document.getElementById("bulkRowsInput").value = "";
-        setLog(`Berhasil mengimpor ${rows.length} baris peserta ke ${eventCode} (${eventBatch}).`);
+        const skipInfo = skippedCount > 0 ? ` (${skippedCount} baris dilewati karena tidak valid)` : "";
+        setLog(`Berhasil mengimpor ${rows.length} baris peserta ke ${eventCode} (${eventBatch})${skipInfo}.`);
       } catch (err) {
         setLog("Terjadi kesalahan impor: " + (err?.message || err), true);
+      } finally {
+        setImporterBusyState(false);
       }
     }
   </script>
