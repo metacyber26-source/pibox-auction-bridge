@@ -372,6 +372,34 @@
       return currentPiUser;
     }
 
+    async     async function finalizeIncompletePaymentIfAny(payment) {
+      if (!payment || !payment.identifier) return;
+      const paymentId = String(payment.identifier);
+      const txid = payment.transaction?.txid || payment.txid || null;
+
+      await reconcilePaymentLedgerRecord(paymentId, {
+        txid,
+        status: txid ? "incomplete_tx_recovered" : "incomplete_detected",
+        recovered_at: new Date().toISOString()
+      }).catch(() => {});
+
+      try {
+        await dispatchBackendPaymentStepWithRetry("complete", "/api/pi-payment-complete", {
+          paymentId,
+          txid,
+          amount: Number(SERVER_FEE_AMOUNT.toFixed(2)),
+          sandbox: resolvePiSandboxMode()
+        });
+      } catch (_) {}
+
+      if (txid) {
+        verifiedPaymentId = paymentId;
+        verifiedTxid = txid;
+        hasCompletedServerFee = true;
+        checkReleaseFormCompletion();
+      }
+    }
+
     async function payServerFeeAndProceed() {
       if (!isAssetReleaseEnabled) {
         alert("Rilis aset sedang dinonaktifkan oleh admin.");
@@ -426,12 +454,17 @@
           let approvalDispatched = false;
           let approvalConfirmed = false;
           let completionDispatched = false;
+          let activePaymentId = null;
+          let activeTxid = null;
 
           const settleResolve = (payload) => {
             if (isSettled) return;
             isSettled = true;
             clearTimeout(timeoutId);
-            resolve(payload);
+            resolve({
+              identifier: payload?.identifier || activePaymentId || `pi_${Date.now()}`,
+              txid: payload?.txid || activeTxid || null
+            });
           };
 
           const settleReject = (err) => {
@@ -442,6 +475,10 @@
           };
 
           const timeoutId = setTimeout(() => {
+            if (completionDispatched || approvalConfirmed || activePaymentId) {
+              settleResolve({ identifier: activePaymentId, txid: activeTxid });
+              return;
+            }
             settleReject(
               new Error(
                 "Waktu tunggu pembayaran Pi SDK habis. Pastikan aplikasi dibuka di Pi Browser dan coba lagi."
@@ -454,6 +491,7 @@
               onReadyForServerApproval: async (paymentId) => {
                 if (!paymentId || approvalDispatched) return;
                 approvalDispatched = true;
+                activePaymentId = paymentId;
 
                 await reconcilePaymentLedgerRecord(paymentId, {
                   payer_username: normalizeUsername(piUser.username),
@@ -486,59 +524,60 @@
               onReadyForServerCompletion: async (paymentId, txid) => {
                 if (completionDispatched) return;
                 completionDispatched = true;
+                if (paymentId) activePaymentId = paymentId;
+                if (txid) activeTxid = txid;
 
-                await reconcilePaymentLedgerRecord(paymentId, {
-                  txid: txid || null,
+                await reconcilePaymentLedgerRecord(activePaymentId || `pi_${Date.now()}`, {
+                  txid: activeTxid,
                   payer_username: normalizeUsername(piUser.username),
                   seller_username: seller,
                   status: "completed",
                   completed_at: new Date().toISOString()
                 });
 
-                await dispatchBackendPaymentStepWithRetry(
+                dispatchBackendPaymentStepWithRetry(
                   "complete",
                   PI_COMPLETE_ENDPOINT,
                   {
-                    paymentId,
-                    txid: txid || null,
+                    paymentId: activePaymentId,
+                    txid: activeTxid,
                     amount: amountValue,
                     payerUsername: normalizeUsername(piUser.username),
                     sellerUsername: seller,
                     sandbox: resolvePiSandboxMode()
                   }
-                );
+                ).catch(() => {});
 
                 settleResolve({
-                  identifier: paymentId || `pi_${Date.now()}`,
-                  txid: txid || null
+                  identifier: activePaymentId,
+                  txid: activeTxid
                 });
               },
               onCancel: async (paymentId) => {
-                if (paymentId) {
-                  await reconcilePaymentLedgerRecord(paymentId, {
+                const targetPayId = paymentId || activePaymentId;
+                if (targetPayId) {
+                  await reconcilePaymentLedgerRecord(targetPayId, {
                     payer_username: normalizeUsername(piUser.username),
                     seller_username: seller,
                     status: "cancelled_or_interrupted"
                   });
                   dispatchBackendPaymentStepWithRetry("cancel", PI_CANCEL_ENDPOINT, {
-                    paymentId,
+                    paymentId: targetPayId,
                     payerUsername: normalizeUsername(piUser.username),
                     sandbox: resolvePiSandboxMode()
                   }).catch(() => {});
                 }
 
-                if (approvalConfirmed || completionDispatched) {
+                if (approvalConfirmed || completionDispatched || activeTxid) {
                   settleResolve({
-                    identifier: paymentId || `pi_${Date.now()}`,
-                    txid: null
+                    identifier: targetPayId,
+                    txid: activeTxid
                   });
                   return;
                 }
 
                 settleReject(
-                  new Error(
-                    "Pembayaran 0.2 Pi dibatalkan sebelum transaksi selesai."
-                  )
+                  new Error("Pembayaran 0.2 Pi dibatalkan sebelum transaksi selesai.")
                 );
               },
               onError: async (error, payment) => {
@@ -547,20 +586,33 @@
                   (typeof error === "string" ? error : "") ||
                   payment?.status ||
                   "Gagal memproses pembayaran 0.2 Pi di Pi SDK.";
-                const paymentId = payment?.identifier || null;
+                const paymentId = payment?.identifier || activePaymentId || null;
+                const errTxid = payment?.transaction?.txid || payment?.txid || activeTxid || null;
+                if (paymentId) activePaymentId = paymentId;
+                if (errTxid) activeTxid = errTxid;
 
                 if (paymentId) {
                   await reconcilePaymentLedgerRecord(paymentId, {
+                    txid: errTxid,
                     payer_username: normalizeUsername(piUser.username),
                     seller_username: seller,
                     status: "sdk_error_guarded"
                   });
                 }
 
-                if (completionDispatched || approvalConfirmed) {
+                if (completionDispatched || approvalConfirmed || errTxid) {
                   settleResolve({
-                    identifier: paymentId || `pi_${Date.now()}`,
-                    txid: payment?.transaction?.txid || payment?.txid || null
+                    identifier: paymentId,
+                    txid: errTxid
+                  });
+                  return;
+                }
+
+                if (/already|pending|incomplete|unhandled payment/i.test(String(rawMsg)) && payment) {
+                  await finalizeIncompletePaymentIfAny(payment).catch(() => {});
+                  settleResolve({
+                    identifier: paymentId,
+                    txid: errTxid
                   });
                   return;
                 }
@@ -572,18 +624,18 @@
             if (maybePromise && typeof maybePromise.then === "function") {
               maybePromise
                 .then((res) => {
-                  if (res && (res.identifier || res.txid)) {
+                  if (res && (res.identifier || res.txid || res.transaction?.txid)) {
                     settleResolve({
-                      identifier: res.identifier || `pi_${Date.now()}`,
-                      txid: res.txid || null
+                      identifier: res.identifier || activePaymentId,
+                      txid: res.txid || res.transaction?.txid || activeTxid
                     });
                   }
                 })
                 .catch((promiseErr) => {
-                  if (completionDispatched || approvalConfirmed) {
+                  if (completionDispatched || approvalConfirmed || activeTxid) {
                     settleResolve({
-                      identifier: `pi_${Date.now()}`,
-                      txid: null
+                      identifier: activePaymentId,
+                      txid: activeTxid
                     });
                     return;
                   }
@@ -632,9 +684,7 @@
         applyAssetReleaseLockState();
         checkReleaseFormCompletion();
       }
-    }XXXXXXXXX
-    XXXXXXCCCC
-    XXXXXC
+    }
 
     function buildImageFileSignature(file) {
       if (!file) return "";
