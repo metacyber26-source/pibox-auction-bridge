@@ -1572,6 +1572,19 @@
     }
 
 
+    async function requestSessionFromHostWindows() {
+      try {
+        if (window.opener && window.opener !== window) {
+          window.opener.postMessage({ type: "PIBOX_REQUEST_SESSION", source: "release-asset" }, "*");
+        }
+      } catch (_) {}
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: "PIBOX_REQUEST_SESSION", source: "release-asset" }, "*");
+        }
+      } catch (_) {}
+    }
+
     async function syncSessionFromMainApp(silent = true) {
       const existing = detectCurrentUsername();
       if (existing) {
@@ -1580,24 +1593,43 @@
         return existing;
       }
 
+      requestSessionFromHostWindows();
+
       try {
-        const sdkReady = await waitForPiSdk(silent ? 1800 : 3500);
-        if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== "function") {
-          syncSessionBadgeAndCreator();
-          return "";
-        }
-        initPiSdkSafely();
-        const authPromise = window.Pi.authenticate(["username"], handleIncompletePiPayment);
-        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 2200));
-        const res = await Promise.race([authPromise, timeoutPromise]);
-        const resolved = extractUsernameFromCandidate(res?.user);
-        if (resolved) {
-          currentPiUser = { ...(res.user || {}), username: resolved };
-          persistSessionUsername(resolved);
-          syncSessionBadgeAndCreator();
-          return resolved;
+        const sdkReady = await waitForPiSdk(silent ? 2500 : 4500);
+        if (sdkReady && window.Pi && typeof window.Pi.authenticate === "function") {
+          initPiSdkSafely();
+          const authPromise = window.Pi.authenticate(
+            ["username", "payments"],
+            handleIncompletePiPayment
+          );
+          const timeoutPromise = new Promise((resolve) =>
+            setTimeout(() => resolve(null), silent ? 3200 : 6000)
+          );
+          const res = await Promise.race([authPromise, timeoutPromise]);
+          const resolved = extractUsernameFromCandidate(res?.user) || extractUsernameFromCandidate(res);
+          if (resolved) {
+            const scopes = Array.isArray(res?.scopes) ? res.scopes : [];
+            currentPiUser = {
+              ...(res?.user || {}),
+              username: resolved,
+              hasPaymentsScope: scopes.includes("payments") || Boolean(currentPiUser?.hasPaymentsScope)
+            };
+            persistSessionUsername(resolved);
+            syncSessionBadgeAndCreator();
+            evaluateAdminStatus();
+            return resolved;
+          }
         }
       } catch (_) {}
+
+      const afterSyncUser = detectCurrentUsername();
+      if (afterSyncUser) {
+        currentPiUser = { ...(currentPiUser || {}), username: afterSyncUser };
+        syncSessionBadgeAndCreator();
+        evaluateAdminStatus();
+        return afterSyncUser;
+      }
 
       syncSessionBadgeAndCreator();
       return "";
