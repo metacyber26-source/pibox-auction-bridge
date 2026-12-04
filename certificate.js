@@ -134,9 +134,21 @@ function updateCertificateUI(data) {
     record.seller_username ||
     record.sellerUsername ||
     record.owner ||
-    record.creator ||
     cachedFallback.seller ||
     "-";
+
+  const resolvedCreator = normalizeCreatorHandle(
+    record.creator_handle ||
+      record.creatorHandle ||
+      record.creator_account ||
+      record.creatorAccount ||
+      record.creator ||
+      cachedFallback.creator_handle ||
+      cachedFallback.creator_account ||
+      cachedFallback.creator,
+    resolvedSeller
+  );
+
 
   const resolvedTxId =
     record.hash ||
