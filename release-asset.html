@@ -1159,16 +1159,128 @@
         return;
       }
 
+      async function runSafeEventVisualHook(options = {}) {
+      try {
+        const titleVal = String(options.title ?? document.getElementById("assetTitleInput")?.value ?? "").trim();
+        const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
+        const creatorHandleVal = normalizeCreatorHandleInput(
+          options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
+        );
+        const sellerVal = normalizeUsername(
+          options.sellerUsername ?? document.getElementById("realSellerUsernameInput")?.value ?? ""
+        );
+        const imageFile = options.imageFile ?? document.getElementById("imageFileInput")?.files?.[0] ?? null;
+
+        let visualMatch = null;
+        if (
+          imageFile &&
+          window.EventVerifierCore &&
+          typeof window.EventVerifierCore.verifyEventAsset === "function"
+        ) {
+          visualMatch = await window.EventVerifierCore.verifyEventAsset({
+            imageSource: imageFile,
+            sellerUsername: sellerVal || normalizeUsername(creatorHandleVal),
+            title: titleVal
+          });
+        }
+
+        const matchedCode =
+          visualMatch && visualMatch.matched && visualMatch.decision === "auto_verified"
+            ? String(visualMatch.eventCode || "").trim()
+            : "";
+
+        const evalResult = await evaluateDynamicEventStamp({
+          imageFile,
+          title: titleVal,
+          description: descVal,
+          creatorHandle: creatorHandleVal,
+          sellerUsername: sellerVal
+        });
+
+        const finalStamp =
+          matchedCode ||
+          evalResult?.eventStampCode ||
+          detectEventStampFromText(titleVal, descVal, resolvedEventStampCode);
+
+        if (finalStamp) {
+          resolvedEventStampCode = finalStamp;
+        }
+        if (visualMatch) {
+          resolvedEventMatchMeta = visualMatch;
+        }
+
+        return {
+          matched: Boolean(finalStamp),
+          eventStampCode: finalStamp || "",
+          visualMatch
+        };
+      } catch (_) {
+        const fallbackTitle = String(document.getElementById("assetTitleInput")?.value ?? "").trim();
+        const fallbackDesc = String(document.getElementById("assetDescriptionInput")?.value ?? "").trim();
+        const fallbackStamp = detectEventStampFromText(fallbackTitle, fallbackDesc, resolvedEventStampCode);
+        if (fallbackStamp) {
+          resolvedEventStampCode = fallbackStamp;
+        }
+        return {
+          matched: Boolean(fallbackStamp),
+          eventStampCode: fallbackStamp || "",
+          visualMatch: null
+        };
+      }
+    }
+
+    async function releaseToGalleryOnly() {
+      if (!isAssetReleaseEnabled) {
+        alert("Rilis aset sedang dinonaktifkan oleh admin.");
+        return;
+      }
+
+      if (isSubmittingAsset) return;
+
+      const mainImageFile = document.getElementById("imageFileInput")?.files?.[0];
+      const cachedDraft = readPendingReleaseDraft();
+      const activePaymentId = verifiedPaymentId || cachedDraft?.paymentId || null;
+      const activeTxid = verifiedTxid || cachedDraft?.txid || null;
+
+      if (!hasCompletedServerFee && !activePaymentId) {
+        alert("Selesaikan pembayaran biaya server 0.2 Pi terlebih dahulu!");
+        return;
+      }
+
+      const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
+      if (!isValidCreatorHandle(creatorHandleRaw)) {
+        alert("Format Creator harus diawali '@' (contoh: @namacreator).");
+        document.getElementById("assetCreatorHandleInput")?.focus();
+        return;
+      }
+
+      const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
+      if (!hashCheck.valid) {
+        alert(hashCheck.reason || "Format Kode Ref / Hash tidak valid.");
+        document.getElementById("assetHashInput")?.focus();
+        return;
+      }
+
+      const onchainTimeCheck = syncOnchainTimeValidationUi();
+      if (!onchainTimeCheck.valid) {
+        alert(onchainTimeCheck.reason || "Format On-chain Time harus YYYY-MM-DD HH:mm:ss.");
+        document.getElementById("onchainTimeInput")?.focus();
+        return;
+      }
+
       const titleVal = document.getElementById("assetTitleInput")?.value?.trim() || "";
       const descVal = document.getElementById("assetDescriptionInput")?.value?.trim() || "";
       const sellerVal = document.getElementById("realSellerUsernameInput")?.value?.trim() || "";
-      await evaluateDynamicEventStamp({
+      await runSafeEventVisualHook({
         imageFile: mainImageFile || null,
         title: titleVal,
         description: descVal,
         creatorHandle: creatorHandleRaw,
         sellerUsername: sellerVal
       });
+
+      const draft = buildValidatedAuctionDraft();
+
 
       const draft = buildValidatedAuctionDraft();
 
