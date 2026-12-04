@@ -835,11 +835,173 @@
       return optimizedDataUrl;
     }
 
+    const KNOWN_EVENT_STAMP_RULES = Object.freeze([
+      { code: "Halloween", patterns: [/halloween/i] },
+      { code: "Pi2Day2026", patterns: [/pi\s*2\s*day\s*2026/i, /pi2day2026/i] },
+      { code: "PiDay2026", patterns: [/pi\s*day\s*2026/i, /piday2026/i] }
+    ]);
+
+    let resolvedEventStampCode = "";
+    let resolvedEventMatchMeta = null;
+
+    function normalizeCreatorHandleInput(rawVal) {
+      const cleaned = String(rawVal || "").trim().replace(/\s+/g, "");
+      if (!cleaned) return "";
+      const bare = cleaned.replace(/^@+/, "");
+      return bare ? `@${bare}` : "";
+    }
+
+    function isValidCreatorHandle(rawVal) {
+      const trimmed = String(rawVal || "").trim();
+      if (!trimmed.startsWith("@")) return false;
+      const body = trimmed.slice(1).trim();
+      return /^[A-Za-z0-9._-]{2,38}$/.test(body);
+    }
+
+    function validateAssetHashFormat(rawHash) {
+      const val = String(rawHash || "").trim();
+      if (!val) {
+        return { valid: false, value: "", reason: "Kode Ref / Hash wajib diisi ('-' jika tidak ada)." };
+      }
+      if (val === "-") {
+        return { valid: true, value: "-" };
+      }
+      if (/\s/.test(val) || val.length < 4 || val.length > 128 || !/^[A-Za-z0-9xX:_-]+$/.test(val)) {
+        return {
+          valid: false,
+          value: val,
+          reason: "Format Kode Ref / Hash harus '-' atau kode/hash valid (4-128 karakter tanpa spasi)."
+        };
+      }
+      return { valid: true, value: val };
+    }
+
+    function detectEventStampFromText(titleText, descText, matchedEventCode) {
+      const explicitCode = String(matchedEventCode || "").trim();
+      if (explicitCode) {
+        return explicitCode;
+      }
+
+      const combined = `${String(titleText || "")} ${String(descText || "")}`.trim();
+      if (!combined) return "";
+
+      for (let i = 0; i < KNOWN_EVENT_STAMP_RULES.length; i++) {
+        const rule = KNOWN_EVENT_STAMP_RULES[i];
+        if (rule.patterns.some((re) => re.test(combined))) {
+          return rule.code;
+        }
+      }
+
+      const dynamicEventMatch = combined.match(/\b([A-Za-z]{2,16}(?:Day|Fest|Event|Week|Month|Cup|Edition)\d{2,4})\b/i);
+      if (dynamicEventMatch && dynamicEventMatch[1]) {
+        return dynamicEventMatch[1];
+      }
+
+      return "";
+    }
+
+    async function evaluateDynamicEventStamp(options = {}) {
+      const titleVal = String(options.title ?? document.getElementById("assetTitleInput")?.value ?? "").trim();
+      const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
+      const creatorHandleVal = normalizeCreatorHandleInput(
+        options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
+      );
+      const imageFile = options.imageFile ?? document.getElementById("imageFileInput")?.files?.[0] ?? null;
+
+      let verifierHit = null;
+      try {
+        if (
+          imageFile &&
+          window.EventVerifierCore &&
+          typeof window.EventVerifierCore.verifyEventAsset === "function"
+        ) {
+          verifierHit = await window.EventVerifierCore.verifyEventAsset({
+            imageSource: imageFile,
+            sellerUsername: normalizeUsername(creatorHandleVal || options.sellerUsername || ""),
+            title: titleVal
+          });
+        }
+      } catch (_) {
+        verifierHit = null;
+      }
+
+      const matchedFromIndex =
+        verifierHit && verifierHit.matched && verifierHit.decision === "auto_verified"
+          ? String(verifierHit.eventCode || "").trim()
+          : "";
+
+      const stampCode = detectEventStampFromText(titleVal, descVal, matchedFromIndex);
+      resolvedEventStampCode = stampCode;
+      resolvedEventMatchMeta = verifierHit;
+
+      return {
+        isEvent: Boolean(stampCode),
+        eventStampCode: stampCode,
+        verifierHit
+      };
+    }
+
     function buildValidatedAuctionDraft() {
       const category = document.getElementById("assetCategoryInput")?.value?.trim() || "";
+      const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
       const title = document.getElementById("assetTitleInput")?.value?.trim() || "";
       const description = document.getElementById("assetDescriptionInput")?.value?.trim() || "";
-      const hash = document.getElementById("assetHashInput")?.value?.trim() || "-";
+      const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
+      const onchainTimeCheck = syncOnchainTimeValidationUi();
+      const reservePrice = parseFloat(document.getElementById("reservePriceInput")?.value);
+      const sellerRaw = document.getElementById("realSellerUsernameInput")?.value?.trim() || "";
+      const piboxWallet = document.getElementById("piboxWalletInput")?.value?.trim() || "";
+      const disclaimer = Boolean(document.getElementById("legalDisclaimerCheckbox")?.checked);
+
+      if (
+        !category ||
+        !isValidCreatorHandle(creatorHandleRaw) ||
+        !title ||
+        !description ||
+        !hashCheck.valid ||
+        !onchainTimeCheck.valid ||
+        Number.isNaN(reservePrice) ||
+        reservePrice <= 0 ||
+        !sellerRaw ||
+        !piboxWallet ||
+        !disclaimer
+      ) {
+        return null;
+      }
+
+      const normalizedCreatorHandle = normalizeCreatorHandleInput(creatorHandleRaw);
+      const normalizedSeller = normalizeUsername(sellerRaw);
+      const loggedInUsername = detectCurrentUsername();
+      const creator = loggedInUsername ? `@${loggedInUsername}` : normalizedCreatorHandle;
+      const stampCode = detectEventStampFromText(title, description, resolvedEventStampCode);
+      const durationHours = 24;
+      const nowIso = new Date().toISOString();
+      const calculatedEndsAt = new Date(Date.now() + durationHours * 60 * 60 * 1000).toISOString();
+
+      return {
+        category,
+        creator_handle: normalizedCreatorHandle,
+        title,
+        description,
+        hash: hashCheck.value,
+        onchain_time: onchainTimeCheck.value,
+        onchain_time_iso: onchainTimeCheck.iso,
+        reserve_price: reservePrice,
+        highest_bid: reservePrice,
+        seller: normalizedSeller,
+        creator_account: creator,
+        pibox_wallet: piboxWallet,
+        is_event: Boolean(stampCode),
+        event_badge: stampCode || null,
+        event_stamp_code: stampCode || null,
+        transaction_mode: "p2p",
+        server_fee_pi: SERVER_FEE_AMOUNT,
+        status: "pending",
+        created_at: nowIso,
+        ends_at: calculatedEndsAt
+      };
+    }
+
       const onchainTimeCheck = syncOnchainTimeValidationUi();
       const reservePrice = parseFloat(document.getElementById("reservePriceInput")?.value);
       const sellerRaw = document.getElementById("realSellerUsernameInput")?.value?.trim() || "";
