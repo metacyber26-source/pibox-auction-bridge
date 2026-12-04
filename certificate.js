@@ -344,6 +344,22 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   await loadCertificateData();
+
+  const refreshFromStorage = () => {
+    const latestCached = readCachedAuctionRecord(assetId);
+    if (latestCached) {
+      updateCertificateUI(latestCached);
+    }
+  };
+
+  window.addEventListener("storage", refreshFromStorage);
+  window.addEventListener("focus", refreshFromStorage);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      refreshFromStorage();
+      loadCertificateData().catch(() => {});
+    }
+  });
 });
 
 window.CertificateEngine = {
@@ -363,15 +379,21 @@ function shareWhatsApp() {
   const data = window.currentAuctionData || {};
   const fileId = data.id ? String(data.id).substring(0, 6).toUpperCase() : "NFT-GM";
   const assetTitle = data.title || "Nusantara NFT";
+  const creatorHandle = normalizeCreatorHandle(
+    data.creator_handle || data.creator_account || data.creator,
+    data.seller
+  ) || "-";
   const winnerName = normalizeCertUsername(data.highest_bidder || data.winner || "Pioneer");
   const currentUrl = window.location.href;
 
   const shareText =
     `📜 *Sertifikat Resmi NFT-GM*\n` +
     `🔹 Aset: ${assetTitle}\n` +
+    `🔹 Creator: ${creatorHandle}\n` +
     `🔹 Pemenang: @${winnerName}\n` +
     `🔹 Ref ID: ${fileId}\n\n` +
     `🔗 *Link Sertifikat Resmi:* \n${currentUrl}`;
+
 
   const waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`;
   window.open(waUrl, "_blank", "noopener,noreferrer");
