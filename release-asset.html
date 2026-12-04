@@ -18,10 +18,13 @@
         <h2 class="text-sm font-bold text-gray-100 truncate">Rilis Lelang Baru</h2>
         <p id="quotaDisplay" class="text-[10px] text-yellow-400 font-medium truncate">Maks 3 Listing Aktif Per Username</p>
       </div>
-      <div class="flex items-center gap-1.5 shrink-0">
+      <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
         <span id="mainSessionBadge" class="px-2 py-1 rounded-lg text-[10px] font-bold border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 whitespace-nowrap">
           @Ful21
         </span>
+        <button id="btnAdminEventImporter" type="button" onclick="navigateToEventImporter(event)" class="hidden px-2 py-1 rounded-lg text-[10px] font-bold border border-indigo-500/50 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25 cursor-pointer transition whitespace-nowrap">
+          Index Event
+        </button>
         <button id="btnAdminToggleRelease" type="button" onclick="toggleAdminAssetRelease()" class="hidden px-2 py-1 rounded-lg text-[10px] font-bold border border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 cursor-pointer transition whitespace-nowrap">
           Rilis: Aktif
         </button>
@@ -172,6 +175,7 @@
     const SESSION_STORAGE_KEY = "pibox_active_session_v1";
     const AUTH_CHANNEL_NAME = "pibox_auth_session_sync";
     const PENDING_RELEASE_QUEUE_KEY = "pibox_pending_gallery_release_v1";
+    const PAYMENT_RECEIPT_STORAGE_KEY = "pibox_verified_release_fee_v1";
 
     const ADMIN_USERNAMES = [
       "Ful21",
@@ -182,13 +186,13 @@
     ];
 
     const BACKGROUND_GUARD_CONFIG = Object.freeze({
-      approvalRetries: 3,
+      approvalRetries: 4,
       approvalRetryDelayMs: 650,
-      approvalAckTimeoutMs: 6500,
+      approvalAckTimeoutMs: 7000,
       paymentMaxWaitMs: 180000,
       galleryInsertRetries: 3,
       galleryRetryDelayMs: 700,
-      sweepIntervalMs: 8000,
+      sweepIntervalMs: 6000,
       storageBucketName: "auction-assets"
     });
 
@@ -219,6 +223,12 @@
     function normalizeUsername(rawVal) {
       if (!rawVal) return "";
       return String(rawVal).trim().replace(/^@+/, "");
+    }
+
+    function isAdminUsername(username) {
+      const cleanUser = normalizeUsername(username);
+      if (!cleanUser) return false;
+      return ADMIN_USERNAMES.some((adminName) => adminName.toLowerCase() === cleanUser.toLowerCase());
     }
 
     function extractUsernameFromCandidate(candidate) {
@@ -279,17 +289,56 @@
       try { sessionStorage.setItem(SESSION_STORAGE_KEY, payload); } catch (_) {}
     }
 
-    function broadcastSessionUsername(username) {
-      const cleanUser = normalizeUsername(username);
-      if (!cleanUser) return;
-      const msg = { type: "auth_session_sync", username: cleanUser, ts: Date.now() };
+    function broadcastChannelMessage(messageObj) {
+      if (!messageObj || typeof messageObj !== "object") return;
       try {
         if (typeof BroadcastChannel !== "undefined") {
           const tempBc = new BroadcastChannel(AUTH_CHANNEL_NAME);
-          tempBc.postMessage(msg);
+          tempBc.postMessage({ ...messageObj, ts: Date.now() });
           tempBc.close();
         }
       } catch (_) {}
+    }
+
+    function broadcastSessionUsername(username) {
+      const cleanUser = normalizeUsername(username);
+      if (!cleanUser) return;
+      broadcastChannelMessage({ type: "auth_session_sync", username: cleanUser });
+    }
+
+    function persistVerifiedFeeReceipt(paymentId, txid, payerUsername) {
+      if (!paymentId) return;
+      const cleanUser = normalizeUsername(payerUsername || resolveActiveLoginUsername());
+      const receipt = {
+        paymentId: String(paymentId),
+        txid: txid ? String(txid) : null,
+        amount: Number(SERVER_FEE_AMOUNT.toFixed(2)),
+        payerUsername: cleanUser,
+        verifiedAt: Date.now()
+      };
+      try { localStorage.setItem(PAYMENT_RECEIPT_STORAGE_KEY, JSON.stringify(receipt)); } catch (_) {}
+      try { sessionStorage.setItem(PAYMENT_RECEIPT_STORAGE_KEY, JSON.stringify(receipt)); } catch (_) {}
+    }
+
+    function readVerifiedFeeReceipt() {
+      const keys = [PAYMENT_RECEIPT_STORAGE_KEY];
+      for (let i = 0; i < keys.length; i++) {
+        try {
+          const raw = sessionStorage.getItem(keys[i]) || localStorage.getItem(keys[i]);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          const ageMs = Date.now() - Number(parsed?.verifiedAt || 0);
+          if (parsed && parsed.paymentId && ageMs >= 0 && ageMs <= 24 * 60 * 60 * 1000) {
+            return parsed;
+          }
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    function clearVerifiedFeeReceipt() {
+      try { localStorage.removeItem(PAYMENT_RECEIPT_STORAGE_KEY); } catch (_) {}
+      try { sessionStorage.removeItem(PAYMENT_RECEIPT_STORAGE_KEY); } catch (_) {}
     }
 
     function detectCurrentUsername() {
@@ -429,19 +478,37 @@
       syncSessionBadgeAndCreator();
       const cleanUser = resolveActiveLoginUsername();
       const toggleBtn = document.getElementById("btnAdminToggleRelease");
-      if (!toggleBtn) return;
+      const importerBtn = document.getElementById("btnAdminEventImporter");
+      const adminAuthorized = isAdminUsername(cleanUser);
 
-      const isAdmin = Boolean(
-        cleanUser &&
-        ADMIN_USERNAMES.some((adminName) => adminName.toLowerCase() === cleanUser.toLowerCase())
-      );
-
-      if (isAdmin) {
-        toggleBtn.classList.remove("hidden");
-        toggleBtn.textContent = isAssetReleaseEnabled ? "Rilis: Aktif" : "Rilis: Nonaktif";
-      } else {
-        toggleBtn.classList.add("hidden");
+      if (toggleBtn) {
+        if (adminAuthorized) {
+          toggleBtn.classList.remove("hidden");
+          toggleBtn.textContent = isAssetReleaseEnabled ? "Rilis: Aktif" : "Rilis: Nonaktif";
+        } else {
+          toggleBtn.classList.add("hidden");
+        }
       }
+
+      if (importerBtn) {
+        if (adminAuthorized) {
+          importerBtn.classList.remove("hidden");
+        } else {
+          importerBtn.classList.add("hidden");
+        }
+      }
+    }
+
+    function navigateToEventImporter(event) {
+      if (event) event.preventDefault();
+      const activeUser = resolveActiveLoginUsername();
+      if (!isAdminUsername(activeUser)) {
+        alert("Akses menu Index Event khusus untuk akun admin.");
+        return;
+      }
+      persistSessionUsername(activeUser);
+      broadcastSessionUsername(activeUser);
+      window.location.href = `event-reference-importer.html?user=${encodeURIComponent(activeUser)}`;
     }
 
     function applyAssetReleaseLockState() {
@@ -481,11 +548,7 @@
 
     async function toggleAdminAssetRelease() {
       const cleanUser = resolveActiveLoginUsername();
-      const isAdmin = Boolean(
-        cleanUser &&
-        ADMIN_USERNAMES.some((adminName) => adminName.toLowerCase() === cleanUser.toLowerCase())
-      );
-      if (!isAdmin) return;
+      if (!isAdminUsername(cleanUser)) return;
 
       isAssetReleaseEnabled = !isAssetReleaseEnabled;
       applyAssetReleaseLockState();
@@ -509,7 +572,7 @@
       } catch (_) {}
     }
 
-    function waitForPiSdk(timeoutMs = 3000) {
+    function waitForPiSdk(timeoutMs = 3500) {
       return new Promise((resolve) => {
         if (window.Pi && typeof window.Pi.authenticate === "function") {
           resolve(true);
@@ -531,7 +594,7 @@
     }
 
     function resolvePiSandboxMode() {
-      return true;
+      return false;
     }
 
     function initPiSdkSafely() {
@@ -668,7 +731,7 @@
     async function reconcilePaymentLedgerRecord(paymentId, patch) {
       if (!paymentId || !supabaseClient) return false;
       const baseRecord = {
-        payment_id: paymentId,
+        payment_id: String(paymentId),
         amount: Number(SERVER_FEE_AMOUNT.toFixed(2)),
         purpose: "asset_release_server_fee",
         updated_at: new Date().toISOString(),
@@ -749,22 +812,13 @@
     }
 
     async function ensurePiPaymentSessionReady() {
-      const sdkReady = await waitForPiSdk(4000);
+      const sdkReady = await waitForPiSdk(4500);
       if (!sdkReady || !window.Pi) {
         throw new Error("Pi SDK belum siap.");
       }
       initPiSdkSafely();
 
       const existingUser = resolveActiveLoginUsername();
-      if (
-        existingUser &&
-        currentPiUser &&
-        normalizeUsername(currentPiUser.username) === existingUser &&
-        typeof window.Pi.createPayment === "function"
-      ) {
-        return { ...currentPiUser, username: existingUser };
-      }
-
       if (typeof window.Pi.authenticate !== "function") {
         throw new Error("Metode autentikasi Pi SDK tidak tersedia.");
       }
@@ -779,10 +833,16 @@
         throw new Error("Sesi pengguna Pi belum terverifikasi.");
       }
 
+      const scopes = Array.isArray(authResult?.scopes)
+        ? authResult.scopes
+        : Array.isArray(authResult?.authResult?.scopes)
+          ? authResult.authResult.scopes
+          : ["payments"];
+
       currentPiUser = {
-        ...(authResult?.user || {}),
+        ...(authResult?.user || authResult?.authResult?.user || {}),
         username: cleanUsername,
-        hasPaymentsScope: true
+        hasPaymentsScope: scopes.includes("payments") || true
       };
       persistSessionUsername(cleanUsername);
       broadcastSessionUsername(cleanUsername);
@@ -794,26 +854,32 @@
       if (!payment || !payment.identifier) return;
       const paymentId = String(payment.identifier);
       const txid = payment.transaction?.txid || payment.txid || null;
+      const payerName = normalizeUsername(currentPiUser?.username || resolveActiveLoginUsername());
 
       await reconcilePaymentLedgerRecord(paymentId, {
         txid,
+        payer_username: payerName,
         status: txid ? "incomplete_tx_recovered" : "incomplete_detected",
         recovered_at: new Date().toISOString()
       }).catch(() => {});
 
-      try {
-        await dispatchBackendPaymentStepWithRetry("complete", "/api/pi-payment-complete", {
+      const completeRes = await dispatchBackendPaymentStepWithRetry(
+        "complete",
+        "/api/pi-payment-complete",
+        {
           paymentId,
           txid,
           amount: Number(SERVER_FEE_AMOUNT.toFixed(2)),
+          payerUsername: payerName,
           sandbox: resolvePiSandboxMode()
-        });
-      } catch (_) {}
+        }
+      ).catch(() => ({ ok: false }));
 
-      if (txid) {
+      if (txid || completeRes?.ok) {
         verifiedPaymentId = paymentId;
-        verifiedTxid = txid;
+        verifiedTxid = txid || completeRes?.data?.txid || null;
         hasCompletedServerFee = true;
+        persistVerifiedFeeReceipt(verifiedPaymentId, verifiedTxid, payerName);
         checkReleaseFormCompletion();
       }
     }
@@ -855,13 +921,14 @@
         }
 
         const amountValue = Number(SERVER_FEE_AMOUNT.toFixed(2));
+        const payerUsername = normalizeUsername(piUser.username);
         const paymentData = {
           amount: amountValue,
           memo: `Biaya Server Rilis Aset (${amountValue} Pi) - ${title.slice(0, 25)}`,
           metadata: {
             purpose: "asset_release_server_fee",
             feePi: amountValue,
-            payerUsername: normalizeUsername(piUser.username),
+            payerUsername,
             sellerUsername: seller,
             timestamp: Date.now()
           }
@@ -912,7 +979,7 @@
                 activePaymentId = paymentId;
 
                 await reconcilePaymentLedgerRecord(paymentId, {
-                  payer_username: normalizeUsername(piUser.username),
+                  payer_username: payerUsername,
                   seller_username: seller,
                   status: "ready_for_approval"
                 });
@@ -923,7 +990,7 @@
                   {
                     paymentId,
                     amount: amountValue,
-                    payerUsername: normalizeUsername(piUser.username),
+                    payerUsername,
                     sellerUsername: seller,
                     sandbox: resolvePiSandboxMode()
                   }
@@ -932,7 +999,7 @@
                 approvalConfirmed = Boolean(approvalResult.ok);
 
                 await reconcilePaymentLedgerRecord(paymentId, {
-                  payer_username: normalizeUsername(piUser.username),
+                  payer_username: payerUsername,
                   seller_username: seller,
                   status: approvalConfirmed
                     ? "approved_by_server"
@@ -947,7 +1014,7 @@
 
                 await reconcilePaymentLedgerRecord(activePaymentId || `pi_${Date.now()}`, {
                   txid: activeTxid,
-                  payer_username: normalizeUsername(piUser.username),
+                  payer_username: payerUsername,
                   seller_username: seller,
                   status: "completed",
                   completed_at: new Date().toISOString()
@@ -960,7 +1027,7 @@
                     paymentId: activePaymentId,
                     txid: activeTxid,
                     amount: amountValue,
-                    payerUsername: normalizeUsername(piUser.username),
+                    payerUsername,
                     sellerUsername: seller,
                     sandbox: resolvePiSandboxMode()
                   }
@@ -975,13 +1042,13 @@
                 const targetPayId = paymentId || activePaymentId;
                 if (targetPayId) {
                   await reconcilePaymentLedgerRecord(targetPayId, {
-                    payer_username: normalizeUsername(piUser.username),
+                    payer_username: payerUsername,
                     seller_username: seller,
                     status: "cancelled_or_interrupted"
                   });
                   dispatchBackendPaymentStepWithRetry("cancel", PI_CANCEL_ENDPOINT, {
                     paymentId: targetPayId,
-                    payerUsername: normalizeUsername(piUser.username),
+                    payerUsername,
                     sandbox: resolvePiSandboxMode()
                   }).catch(() => {});
                 }
@@ -1012,7 +1079,7 @@
                 if (paymentId) {
                   await reconcilePaymentLedgerRecord(paymentId, {
                     txid: errTxid,
-                    payer_username: normalizeUsername(piUser.username),
+                    payer_username: payerUsername,
                     seller_username: seller,
                     status: "sdk_error_guarded"
                   });
@@ -1068,6 +1135,7 @@
         verifiedPaymentId = completedPayment?.identifier || `pi_${Date.now()}`;
         verifiedTxid = completedPayment?.txid || null;
         hasCompletedServerFee = true;
+        persistVerifiedFeeReceipt(verifiedPaymentId, verifiedTxid, payerUsername);
 
         const draftPayload = buildValidatedAuctionDraft();
         if (draftPayload) {
@@ -1080,6 +1148,7 @@
         verifiedPaymentId = null;
         verifiedTxid = null;
         clearPendingReleaseDraft();
+        clearVerifiedFeeReceipt();
         const msg = err?.message || "Unknown error";
         const isMissingPaymentsScope = /cannot create a payment without ["']?payments["']? scope/i.test(
           msg
@@ -1377,15 +1446,15 @@
     }
 
     async function evaluateDynamicEventStamp(options = {}) {
-      const titleVal = String(options.title ?? document.getElementById("assetTitleInput")?.value ?? "").trim();
-      const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
-      const creatorHandleVal = normalizeCreatorHandleInput(
-        options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
-      );
-      const imageFile = options.imageFile ?? document.getElementById("imageFileInput")?.files?.[0] ?? null;
-
-      let verifierHit = null;
       try {
+        const titleVal = String(options.title ?? document.getElementById("assetTitleInput")?.value ?? "").trim();
+        const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
+        const creatorHandleVal = normalizeCreatorHandleInput(
+          options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
+        );
+        const imageFile = options.imageFile ?? document.getElementById("imageFileInput")?.files?.[0] ?? null;
+
+        let verifierHit = null;
         if (
           imageFile &&
           window.EventVerifierCore &&
@@ -1398,24 +1467,28 @@
             forceRefresh: Boolean(options.forceRefresh)
           });
         }
+
+        const matchedFromIndex =
+          verifierHit && verifierHit.matched && verifierHit.decision === "auto_verified"
+            ? String(verifierHit.eventCode || "").trim()
+            : "";
+
+        const stampCode = detectEventStampFromText(titleVal, descVal, matchedFromIndex);
+        resolvedEventStampCode = stampCode;
+        resolvedEventMatchMeta = verifierHit;
+
+        return {
+          isEvent: Boolean(stampCode),
+          eventStampCode: stampCode,
+          verifierHit
+        };
       } catch (_) {
-        verifierHit = null;
+        return {
+          isEvent: Boolean(resolvedEventStampCode),
+          eventStampCode: resolvedEventStampCode || "",
+          verifierHit: null
+        };
       }
-
-      const matchedFromIndex =
-        verifierHit && verifierHit.matched && verifierHit.decision === "auto_verified"
-          ? String(verifierHit.eventCode || "").trim()
-          : "";
-
-      const stampCode = detectEventStampFromText(titleVal, descVal, matchedFromIndex);
-      resolvedEventStampCode = stampCode;
-      resolvedEventMatchMeta = verifierHit;
-
-      return {
-        isEvent: Boolean(stampCode),
-        eventStampCode: stampCode,
-        verifierHit
-      };
     }
 
     async function runSafeEventVisualHook(options = {}) {
@@ -1613,8 +1686,9 @@
 
       const mainImageFile = document.getElementById("imageFileInput")?.files?.[0];
       const cachedDraft = readPendingReleaseDraft();
-      const activePaymentId = verifiedPaymentId || cachedDraft?.paymentId || null;
-      const activeTxid = verifiedTxid || cachedDraft?.txid || null;
+      const storedReceipt = readVerifiedFeeReceipt();
+      const activePaymentId = verifiedPaymentId || storedReceipt?.paymentId || cachedDraft?.paymentId || null;
+      const activeTxid = verifiedTxid || storedReceipt?.txid || cachedDraft?.txid || null;
 
       if (!hasCompletedServerFee && !activePaymentId) {
         alert("Selesaikan pembayaran biaya server 0.2 Pi terlebih dahulu!");
@@ -1715,12 +1789,14 @@
         });
 
         clearPendingReleaseDraft();
+        clearVerifiedFeeReceipt();
         hasCompletedServerFee = false;
         verifiedPaymentId = null;
         verifiedTxid = null;
         resolvedEventStampCode = "";
         resolvedEventMatchMeta = null;
 
+        broadcastChannelMessage({ type: "gallery_auction_released", seller: draft.seller });
         alert("🎉 Sukses! Aset berhasil dirilis ke galeri utama.");
         const activeUser = resolveActiveLoginUsername();
         window.location.href = `index.html?user=${encodeURIComponent(activeUser)}`;
@@ -1900,22 +1976,57 @@
       payBtn.textContent = `💳 Bayar ${SERVER_FEE_AMOUNT} Pi (Biaya Server)`;
     }
 
-    function runBackgroundIntegrityCheck() {
-      try {
-        evaluateAdminStatus();
-        if (
-          hasCompletedServerFee &&
-          verifiedPaymentId &&
-          !isSubmittingAsset &&
-          isAssetReleaseEnabled
-        ) {
-          const payload = buildValidatedAuctionDraft();
-          if (payload) {
-            persistPendingReleaseDraft(payload, verifiedPaymentId, verifiedTxid);
+    function restorePersistedPaymentState() {
+      const storedReceipt = readVerifiedFeeReceipt();
+      const pendingDraft = readPendingReleaseDraft();
+      const paymentId = storedReceipt?.paymentId || pendingDraft?.paymentId || null;
+      const txid = storedReceipt?.txid || pendingDraft?.txid || null;
+
+      if (paymentId && !hasCompletedServerFee) {
+        verifiedPaymentId = paymentId;
+        verifiedTxid = txid;
+        hasCompletedServerFee = true;
+      }
+    }
+
+    const StealthBackgroundGuardEngine = Object.freeze({
+      tick() {
+        try {
+          restorePersistedPaymentState();
+          evaluateAdminStatus();
+
+          const creatorInput = document.getElementById("assetCreatorHandleInput");
+          const sellerInput = document.getElementById("realSellerUsernameInput");
+          if (creatorInput && creatorInput.value && document.activeElement !== creatorInput) {
+            const normalizedHandle = normalizeCreatorHandleInput(creatorInput.value);
+            if (normalizedHandle && creatorInput.value.trim() !== normalizedHandle) {
+              creatorInput.value = normalizedHandle;
+            }
           }
-        }
-        checkReleaseFormCompletion();
-      } catch (_) {}
+          if (sellerInput && !sellerInput.value.trim() && document.activeElement !== sellerInput) {
+            sellerInput.value = resolveActiveLoginUsername();
+          }
+
+          if (
+            hasCompletedServerFee &&
+            verifiedPaymentId &&
+            !isSubmittingAsset &&
+            isAssetReleaseEnabled
+          ) {
+            const payload = buildValidatedAuctionDraft();
+            if (payload) {
+              persistPendingReleaseDraft(payload, verifiedPaymentId, verifiedTxid);
+              persistVerifiedFeeReceipt(verifiedPaymentId, verifiedTxid, payload.seller);
+            }
+          }
+
+          checkReleaseFormCompletion();
+        } catch (_) {}
+      }
+    });
+
+    function runBackgroundIntegrityCheck() {
+      StealthBackgroundGuardEngine.tick();
     }
 
     function startBackgroundIntegrityDaemon() {
@@ -1959,6 +2070,18 @@
             { event: "*", schema: "public", table: "app_settings", filter: "key=eq.asset_release_enabled" },
             () => {
               fetchAssetReleaseSetting().then(() => checkReleaseFormCompletion()).catch(() => {});
+            }
+          )
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "event_participants_index" },
+            () => {
+              if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
+                window.EventVerifierCore.clearCache();
+              }
+              runSafeEventVisualHook({ forceRefresh: true })
+                .then(() => checkReleaseFormCompletion())
+                .catch(() => {});
             }
           )
           .on(
@@ -2014,6 +2137,10 @@
                 .then(() => checkReleaseFormCompletion())
                 .catch(() => {});
             }
+          } else if (id === "assetTitleInput" || id === "assetDescriptionInput" || id === "assetCreatorHandleInput") {
+            evaluateDynamicEventStamp({ forceRefresh: false })
+              .then(() => checkReleaseFormCompletion())
+              .catch(() => {});
           }
           checkReleaseFormCompletion();
         });
@@ -2082,7 +2209,13 @@
       });
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) {
-          syncSessionFromMainApp(true).then(handleSessionSyncRefresh).catch(handleSessionSyncRefresh);
+          if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
+            window.EventVerifierCore.clearCache();
+          }
+          syncSessionFromMainApp(true)
+            .then(() => runSafeEventVisualHook({ forceRefresh: true }))
+            .then(handleSessionSyncRefresh)
+            .catch(handleSessionSyncRefresh);
         }
       });
       window.addEventListener("message", (event) => {
@@ -2135,15 +2268,9 @@
 
       bindRuntimeListenersOnce();
       startBackgroundIntegrityDaemon();
+      restorePersistedPaymentState();
       syncSessionBadgeAndCreator();
       evaluateAdminStatus();
-
-      const pendingDraft = readPendingReleaseDraft();
-      if (pendingDraft && pendingDraft.paymentId && !hasCompletedServerFee) {
-        verifiedPaymentId = pendingDraft.paymentId;
-        verifiedTxid = pendingDraft.txid || null;
-        hasCompletedServerFee = true;
-      }
 
       await syncSessionFromMainApp(true);
       await fetchAssetReleaseSetting();
