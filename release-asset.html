@@ -1277,43 +1277,151 @@
       } catch (_) {}
     }
 
+    function extractUsernameFromCandidate(candidate) {
+      if (!candidate) return "";
+      if (typeof candidate === "string") {
+        const raw = candidate.trim();
+        if (!raw) return "";
+        if (raw.startsWith("{") || raw.startsWith("[")) {
+          try {
+            return extractUsernameFromCandidate(JSON.parse(raw));
+          } catch (_) {}
+        }
+        const trimmed = raw.replace(/^@+/, "").trim();
+        if (!trimmed || ["guest", "tamu", "anonymous", "undefined", "null"].includes(trimmed.toLowerCase())) {
+          return "";
+        }
+        return trimmed;
+      }
+      if (typeof candidate === "object") {
+        if (Array.isArray(candidate)) {
+          for (let i = 0; i < candidate.length; i++) {
+            const found = extractUsernameFromCandidate(candidate[i]);
+            if (found) return found;
+          }
+          return "";
+        }
+        const directFields = [
+          candidate.username,
+          candidate.pi_username,
+          candidate.piUsername,
+          candidate.user_name,
+          candidate.userName,
+          candidate.handle,
+          candidate.account,
+          candidate.name
+        ];
+        for (let i = 0; i < directFields.length; i++) {
+          const found = extractUsernameFromCandidate(directFields[i]);
+          if (found) return found;
+        }
+        if (candidate.user) {
+          const foundUser = extractUsernameFromCandidate(candidate.user);
+          if (foundUser) return foundUser;
+        }
+        if (candidate.data) {
+          const foundData = extractUsernameFromCandidate(candidate.data);
+          if (foundData) return foundData;
+        }
+      }
+      return "";
+    }
+
+    function persistSessionUsername(username) {
+      const cleanUser = normalizeUsername(username);
+      if (!cleanUser) return;
+      try {
+        const payload = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
+        localStorage.setItem("pibox_active_session_v1", payload);
+        sessionStorage.setItem("pibox_active_session_v1", payload);
+      } catch (_) {}
+    }
+
     function detectCurrentUsername() {
       try {
         const urlParams = new URLSearchParams(window.location.search || "");
-        const fromQuery = extractUsernameFromCandidate(urlParams.get("user"));
-        if (fromQuery) {
-          persistSessionUsername(fromQuery);
-          return fromQuery;
+        const queryKeys = ["user", "username", "pi_user", "piUsername", "account", "member"];
+        for (let i = 0; i < queryKeys.length; i++) {
+          const fromQuery = extractUsernameFromCandidate(urlParams.get(queryKeys[i]));
+          if (fromQuery) {
+            persistSessionUsername(fromQuery);
+            return fromQuery;
+          }
         }
       } catch (_) {}
 
-      if (typeof currentPiUser !== "undefined" && currentPiUser && currentPiUser.username) {
-        const fromCurrent = extractUsernameFromCandidate(currentPiUser.username);
-        if (fromCurrent) return fromCurrent;
+      if (typeof currentPiUser !== "undefined" && currentPiUser) {
+        const fromCurrent = extractUsernameFromCandidate(currentPiUser);
+        if (fromCurrent) {
+          persistSessionUsername(fromCurrent);
+          return fromCurrent;
+        }
       }
 
-      if (window.authenticatedPiUser && window.authenticatedPiUser.username) {
-        const fromWindow = extractUsernameFromCandidate(window.authenticatedPiUser.username);
-        if (fromWindow) return fromWindow;
+      if (window.authenticatedPiUser) {
+        const fromWindow = extractUsernameFromCandidate(window.authenticatedPiUser);
+        if (fromWindow) {
+          persistSessionUsername(fromWindow);
+          return fromWindow;
+        }
       }
 
-      const storageKeys = ["pibox_active_session_v1", "pibox_saved_verified_accounts"];
-      for (const key of storageKeys) {
+      const priorityKeys = [
+        "pibox_active_session_v1",
+        "pibox_logged_in_user",
+        "pibox_current_user",
+        "pi_user",
+        "pi_username",
+        "pibox_saved_verified_accounts",
+        "pibox_verified_accounts"
+      ];
+
+      for (let i = 0; i < priorityKeys.length; i++) {
+        const key = priorityKeys[i];
         try {
           const raw = localStorage.getItem(key) || sessionStorage.getItem(key);
           if (!raw) continue;
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed[0] && parsed[0].username) {
-            const fromSaved = extractUsernameFromCandidate(parsed[0].username);
-            if (fromSaved) return fromSaved;
+          const found = extractUsernameFromCandidate(raw);
+          if (found) {
+            persistSessionUsername(found);
+            return found;
           }
-          const fromParsed = extractUsernameFromCandidate(parsed);
-          if (fromParsed) return fromParsed;
         } catch (_) {}
       }
 
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (!key) continue;
+          if (/user|session|pi|auth|account|member/i.test(key)) {
+            const found = extractUsernameFromCandidate(localStorage.getItem(key));
+            if (found) {
+              persistSessionUsername(found);
+              return found;
+            }
+          }
+        }
+      } catch (_) {}
+
+      try {
+        const hostCandidates = [window.opener, window.parent].filter((w) => w && w !== window);
+        for (let i = 0; i < hostCandidates.length; i++) {
+          const hostWin = hostCandidates[i];
+          const fromHost =
+            extractUsernameFromCandidate(hostWin.currentPiUser) ||
+            extractUsernameFromCandidate(hostWin.authenticatedPiUser) ||
+            extractUsernameFromCandidate(hostWin.localStorage?.getItem("pibox_active_session_v1")) ||
+            extractUsernameFromCandidate(hostWin.sessionStorage?.getItem("pibox_active_session_v1"));
+          if (fromHost) {
+            persistSessionUsername(fromHost);
+            return fromHost;
+          }
+        }
+      } catch (_) {}
+
       return "";
     }
+
 
     function syncSessionBadgeAndCreator() {
       const cleanUser = detectCurrentUsername();
