@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Event Participants Index Importer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="event-verifier.js"></script>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen p-3 flex flex-col items-center">
+  <div class="w-full max-w-xl bg-gray-900 border border-gray-800 rounded-2xl p-4 space-y-4 shadow-2xl">
+    <div class="flex items-center justify-between border-b border-gray-800 pb-3">
+      <div>
+        <h1 class="text-sm font-bold text-yellow-400 uppercase tracking-wider">Event Participants Index Importer</h1>
+        <p class="text-[11px] text-gray-400">Simpan sidik jari visual &amp; data peserta event ke Supabase secara ringan</p>
+      </div>
+      <a href="index.html" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 px-3 py-1.5 rounded-xl font-bold">Kembali</a>
+    </div>
+
+    <div class="grid grid-cols-2 gap-2.5 text-xs">
+      <div>
+        <label class="block text-gray-300 font-semibold mb-1">Kode Event (Cap)</label>
+        <input id="eventCodeInput" type="text" value="PiDay2026" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-yellow-400 font-mono">
+      </div>
+      <div>
+        <label class="block text-gray-300 font-semibold mb-1">Batch Event</label>
+        <select id="eventBatchInput" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-white">
+          <option value="Event 1">Event 1 (64 peserta)</option>
+          <option value="Event 2">Event 2 (175 peserta)</option>
+          <option value="Event 3" selected>Event 3 (865 peserta)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2.5 text-xs">
+      <p class="font-bold text-emerald-400">1. Tambah Satu Peserta (Dengan Gambar / Thumbnail)</p>
+      <div class="grid grid-cols-2 gap-2">
+        <input id="singleUsernameInput" type="text" placeholder="Username (tanpa @)" class="bg-gray-900 border border-gray-800 rounded-xl p-2 text-white">
+        <input id="singleTitleInput" type="text" placeholder="Judul karya - PiDay2026" class="bg-gray-900 border border-gray-800 rounded-xl p-2 text-white">
+      </div>
+      <input id="singleImageInput" type="file" accept="image/*" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2 text-gray-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-yellow-500 file:text-gray-950 file:font-bold">
+      <button id="btnSaveSingle" type="button" onclick="saveSingleParticipant()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl cursor-pointer">Simpan Peserta ke Index</button>
+    </div>
+
+    <div class="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2.5 text-xs">
+      <p class="font-bold text-indigo-400">2. Impor Massal Teks (1 Baris = username | judul karya | phash_opsional)</p>
+      <textarea id="bulkRowsInput" rows="5" placeholder="parti61 | Sang pangeran - PiDay2026&#10;suwanti77 | Karya Nusantara - PiDay2026" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2.5 text-white font-mono text-[11px]"></textarea>
+      <button id="btnSaveBulk" type="button" onclick="saveBulkParticipants()" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2.5 rounded-xl cursor-pointer">Impor Baris Massal</button>
+    </div>
+
+    <div id="statusLogBox" class="bg-gray-950 border border-gray-800 rounded-xl p-3 text-[11px] font-mono text-gray-300 min-h-[56px]">
+      Siap memproses indeks peserta event.
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
+    const dbClient = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+
+    function setLog(msg, isError = false) {
+      const box = document.getElementById("statusLogBox");
+      if (!box) return;
+      box.className = `bg-gray-950 border rounded-xl p-3 text-[11px] font-mono min-h-[56px] ${
+        isError ? "border-red-500/50 text-red-300" : "border-emerald-500/40 text-emerald-300"
+      }`;
+      box.textContent = msg;
+    }
+
+    function readFileAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function saveSingleParticipant() {
+      try {
+        if (!dbClient) {
+          setLog("Koneksi database belum siap.", true);
+          return;
+        }
+        const eventCode = (document.getElementById("eventCodeInput")?.value || "PiDay2026").trim();
+        const eventBatch = document.getElementById("eventBatchInput")?.value || "Event 3";
+        const creatorUsername = (document.getElementById("singleUsernameInput")?.value || "").trim().replace(/^@/, "");
+        const nftTitle = (document.getElementById("singleTitleInput")?.value || "").trim();
+        const file = document.getElementById("singleImageInput")?.files?.[0];
+
+        if (!creatorUsername || !nftTitle || !file) {
+          setLog("Lengkapi username, judul karya, dan file gambar terlebih dahulu.", true);
+          return;
+        }
+
+        const dataUrl = await readFileAsDataUrl(file);
+        const phash = await window.EventVerifierCore.computeImageHashFromSource(dataUrl);
+
+        if (!phash) {
+          setLog("Gagal menghitung sidik jari visual gambar.", true);
+          return;
+        }
+
+        const { error } = await dbClient.from("event_participants_index").insert([
+          {
+            event_code: eventCode,
+            event_batch: eventBatch,
+            creator_username: creatorUsername,
+            nft_title: nftTitle,
+            image_phash: phash,
+            thumbnail_url: "",
+            verification_status: "indexed"
+          }
+        ]);
+
+        if (error) {
+          setLog("Gagal menyimpan ke index: " + error.message, true);
+          return;
+        }
+
+        window.EventVerifierCore.clearCache();
+        document.getElementById("singleUsernameInput").value = "";
+        document.getElementById("singleTitleInput").value = "";
+        document.getElementById("singleImageInput").value = "";
+        setLog(`Tersimpan: @${creatorUsername} (${nftTitle}) | Hash: ${phash}`);
+      } catch (err) {
+        setLog("Terjadi kesalahan: " + (err?.message || err), true);
+      }
+    }
+
+    async function saveBulkParticipants() {
+      try {
+        if (!dbClient) {
+          setLog("Koneksi database belum siap.", true);
+          return;
+        }
+        const eventCode = (document.getElementById("eventCodeInput")?.value || "PiDay2026").trim();
+        const eventBatch = document.getElementById("eventBatchInput")?.value || "Event 3";
+        const rawText = (document.getElementById("bulkRowsInput")?.value || "").trim();
+
+        if (!rawText) {
+          setLog("Masukkan minimal satu baris data peserta.", true);
+          return;
+        }
+
+        const rows = rawText
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => {
+            const parts = line.split("|").map((p) => p.trim());
+            return {
+              event_code: eventCode,
+              event_batch: eventBatch,
+              creator_username: (parts[0] || "").replace(/^@/, ""),
+              nft_title: parts[1] || "",
+              image_phash: (parts[2] || "").toLowerCase(),
+              thumbnail_url: "",
+              verification_status: "indexed"
+            };
+          })
+          .filter((r) => r.creator_username && r.nft_title);
+
+        if (rows.length === 0) {
+          setLog("Format baris tidak valid. Gunakan: username | judul karya", true);
+          return;
+        }
+
+        const { error } = await dbClient.from("event_participants_index").insert(rows);
+        if (error) {
+          setLog("Gagal impor massal: " + error.message, true);
+          return;
+        }
+
+        window.EventVerifierCore.clearCache();
+        document.getElementById("bulkRowsInput").value = "";
+        setLog(`Berhasil mengimpor ${rows.length} baris peserta ke ${eventCode} (${eventBatch}).`);
+      } catch (err) {
+        setLog("Terjadi kesalahan impor: " + (err?.message || err), true);
+      }
+    }
+  </script>
+</body>
+</html>
