@@ -163,6 +163,7 @@
     const supabaseClient = window.supabase && typeof window.supabase.createClient === "function"
       ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
       : null;
+    window.supabaseClient = supabaseClient;
 
     const SERVER_FEE_AMOUNT = 0.2;
     const MAX_ACTIVE_LISTINGS_PER_USER = 3;
@@ -204,6 +205,8 @@
     let cachedImageFileSignature = "";
     let backgroundGuardTimer = null;
     let sessionPollTimer = null;
+    let authBroadcastChannel = null;
+    let realtimeSyncChannel = null;
     let isAssetReleaseEnabled = true;
     let isPaymentInFlight = false;
     let isSubmittingAsset = false;
@@ -282,9 +285,9 @@
       const msg = { type: "auth_session_sync", username: cleanUser, ts: Date.now() };
       try {
         if (typeof BroadcastChannel !== "undefined") {
-          const bc = new BroadcastChannel(AUTH_CHANNEL_NAME);
-          bc.postMessage(msg);
-          bc.close();
+          const tempBc = new BroadcastChannel(AUTH_CHANNEL_NAME);
+          tempBc.postMessage(msg);
+          tempBc.close();
         }
       } catch (_) {}
     }
@@ -1391,7 +1394,8 @@
           verifierHit = await window.EventVerifierCore.verifyEventAsset({
             imageSource: imageFile,
             sellerUsername: normalizeUsername(creatorHandleVal || options.sellerUsername || ""),
-            title: titleVal
+            title: titleVal,
+            forceRefresh: Boolean(options.forceRefresh)
           });
         }
       } catch (_) {
@@ -1435,7 +1439,8 @@
           visualMatch = await window.EventVerifierCore.verifyEventAsset({
             imageSource: imageFile,
             sellerUsername: sellerVal || normalizeUsername(creatorHandleVal),
-            title: titleVal
+            title: titleVal,
+            forceRefresh: Boolean(options.forceRefresh)
           });
         }
 
@@ -1449,7 +1454,8 @@
           title: titleVal,
           description: descVal,
           creatorHandle: creatorHandleVal,
-          sellerUsername: sellerVal
+          sellerUsername: sellerVal,
+          forceRefresh: Boolean(options.forceRefresh)
         });
 
         const finalStamp =
@@ -1537,6 +1543,11 @@
         is_event: Boolean(stampCode),
         event_badge: stampCode || null,
         event_stamp_code: stampCode || null,
+        event_match_decision: resolvedEventMatchMeta?.decision || null,
+        event_match_distance:
+          typeof resolvedEventMatchMeta?.distance === "number" && resolvedEventMatchMeta.distance < 999
+            ? resolvedEventMatchMeta.distance
+            : null,
         transaction_mode: "p2p",
         server_fee_pi: SERVER_FEE_AMOUNT,
         status: "pending",
@@ -1639,7 +1650,8 @@
         title: titleVal,
         description: descVal,
         creatorHandle: creatorHandleRaw,
-        sellerUsername: sellerVal
+        sellerUsername: sellerVal,
+        forceRefresh: true
       });
 
       const draft = buildValidatedAuctionDraft();
@@ -1706,6 +1718,8 @@
         hasCompletedServerFee = false;
         verifiedPaymentId = null;
         verifiedTxid = null;
+        resolvedEventStampCode = "";
+        resolvedEventMatchMeta = null;
 
         alert("🎉 Sukses! Aset berhasil dirilis ke galeri utama.");
         const activeUser = resolveActiveLoginUsername();
@@ -1913,16 +1927,45 @@
       }, BACKGROUND_GUARD_CONFIG.sweepIntervalMs);
     }
 
+    function cleanupReleaseResources() {
+      if (backgroundGuardTimer) {
+        clearInterval(backgroundGuardTimer);
+        backgroundGuardTimer = null;
+      }
+      if (sessionPollTimer) {
+        clearInterval(sessionPollTimer);
+        sessionPollTimer = null;
+      }
+      if (authBroadcastChannel) {
+        try { authBroadcastChannel.close(); } catch (_) {}
+        authBroadcastChannel = null;
+      }
+      if (realtimeSyncChannel && supabaseClient && typeof supabaseClient.removeChannel === "function") {
+        try { supabaseClient.removeChannel(realtimeSyncChannel); } catch (_) {}
+        realtimeSyncChannel = null;
+      }
+    }
+
     function setupRealtimeSettingSubscription() {
       if (!supabaseClient) return;
       try {
-        supabaseClient
+        if (realtimeSyncChannel && typeof supabaseClient.removeChannel === "function") {
+          supabaseClient.removeChannel(realtimeSyncChannel);
+        }
+        realtimeSyncChannel = supabaseClient
           .channel("public-release-settings-sync")
           .on(
             "postgres_changes",
             { event: "*", schema: "public", table: "app_settings", filter: "key=eq.asset_release_enabled" },
             () => {
               fetchAssetReleaseSetting().then(() => checkReleaseFormCompletion()).catch(() => {});
+            }
+          )
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "auctions" },
+            () => {
+              runBackgroundIntegrityCheck();
             }
           )
           .subscribe();
@@ -2011,9 +2054,18 @@
 
       try {
         if (typeof BroadcastChannel !== "undefined") {
-          const bc = new BroadcastChannel(AUTH_CHANNEL_NAME);
-          bc.onmessage = (ev) => {
+          authBroadcastChannel = new BroadcastChannel(AUTH_CHANNEL_NAME);
+          authBroadcastChannel.onmessage = (ev) => {
             const msg = ev && ev.data ? ev.data : {};
+            if (msg.type === "event_index_updated") {
+              if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
+                window.EventVerifierCore.clearCache();
+              }
+              runSafeEventVisualHook({ forceRefresh: true })
+                .then(() => checkReleaseFormCompletion())
+                .catch(() => {});
+              return;
+            }
             const detected = extractUsernameFromCandidate(msg.username || msg.user);
             if (detected) {
               persistSessionUsername(detected);
@@ -2052,6 +2104,8 @@
           }
         } catch (_) {}
       });
+      window.addEventListener("pagehide", cleanupReleaseResources, { once: true });
+      window.addEventListener("beforeunload", cleanupReleaseResources, { once: true });
 
       let sessionPollAttempts = 0;
       if (sessionPollTimer) clearInterval(sessionPollTimer);
@@ -2063,12 +2117,14 @@
           persistSessionUsername(currentUser);
           handleSessionSyncRefresh();
           clearInterval(sessionPollTimer);
+          sessionPollTimer = null;
           return;
         }
         requestSessionFromHostWindows();
         handleSessionSyncRefresh();
         if (sessionPollAttempts >= 8) {
           clearInterval(sessionPollTimer);
+          sessionPollTimer = null;
         }
       }, 1000);
     }
