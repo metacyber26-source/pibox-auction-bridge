@@ -3072,8 +3072,283 @@
       }
     }
 
-    const : 
-       Ɓified_sync',
+    const BackgroundPaymentWorker = {
+      queue: Promise.resolve(),
+      maxRetries: 3,
+
+      enqueue(taskFn) {
+        this.queue = this.queue.then(async () => {
+          let lastError = null;
+          for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+            try {
+              return await taskFn(attempt);
+            } catch (err) {
+              lastError = err;
+              const rawMsg = String(err?.message || err || '').toLowerCase();
+              const isPermanentStop =
+                rawMsg.includes('insufficient') ||
+                rawMsg.includes('balance') ||
+                rawMsg.includes('saldo') ||
+                rawMsg.includes('cancel') ||
+                rawMsg.includes('batal') ||
+                rawMsg.includes('denied') ||
+                rawMsg.includes('rejected');
+
+              if (isPermanentStop || attempt === this.maxRetries) {
+                throw lastError;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+            }
+          }
+          throw lastError;
+        });
+        return this.queue;
+      },
+
+      runPiPayment(piInstance, paymentPayload, onApprovalHook, onCompletionHook) {
+        return new Promise((resolve, reject) => {
+          let finished = false;
+          const settleSuccess = (data) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            resolve(data);
+          };
+          const settleFailure = (err) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            reject(err);
+          };
+
+          const timer = setTimeout(() => {
+            settleFailure(new Error('Pi SDK payment timeout'));
+          }, 90000);
+
+          try {
+            const callResult = piInstance.createPayment(paymentPayload, {
+              onReadyForServerApproval: async function(paymentId) {
+                if (typeof onApprovalHook === 'function') {
+                  await onApprovalHook(paymentId);
+                }
+              },
+              onReadyForServerCompletion: async function(paymentId, txid) {
+                const finalTx = txid || paymentId || `PI-TX-${Date.now()}`;
+                if (typeof onCompletionHook === 'function') {
+                  await onCompletionHook(paymentId, finalTx);
+                }
+                settleSuccess({
+                  paymentId: paymentId || finalTx,
+                  txid: finalTx,
+                  amount: paymentPayload.amount
+                });
+              },
+              onCancel: function(paymentId) {
+                settleFailure(new Error(`Payment cancelled (${paymentId || 'user'})`));
+              },
+              onError: function(error, payment) {
+                settleFailure(error || payment || new Error('Pi SDK payment failed'));
+              }
+            });
+
+            if (callResult && typeof callResult.then === 'function') {
+              callResult.then((res) => {
+                if (res && (res.txid || res.identifier)) {
+                  settleSuccess({
+                    paymentId: res.identifier || res.txid,
+                    txid: (res.transaction && res.transaction.txid) || res.txid || res.identifier,
+                    amount: paymentPayload.amount
+                  });
+                }
+              }).catch(settleFailure);
+            }
+          } catch (invokeErr) {
+            settleFailure(invokeErr);
+          }
+        });
+      }
+    };
+
+    const HomeCollateralBridge = {
+      targetCollateral: 35,
+      disableAboveCollateral: 35.10,
+      ledgerKey: 'pibox_collateral_ledger_v2',
+      fallbackKey: 'pibox_collateral_ledger_v1',
+      cacheKey: 'pibox_collateral_cache_v1',
+      activeLocks: new Set(),
+      syncTimerId: null,
+      listenersBound: false,
+
+      toExact: function(val) {
+        return PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(val));
+      },
+
+      addExact: function(a, b) {
+        return PiPrecisionMath.add(a, b);
+      },
+
+      readMap: function(storageKey) {
+        try {
+          const raw = localStorage.getItem(storageKey);
+          return raw ? JSON.parse(raw) : {};
+        } catch (_) {
+          return {};
+        }
+      },
+
+      writeLedgerRecord: function(username, record) {
+        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+        if (!cleanUser) return;
+        const k = cleanUser.toLowerCase();
+        [this.ledgerKey, this.fallbackKey, this.cacheKey].forEach((key) => {
+          try {
+            const map = this.readMap(key);
+            map[k] = { ...(map[k] || {}), ...record, username: cleanUser };
+            localStorage.setItem(key, JSON.stringify(map));
+          } catch (_) {}
+        });
+      },
+
+      extractCircleBalances: function(username) {
+        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+        const k = cleanUser.toLowerCase();
+        const v2 = this.readMap(this.ledgerKey)[k] || {};
+        const v1 = this.readMap(this.fallbackKey)[k] || {};
+        const cc = this.readMap(this.cacheKey)[k] || {};
+        const listRec = (typeof buyersList !== 'undefined' && Array.isArray(buyersList))
+          ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === k) || {})
+          : {};
+
+        const greenCircleBuyerBalance = this.toExact(
+          v2.buyer_deposit_balance ??
+          v1.buyer_deposit_balance ??
+          cc.buyer_deposit_balance ??
+          listRec.buyer_deposit_balance ??
+          v2.deposit_balance ??
+          v1.deposit_balance ??
+          cc.deposit_balance ??
+          listRec.deposit_balance ??
+          0
+        );
+
+        const redCircleSellerBalance = this.toExact(
+          v2.seller_deposit_balance ??
+          v1.seller_deposit_balance ??
+          cc.seller_deposit_balance ??
+          listRec.seller_deposit_balance ??
+          0
+        );
+
+        return {
+          greenCircleBuyerBalance,
+          redCircleSellerBalance,
+          manualSellerFlag: Boolean(v2.seller_manual_approved || listRec.seller_manual_approved),
+          manualBuyerFlag: Boolean(v2.buyer_manual_approved || v2.manual_approved || listRec.manual_approved)
+        };
+      },
+
+      getUserCollateralState: function(username) {
+        const circles = this.extractCircleBalances(username);
+        const sellerBal = circles.redCircleSellerBalance;
+        const buyerBal = circles.greenCircleBuyerBalance;
+
+        const sellerDisabled = AuctionRulesEngine.shouldDisableTopupButton(sellerBal);
+        const buyerDisabled = AuctionRulesEngine.shouldDisableTopupButton(buyerBal);
+
+        const sellerNeededPi = AuctionRulesEngine.computeTopupNeeded(sellerBal);
+        const buyerNeededPi = AuctionRulesEngine.computeTopupNeeded(buyerBal);
+
+        return {
+          sellerPaid: sellerDisabled,
+          buyerPaid: buyerDisabled,
+          sellerBalance: sellerBal,
+          buyerBalance: buyerBal,
+          sellerNeededPi,
+          buyerNeededPi,
+          sellerStatus: AuctionRulesEngine.evaluateRoleStatusByBalance(sellerBal, circles.manualSellerFlag, Boolean(IS_TESTNET)),
+          buyerStatus: AuctionRulesEngine.evaluateRoleStatusByBalance(buyerBal, circles.manualBuyerFlag, Boolean(IS_TESTNET))
+        };
+      },
+
+      resolveActiveUsername: function() {
+        if (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) {
+          return authenticatedPiUser.username.trim().replace(/^@/, '');
+        }
+        if (window.authenticatedPiUser && window.authenticatedPiUser.username) {
+          return window.authenticatedPiUser.username.trim().replace(/^@/, '');
+        }
+        try {
+          const savedAccounts = JSON.parse(localStorage.getItem('pibox_saved_verified_accounts') || '[]');
+          if (Array.isArray(savedAccounts) && savedAccounts.length > 0 && savedAccounts[0].username) {
+            return savedAccounts[0].username.toString().trim().replace(/^@/, '');
+          }
+        } catch (_) {}
+        return '';
+      },
+
+      syncRoleButtonState: function(btnEl, baseLabel, balancePi, lockKey) {
+        if (!btnEl) return;
+        if (this.activeLocks.has(lockKey)) return;
+
+        const isOverCap = AuctionRulesEngine.shouldDisableTopupButton(balancePi);
+        const neededPi = AuctionRulesEngine.computeTopupNeeded(balancePi);
+
+        if (isOverCap) {
+          btnEl.disabled = true;
+          btnEl.setAttribute('disabled', 'disabled');
+          btnEl.classList.add('opacity-50', 'cursor-not-allowed');
+          btnEl.classList.remove('cursor-pointer');
+          btnEl.innerHTML = `${baseLabel} · Nonaktif`;
+          return;
+        }
+
+        btnEl.disabled = false;
+        btnEl.removeAttribute('disabled');
+        btnEl.classList.remove('opacity-50', 'cursor-not-allowed');
+        btnEl.classList.add('cursor-pointer');
+        btnEl.style.pointerEvents = 'auto';
+        btnEl.innerHTML = `${baseLabel} (${PiPrecisionMath.formatPi(neededPi)} Pi)`;
+      },
+
+      syncHomeButtonsUI: function() {
+        this.pruneDuplicateCollateralButtons();
+        const sellerBtn = document.querySelector('#homeSellerCollateralBtn, #homeDuplicateSellerCollateralBtn');
+        const buyerBtn = document.querySelector('#homeBuyerCollateralBtn, #homeDuplicateBuyerCollateralBtn');
+        const currentUser = this.resolveActiveUsername();
+
+        if (!currentUser) {
+          this.syncRoleButtonState(sellerBtn, 'Penjual', 0, 'guest|seller');
+          this.syncRoleButtonState(buyerBtn, 'Pembeli', 0, 'guest|buyer');
+          return;
+        }
+
+        const state = this.getUserCollateralState(currentUser);
+        const k = currentUser.toLowerCase();
+        this.syncRoleButtonState(sellerBtn, 'Penjual', state.sellerBalance, `${k}|seller`);
+        this.syncRoleButtonState(buyerBtn, 'Pembeli', state.buyerBalance, `${k}|buyer`);
+      },
+
+      broadcastCollateralSync: function(record) {
+        const payload = {
+          type: 'collateral_role_payment_sync',
+          record: record,
+          ts: Date.now()
+        };
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            ['pibox_collateral_claim_channel', 'pibox_collateral_unified_sync_v1', 'pibox_global_state_sync_v1', 'pibox_live_auction_bus'].forEach((chName) => {
+              const bc = new BroadcastChannel(chName);
+              bc.postMessage(payload);
+              bc.close();
+            });
+          }
+        } catch (_) {}
+
+        if (supabaseClient) {
+          try {
+            supabaseClient.channel('public-cluster-auctions').send({
+              type: 'broadcast',
+              event: 'collateral_unified_sync',
               payload: payload
             });
           } catch (_) {}
@@ -3088,7 +3363,7 @@
         return {
           username,
           role: cleanRole,
-          targetCollateral: this.collateralAmount,
+          targetCollateral: this.targetCollateral,
           currentBalance,
           proposedAmount
         };
@@ -3129,10 +3404,10 @@
         }
 
         const nextSellerBal = cleanRole === 'seller'
-          ? Math.min(this.collateralAmount, this.addExact(currentState.sellerBalance, addedAmount))
+          ? this.addExact(currentState.sellerBalance, addedAmount)
           : currentState.sellerBalance;
         const nextBuyerBal = cleanRole === 'buyer'
-          ? Math.min(this.collateralAmount, this.addExact(currentState.buyerBalance, addedAmount))
+          ? this.addExact(currentState.buyerBalance, addedAmount)
           : currentState.buyerBalance;
         const nextTotalBal = this.addExact(nextSellerBal, nextBuyerBal);
 
@@ -3260,20 +3535,17 @@
       triggerPiSdkTopup: async function(username, roleType, amountPi) {
         const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
         if (!cleanUser) {
-          throw new Error('Username diperlukan sebelum melakukan pembayaran Pi SDK.');
+          throw new Error('Username required for Pi SDK payment');
         }
         const cleanRole = (roleType || '').toString().trim().toLowerCase() === 'seller' ? 'seller' : 'buyer';
-        const cleanAmount = Math.min(
-          this.collateralAmount,
-          PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(amountPi))
-        );
+        const cleanAmount = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(amountPi));
         if (cleanAmount <= 0) {
           return { txId: 'NO-TOPUP-NEEDED', paymentId: '', amount: 0 };
         }
 
         const piInstance = this.resolvePiSdkInstance();
         if (!piInstance || typeof piInstance.createPayment !== 'function') {
-          throw new Error('Pi SDK createPayment tidak tersedia pada lingkungan ini.');
+          throw new Error('Pi SDK createPayment unavailable');
         }
 
         if (typeof piInstance.authenticate === 'function') {
@@ -3284,8 +3556,9 @@
             try {
               const authRes = await piInstance.authenticate(['username', 'payments'], (incompletePayment) => {
                 if (incompletePayment && incompletePayment.identifier && typeof piInstance.createPayment === 'function') {
-                  try {
-                    piInstance.createPayment(
+                  BackgroundPaymentWorker.enqueue(() =>
+                    BackgroundPaymentWorker.runPiPayment(
+                      piInstance,
                       {
                         amount: Number(cleanAmount.toFixed(6)),
                         memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL-${PiPrecisionMath.formatPi(cleanAmount)}PI-@${cleanUser}`,
@@ -3294,18 +3567,36 @@
                           username: cleanUser,
                           role: cleanRole,
                           amount: cleanAmount,
-                          targetCollateral: this.collateralAmount,
+                          targetCollateral: this.targetCollateral,
                           testnet: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
                         }
                       },
-                      {
-                        onReadyForServerApproval: function(paymentId) { return paymentId; },
-                        onReadyForServerCompletion: function() {},
-                        onCancel: function() {},
-                        onError: function() {}
+                      async (paymentId) => {
+                        if (typeof supabaseClient !== 'undefined' && supabaseClient && paymentId) {
+                          try {
+                            await supabaseClient.from('auction_deposits_log').insert([{
+                              username: cleanUser,
+                              amount: cleanAmount,
+                              type: `pi_payment_approval_${cleanRole}`,
+                              memo: `PI_APPROVAL paymentId=${paymentId} role=${cleanRole} amount=${cleanAmount}`
+                            }]);
+                          } catch (_) {}
+                        }
+                      },
+                      async (paymentId, txid) => {
+                        if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+                          try {
+                            await supabaseClient.from('auction_deposits_log').insert([{
+                              username: cleanUser,
+                              amount: cleanAmount,
+                              type: `pi_payment_complete_${cleanRole}`,
+                              memo: `PI_COMPLETE paymentId=${paymentId || ''} txid=${txid} role=${cleanRole} amount=${cleanAmount}`
+                            }]);
+                          } catch (_) {}
+                        }
                       }
-                    );
-                  } catch (_) {}
+                    )
+                  ).catch(() => {});
                 }
               });
               if (authRes && authRes.user && authRes.user.username) {
@@ -3322,92 +3613,48 @@
           ? String(window.authenticatedPiUser.username).trim().replace(/^@+/, '')
           : cleanUser;
 
-        return await new Promise((resolve, reject) => {
-          let settled = false;
-          const finishResolve = (payload) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutId);
-            resolve(payload);
-          };
-          const finishReject = (err) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutId);
-            reject(err);
-          };
-
-          const timeoutId = setTimeout(() => {
-            finishReject(new Error('Pi SDK payment popup timed out.'));
-          }, 90000);
-
-          try {
-            const paymentPromise = piInstance.createPayment(
-              {
-                amount: Number(cleanAmount.toFixed(6)),
-                memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL-${PiPrecisionMath.formatPi(cleanAmount)}PI-@${resolvedPayer}`,
-                metadata: {
-                  username: resolvedPayer,
-                  role: cleanRole,
-                  amount: cleanAmount,
-                  targetCollateral: this.collateralAmount,
-                  formula: '35.00 - collateral_balance',
-                  testnet: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
-                }
-              },
-              {
-                onReadyForServerApproval: async function(paymentId) {
-                  if (typeof supabaseClient !== 'undefined' && supabaseClient && paymentId) {
-                    try {
-                      await supabaseClient.from('auction_deposits_log').insert([{
-                        username: resolvedPayer,
-                        amount: cleanAmount,
-                        type: `pi_payment_approval_${cleanRole}`,
-                        memo: `PI_APPROVAL paymentId=${paymentId} role=${cleanRole} amount=${cleanAmount}`
-                      }]);
-                    } catch (_) {}
-                  }
-                },
-                onReadyForServerCompletion: async function(paymentId, txid) {
-                  const finalTx = txid || paymentId || 'PI-SDK-TX';
-                  if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-                    try {
-                      await supabaseClient.from('auction_deposits_log').insert([{
-                        username: resolvedPayer,
-                        amount: cleanAmount,
-                        type: `pi_payment_complete_${cleanRole}`,
-                        memo: `PI_COMPLETE paymentId=${paymentId || ''} txid=${finalTx} role=${cleanRole} amount=${cleanAmount}`
-                      }]);
-                    } catch (_) {}
-                  }
-                  finishResolve({ paymentId: paymentId || finalTx, txid: finalTx, amount: cleanAmount });
-                },
-                onCancel: function(paymentId) {
-                  finishReject(new Error(`Payment cancelled (${paymentId || 'user'})`));
-                },
-                onError: function(error, payment) {
-                  finishReject(error || payment || new Error('Pi SDK payment error'));
-                }
+        return await BackgroundPaymentWorker.enqueue(() =>
+          BackgroundPaymentWorker.runPiPayment(
+            piInstance,
+            {
+              amount: Number(cleanAmount.toFixed(6)),
+              memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL-${PiPrecisionMath.formatPi(cleanAmount)}PI-@${resolvedPayer}`,
+              metadata: {
+                username: resolvedPayer,
+                role: cleanRole,
+                amount: cleanAmount,
+                targetCollateral: this.targetCollateral,
+                formula: '35.00 - collateral_balance',
+                testnet: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
               }
-            );
-
-            if (paymentPromise && typeof paymentPromise.then === 'function') {
-              paymentPromise.then((res) => {
-                if (res && (res.txid || res.identifier)) {
-                  finishResolve({
-                    paymentId: res.identifier || res.txid,
-                    txid: (res.transaction && res.transaction.txid) || res.txid || res.identifier,
-                    amount: cleanAmount
-                  });
-                }
-              }).catch((promiseErr) => {
-                finishReject(promiseErr);
-              });
+            },
+            async function(paymentId) {
+              if (typeof supabaseClient !== 'undefined' && supabaseClient && paymentId) {
+                try {
+                  await supabaseClient.from('auction_deposits_log').insert([{
+                    username: resolvedPayer,
+                    amount: cleanAmount,
+                    type: `pi_payment_approval_${cleanRole}`,
+                    memo: `PI_APPROVAL paymentId=${paymentId} role=${cleanRole} amount=${cleanAmount}`
+                  }]);
+                } catch (_) {}
+              }
+            },
+            async function(paymentId, txid) {
+              const finalTx = txid || paymentId || 'PI-SDK-TX';
+              if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+                try {
+                  await supabaseClient.from('auction_deposits_log').insert([{
+                    username: resolvedPayer,
+                    amount: cleanAmount,
+                    type: `pi_payment_complete_${cleanRole}`,
+                    memo: `PI_COMPLETE paymentId=${paymentId || ''} txid=${finalTx} role=${cleanRole} amount=${cleanAmount}`
+                  }]);
+                } catch (_) {}
+              }
             }
-          } catch (invokeErr) {
-            finishReject(invokeErr);
-          }
-        });
+          )
+        );
       },
 
       refreshUserCollateralFromDb: async function(username) {
@@ -3489,22 +3736,17 @@
           const refCode = (paymentRes && (paymentRes.txid || paymentRes.txId || paymentRes.paymentId))
             ? String(paymentRes.txid || paymentRes.txId || paymentRes.paymentId)
             : 'PI-SDK';
-          const settledAmount = Math.min(
-            proposal.proposedAmount,
-            (paymentRes && typeof paymentRes.amount === 'number' && paymentRes.amount > 0)
-              ? paymentRes.amount
-              : proposal.proposedAmount
-          );
+          const settledAmount = (paymentRes && typeof paymentRes.amount === 'number' && paymentRes.amount > 0)
+            ? paymentRes.amount
+            : proposal.proposedAmount;
 
           await this.persistSingleCollateralPayment(username, cleanRole, refCode, settledAmount);
         } catch (err) {
           console.error('[CollateralPayment] Failed:', err && err.message ? err.message : err);
         } finally {
           this.activeLocks.delete(lockKey);
-          if (btnEl) {
-            if (prevBtnHtml && btnEl.innerHTML === 'Memproses...') {
-              btnEl.innerHTML = prevBtnHtml;
-            }
+          if (btnEl && prevBtnHtml && btnEl.innerHTML === 'Memproses...') {
+            btnEl.innerHTML = prevBtnHtml;
           }
           this.syncHomeButtonsUI();
         }
@@ -3525,7 +3767,13 @@
         };
 
         forceSync();
-        setInterval(forceSync, 1500);
+        if (this.syncTimerId) {
+          clearInterval(this.syncTimerId);
+        }
+        this.syncTimerId = setInterval(forceSync, 1500);
+
+        if (this.listenersBound) return;
+        this.listenersBound = true;
 
         try {
           if (typeof BroadcastChannel !== 'undefined') {
@@ -3571,10 +3819,7 @@
     document.addEventListener('DOMContentLoaded', () => {
       bindRoleCollateralTriggers();
       HomeCollateralBridge.initSync();
-    });XXXXXXXXXX
-    XXXXX X.  
-      XXXX.    
-      XXXXXXX 
+    });
 
     function openChatRoomPage(room = '', targetUser = '') {
       const currentUser = (authenticatedPiUser && authenticatedPiUser.username)
