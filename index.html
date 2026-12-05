@@ -5139,6 +5139,292 @@
         emailBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
       }
     }
-  </script>
+    <!-- FULL-SCREEN GALLERY ZOOM MODAL -->
+<div id="galleryZoomModal" class="fixed inset-0 bg-black/95 backdrop-blur-md hidden flex-col justify-between p-3 z-[95]" role="dialog" aria-modal="true" aria-label="Full Screen Image Zoom">
+  <div class="flex items-center justify-between bg-gray-950/90 border border-gray-800 rounded-xl px-3 py-2 text-xs z-10">
+    <div class="min-w-0 pr-2">
+      <p id="zoomAssetTitle" class="font-bold text-white truncate">Asset Preview</p>
+      <p id="zoomAssetMeta" class="text-[10px] text-yellow-400 font-mono truncate">100%</p>
+    </div>
+    <div class="flex items-center gap-1.5 flex-shrink-0">
+      <button type="button" onclick="GalleryZoomEngine.adjustZoom(-0.25)" class="bg-gray-800 hover:bg-gray-700 text-white font-bold px-2.5 py-1 rounded-lg cursor-pointer">-</button>
+      <button type="button" onclick="GalleryZoomEngine.resetZoom()" class="bg-gray-800 hover:bg-gray-700 text-yellow-400 font-bold px-2.5 py-1 rounded-lg text-[10px] cursor-pointer">100%</button>
+      <button type="button" onclick="GalleryZoomEngine.adjustZoom(0.25)" class="bg-gray-800 hover:bg-gray-700 text-white font-bold px-2.5 py-1 rounded-lg cursor-pointer">+</button>
+      <button type="button" onclick="GalleryZoomEngine.close()" class="bg-red-600 hover:bg-red-500 text-white font-bold px-3 py-1 rounded-lg cursor-pointer">&times;</button>
+    </div>
+  </div>
+
+  <div id="zoomViewport" class="flex-1 w-full overflow-hidden flex items-center justify-center relative select-none touch-none my-2">
+    <img id="zoomTargetImg" src="" alt="Zoomed Asset" class="w-full max-w-none max-h-[82vh] object-contain transition-transform duration-100 ease-out cursor-grab active:cursor-grabbing">
+  </div>
+
+  <div class="text-center text-[10px] text-gray-400">
+    Scroll / Cubit / Tombol +/- untuk zoom • Seret gambar untuk menggeser
+  </div>
+</div>
+
+<!-- USER SETTLEMENT & FEE BREAKDOWN CARD (PLACE INSIDE #buyerRegistrationPanel) -->
+<div id="userSettlementBreakdownCard" class="bg-gray-950/90 border border-indigo-500/30 rounded-xl p-2.5 text-[10px] space-y-1">
+  <div class="flex items-center justify-between">
+    <span class="font-bold text-cyan-300 uppercase tracking-wider">Rincian Jaminan & Biaya (Akhir Sesi)</span>
+    <span id="settlementSessionStatusTag" class="px-1.5 py-0.5 rounded bg-gray-800 text-gray-300 font-mono text-[9px]">Standby</span>
+  </div>
+  <div class="grid grid-cols-1 gap-0.5 font-mono text-gray-300">
+    <p id="buyerSettlementDetailLine">Pembeli (35 Pi) - Daftar (1 Pi) - Server 1st Bid (0.2 Pi × 0) = <span class="text-emerald-400 font-bold">34.00 Pi</span></p>
+    <p id="sellerSettlementDetailLine">Penjual (35 Pi) - Daftar (1 Pi) = <span class="text-yellow-400 font-bold">34.00 Pi</span></p>
+  </div>
+</div>
+
+<script>
+  const PiLedgerMath = {
+    SCALE: 1000000,
+    toMicro: function(val) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return 0;
+      return Math.round(n * this.SCALE);
+    },
+    fromMicro: function(micro) {
+      return Math.round(Number(micro || 0)) / this.SCALE;
+    },
+    add: function(a, b) {
+      return this.fromMicro(this.toMicro(a) + this.toMicro(b));
+    },
+    sub: function(a, b) {
+      return Math.max(0, this.fromMicro(this.toMicro(a) - this.toMicro(b)));
+    },
+    mul: function(a, count) {
+      const c = Math.max(0, parseInt(count, 10) || 0);
+      return this.fromMicro(this.toMicro(a) * c);
+    },
+    fmt: function(val) {
+      const clean = this.fromMicro(val);
+      return Number.isInteger(clean) ? clean.toFixed(2) : clean.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    }
+  };
+
+  const GalleryZoomEngine = {
+    scale: 1,
+    posX: 0,
+    posY: 0,
+    dragging: false,
+    startX: 0,
+    startY: 0,
+    open: function(src, title = 'Asset', seller = '') {
+      if (!src) return;
+      const modal = document.getElementById('galleryZoomModal');
+      const img = document.getElementById('zoomTargetImg');
+      const titleEl = document.getElementById('zoomAssetTitle');
+      if (!modal || !img) return;
+      img.src = src;
+      if (titleEl) titleEl.innerText = `${title}${seller ? ` (@${seller})` : ''}`;
+      this.resetZoom();
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    },
+    close: function() {
+      const modal = document.getElementById('galleryZoomModal');
+      if (!modal) return;
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    },
+    applyTransform: function() {
+      const img = document.getElementById('zoomTargetImg');
+      const meta = document.getElementById('zoomAssetMeta');
+      if (!img) return;
+      img.style.transform = `translate(${this.posX}px, ${this.posY}px) scale(${this.scale})`;
+      if (meta) meta.innerText = `${Math.round(this.scale * 100)}%`;
+    },
+    adjustZoom: function(delta) {
+      this.scale = Math.min(5, Math.max(1, Number((this.scale + delta).toFixed(2))));
+      if (this.scale === 1) {
+        this.posX = 0;
+        this.posY = 0;
+      }
+      this.applyTransform();
+    },
+    resetZoom: function() {
+      this.scale = 1;
+      this.posX = 0;
+      this.posY = 0;
+      this.applyTransform();
+    },
+    bindEvents: function() {
+      const viewport = document.getElementById('zoomViewport');
+      if (!viewport || viewport.dataset.zoomBound === 'true') return;
+      viewport.dataset.zoomBound = 'true';
+
+      viewport.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        this.adjustZoom(e.deltaY < 0 ? 0.25 : -0.25);
+      }, { passive: false });
+
+      viewport.addEventListener('pointerdown', (e) => {
+        if (this.scale <= 1) return;
+        this.dragging = true;
+        this.startX = e.clientX - this.posX;
+        this.startY = e.clientY - this.posY;
+        viewport.setPointerCapture(e.pointerId);
+      });
+
+      viewport.addEventListener('pointermove', (e) => {
+        if (!this.dragging) return;
+        this.posX = e.clientX - this.startX;
+        this.posY = e.clientY - this.startY;
+        this.applyTransform();
+      });
+
+      viewport.addEventListener('pointerup', () => {
+        this.dragging = false;
+      });
+    }
+  };
+
+  document.addEventListener('DOMContentLoaded', () => GalleryZoomEngine.bindEvents());
+
+  const AuctionEndSettlementEngine = {
+    INITIAL_COLLATERAL: 35,
+    REGISTRATION_FEE: 1,
+    FIRST_BID_SERVER_FEE: 0.2,
+    settledSessions: new Set(),
+
+    getUniqueFirstBidAssetCountForUser: function(username) {
+      const cleanUser = (username || '').toString().trim().replace(/^@+/, '').toLowerCase();
+      if (!cleanUser) return 0;
+      const uniqueAssets = new Set();
+
+      try {
+        const perAssetMap = JSON.parse(localStorage.getItem('pibox_user_asset_bid_map_v1') || '{}');
+        const list = Array.isArray(perAssetMap[cleanUser]) ? perAssetMap[cleanUser] : [];
+        list.forEach(aid => { if (aid) uniqueAssets.add(String(aid)); });
+      } catch (_) {}
+
+      try {
+        const reports = JSON.parse(localStorage.getItem('pibox_asset_bid_reports_v1') || '[]');
+        if (Array.isArray(reports)) {
+          reports.forEach(r => {
+            const u = (r.username || '').toString().trim().replace(/^@+/, '').toLowerCase();
+            if (u === cleanUser && r.auction_id && (parseInt(r.bid_round, 10) || 1) >= 1) {
+              uniqueAssets.add(String(r.auction_id));
+            }
+          });
+        }
+      } catch (_) {}
+
+      return uniqueAssets.size;
+    },
+
+    calculateUserBreakdown: function(username, buyerRecord = null) {
+      const firstBidAssetsCount = this.getUniqueFirstBidAssetCountForUser(username);
+      const buyerServerFeeTotal = PiLedgerMath.mul(this.FIRST_BID_SERVER_FEE, firstBidAssetsCount);
+      const buyerBase = buyerRecord
+        ? Math.max(0, Number(buyerRecord.buyer_deposit_balance ?? buyerRecord.deposit_balance ?? this.INITIAL_COLLATERAL) || 0)
+        : this.INITIAL_COLLATERAL;
+      const sellerBase = buyerRecord
+        ? Math.max(0, Number(buyerRecord.seller_deposit_balance ?? buyerRecord.deposit_balance ?? this.INITIAL_COLLATERAL) || 0)
+        : this.INITIAL_COLLATERAL;
+
+      const buyerDeduction = PiLedgerMath.add(this.REGISTRATION_FEE, buyerServerFeeTotal);
+      const buyerNetRefund = buyerBase > 0 ? PiLedgerMath.sub(buyerBase, buyerDeduction) : 0;
+
+      const sellerDeduction = this.REGISTRATION_FEE;
+      const sellerNetRefund = sellerBase > 0 ? PiLedgerMath.sub(sellerBase, sellerDeduction) : 0;
+
+      return {
+        username: (username || '').toString().trim().replace(/^@+/, ''),
+        firstBidAssetsCount,
+        buyerServerFeeTotal,
+        buyerBase,
+        buyerDeduction,
+        buyerNetRefund,
+        sellerBase,
+        sellerDeduction,
+        sellerNetRefund
+      };
+    },
+
+    renderUserDashboardBreakdown: function() {
+      const activeUser = (window.authenticatedPiUser && window.authenticatedPiUser.username)
+        ? window.authenticatedPiUser.username
+        : (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' ? window.SessionGuard.readSession() : '');
+
+      const buyerRec = Array.isArray(window.buyersList)
+        ? window.buyersList.find(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === String(activeUser || '').toLowerCase())
+        : null;
+
+      const calc = this.calculateUserBreakdown(activeUser, buyerRec);
+      const bLine = document.getElementById('buyerSettlementDetailLine');
+      const sLine = document.getElementById('sellerSettlementDetailLine');
+      const tagEl = document.getElementById('settlementSessionStatusTag');
+
+      if (bLine) {
+        bLine.innerHTML = `Pembeli (${PiLedgerMath.fmt(calc.buyerBase)} Pi) - Daftar (1 Pi) - Server 1st Bid (0.2 Pi × ${calc.firstBidAssetsCount}) = <span class="text-emerald-400 font-bold">${PiLedgerMath.fmt(calc.buyerNetRefund)} Pi</span>`;
+      }
+      if (sLine) {
+        sLine.innerHTML = `Penjual (${PiLedgerMath.fmt(calc.sellerBase)} Pi) - Daftar (1 Pi) = <span class="text-yellow-400 font-bold">${PiLedgerMath.fmt(calc.sellerNetRefund)} Pi</span>`;
+      }
+      if (tagEl) {
+        const isClosed = (typeof currentAuctionStatusCode !== 'undefined' && currentAuctionStatusCode === 4);
+        tagEl.innerText = isClosed ? 'Sesi Berakhir (Tercatat)' : 'Akhir Sesi';
+      }
+
+      try {
+        localStorage.setItem('pibox_user_settlement_summary_v1', JSON.stringify({
+          ...calc,
+          updatedAt: new Date().toISOString()
+        }));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('pibox_settlement_sync_v1');
+          bc.postMessage({ type: 'settlement_updated', data: calc, ts: Date.now() });
+          bc.close();
+        }
+      } catch (_) {}
+    },
+
+    runEndOfSessionSettlement: async function() {
+      if (typeof currentAuctionStatusCode === 'undefined' || currentAuctionStatusCode !== 4) return;
+      const sessionKey = `${auctionScheduleState?.startDate || ''}|${auctionScheduleState?.startHour || ''}|${auctionScheduleState?.instantTimestamp || ''}`;
+      if (!sessionKey || this.settledSessions.has(sessionKey)) return;
+      this.settledSessions.add(sessionKey);
+
+      this.renderUserDashboardBreakdown();
+
+      if (typeof supabaseClient !== 'undefined' && supabaseClient && Array.isArray(window.buyersList)) {
+        for (const row of window.buyersList) {
+          const uname = (row.username || '').toString().trim().replace(/^@+/, '');
+          if (!uname) continue;
+          const calc = this.calculateUserBreakdown(uname, row);
+          try {
+            await supabaseClient
+              .from('buyers')
+              .update({
+                buyer_deposit_balance: calc.buyerNetRefund,
+                seller_deposit_balance: calc.sellerNetRefund,
+                deposit_balance: PiLedgerMath.add(calc.buyerNetRefund, calc.sellerNetRefund),
+                updated_at: new Date().toISOString()
+              })
+              .eq('username', uname);
+
+            if (calc.buyerServerFeeTotal > 0) {
+              await supabaseClient.from('auction_deposits_log').insert([{
+                username: uname,
+                amount: calc.buyerServerFeeTotal,
+                type: 'end_session_server_fee',
+                memo: `Potongan biaya server penawaran ke-1 (${calc.firstBidAssetsCount} aset × 0.2 Pi) saat akhir sesi`
+              }]);
+            }
+          } catch (_) {}
+        }
+      }
+    }
+  };
+
+  window.GalleryZoomEngine = GalleryZoomEngine;
+  window.AuctionEndSettlementEngine = AuctionEndSettlementEngine;
+
+  setInterval(() => {
+    AuctionEndSettlementEngine.renderUserDashboardBreakdown();
+    AuctionEndSettlementEngine.runEndOfSessionSettlement();
+  }, 2000);
+</script>
 </body>
 </html>
