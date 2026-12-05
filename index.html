@@ -1098,13 +1098,31 @@
 
     const SAVED_ACCOUNTS_KEY = 'pibox_saved_verified_accounts';
 
+    function showManualLoginMessage(messageText) {
+      const modal = document.getElementById('semiAutoLoginModal');
+      if (!modal) return;
+      let feedbackEl = document.getElementById('manualLoginFeedbackMessage');
+      if (!feedbackEl) {
+        feedbackEl = document.createElement('p');
+        feedbackEl.id = 'manualLoginFeedbackMessage';
+        feedbackEl.className = 'text-[10px] text-red-400 font-semibold text-center pt-1';
+        const submitBtn = modal.querySelector('button[onclick="processManualLoginSubmit()"]');
+        if (submitBtn && submitBtn.parentElement) {
+          submitBtn.parentElement.appendChild(feedbackEl);
+        }
+      }
+      feedbackEl.innerText = messageText || '';
+    }
+
     function openSemiAutoLoginModal() {
+      showManualLoginMessage('');
       renderSavedAccountsList();
       const modal = document.getElementById('semiAutoLoginModal');
       if (modal) modal.classList.remove('hidden');
     }
 
     function closeSemiAutoLoginModal() {
+      showManualLoginMessage('');
       const modal = document.getElementById('semiAutoLoginModal');
       if (modal) modal.classList.add('hidden');
     }
@@ -1126,12 +1144,13 @@
       }
 
       container.classList.remove('hidden');
-      listEl.innerHTML = savedAccounts.map(acc => {
-        const safeUser = SecureShield.sanitizeStrict(acc.username || '');
-        const safeToken = SecureShield.sanitizeStrict(acc.token || '');
+      listEl.innerHTML = savedAccounts.map((acc) => {
+        const safeUser = SecureShield.sanitizeStrict(normalizeIdentityHandle(acc.username || ''));
+        const safeDigest = SecureShield.sanitizeStrict(acc.credentialDigest || acc.token || '');
+        if (!safeUser) return '';
         return `
           <div class="flex items-center justify-between bg-gray-900 hover:bg-gray-800 border border-emerald-500/30 rounded-xl p-2.5 transition">
-            <button type="button" onclick="quickLoginWithSavedAccount('${safeUser}', '${safeToken}')" class="flex-1 flex items-center gap-2 text-left cursor-pointer">
+            <button type="button" onclick="quickLoginWithSavedAccount('${safeUser}', '${safeDigest}')" class="flex-1 flex items-center gap-2 text-left cursor-pointer">
               <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
               <div>
                 <p class="text-xs font-bold text-white">@${SecureShield.sanitizeHTML(safeUser)}</p>
@@ -1147,90 +1166,111 @@
     }
 
     async function processManualLoginSubmit() {
-      const rawUser = (document.getElementById('manualLoginUsername')?.value || '').trim().replace(/^@/, '');
+      const rawUser = normalizeIdentityHandle(document.getElementById('manualLoginUsername')?.value || '');
       const rawPass = (document.getElementById('manualLoginPassword')?.value || '').trim();
 
-      if (!rawUser || !rawPass) return;
+      if (!rawUser || !rawPass) {
+        showManualLoginMessage('Username dan password wajib diisi.');
+        return;
+      }
+
+      showManualLoginMessage('');
+      const credentialDigest = await hashCredentialDigest(rawPass);
 
       if (typeof supabaseClient !== 'undefined' && supabaseClient) {
         try {
+          const safeUserPattern = escapeSqlLikePattern(rawUser);
           const { data: secRecord, error } = await supabaseClient
             .from('pioneers_security')
-            .select('*')
-            .eq('username', rawUser)
+            .select('username, password_hash')
+            .ilike('username', safeUserPattern)
             .maybeSingle();
 
           if (error) throw error;
 
           if (!secRecord) {
-            const { data: existingPass } = await supabaseClient
-              .from('pioneers_security')
-              .select('*')
-              .eq('password_hash', rawPass)
-              .maybeSingle();
-
-            if (existingPass) return;
-
             const { error: insertErr } = await supabaseClient
               .from('pioneers_security')
-              .insert([{ username: rawUser, password_hash: rawPass }]);
+              .insert([{ username: rawUser, password_hash: credentialDigest }]);
 
             if (insertErr) throw insertErr;
-          } else if (secRecord.password_hash !== rawPass) {
-            return;
+          } else {
+            const storedSecret = String(secRecord.password_hash || '');
+            const matchesCredential = storedSecret === credentialDigest || storedSecret === rawPass;
+            if (!matchesCredential) {
+              showManualLoginMessage('Password tidak sesuai untuk username ini.');
+              return;
+            }
           }
         } catch (err) {
-          console.error("Gagal verifikasi ke server:", err.message);
+          console.error('[Auth] Failed verifying credentials:', err && err.message ? err.message : err);
+          showManualLoginMessage('Gagal memverifikasi akun ke server.');
           return;
         }
       }
 
-      saveAccountToDevice(rawUser, rawPass);
-      finalizeLoginSession(rawUser);
-      closeSemiAutoLoginModal();
+      saveAccountToDevice(rawUser, credentialDigest);
+      if (finalizeLoginSession(rawUser)) {
+        const passEl = document.getElementById('manualLoginPassword');
+        if (passEl) passEl.value = '';
+        closeSemiAutoLoginModal();
+      }
     }
 
-    async function quickLoginWithSavedAccount(username, savedToken) {
-      const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+    async function quickLoginWithSavedAccount(username, savedDigest) {
+      const cleanUser = normalizeIdentityHandle(username);
       if (!cleanUser) return;
-      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-        const { data: secRecord } = await supabaseClient
-          .from('pioneers_security')
-          .select('password_hash')
-          .eq('username', cleanUser)
-          .maybeSingle();
 
-        if (secRecord && secRecord.password_hash !== savedToken) {
-          removeSavedAccount(cleanUser);
-          return;
-        }
+      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+        try {
+          const safeUserPattern = escapeSqlLikePattern(cleanUser);
+          const { data: secRecord } = await supabaseClient
+            .from('pioneers_security')
+            .select('password_hash')
+            .ilike('username', safeUserPattern)
+            .maybeSingle();
+
+          if (secRecord && secRecord.password_hash && savedDigest && secRecord.password_hash !== savedDigest) {
+            removeSavedAccount(cleanUser);
+            showManualLoginMessage('Kredensial akun tersimpan telah berubah. Silakan login ulang.');
+            return;
+          }
+        } catch (_) {}
       }
 
-      finalizeLoginSession(cleanUser);
-      closeSemiAutoLoginModal();
+      if (finalizeLoginSession(cleanUser)) {
+        closeSemiAutoLoginModal();
+      }
     }
 
-    function saveAccountToDevice(username, token) {
+    function saveAccountToDevice(username, credentialDigest) {
+      const cleanUser = normalizeIdentityHandle(username);
+      if (!cleanUser) return;
       let saved = [];
       try {
         saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
       } catch (_) {
         saved = [];
       }
-      saved = saved.filter(item => item.username !== username);
-      saved.unshift({ username, token });
-      localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved));
+      saved = saved.filter((item) => normalizeIdentityHandle(item.username).toLowerCase() !== cleanUser.toLowerCase());
+      saved.unshift({ username: cleanUser, credentialDigest });
+      try {
+        localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved.slice(0, 10)));
+      } catch (_) {}
     }
 
     function removeSavedAccount(username) {
+      const cleanUser = normalizeIdentityHandle(username);
       let saved = [];
       try {
         saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
       } catch (_) {
         saved = [];
       }
-      saved = saved.filter(item => item.username !== username);
-      localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved));
+      saved = saved.filter((item) => normalizeIdentityHandle(item.username).toLowerCase() !== cleanUser.toLowerCase());
+      try {
+        localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved));
+      } catch (_) {}
       renderSavedAccountsList();
     }
 
