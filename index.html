@@ -3796,54 +3796,42 @@
     }
 
     async function submitWithdrawalWithProof() {
-      const username = (authenticatedPiUser && authenticatedPiUser.username) ? authenticatedPiUser.username : '';
-      const wallet = document.getElementById('withdrawalWalletInput')?.value.trim() || '-';
+      const username = (authenticatedPiUser && authenticatedPiUser.username)
+        ? authenticatedPiUser.username.trim().replace(/^@+/, '')
+        : '';
+      const wallet = (document.getElementById('withdrawalWalletInput')?.value || '').trim();
       const proofFile = document.getElementById('withdrawalProofFile')?.files[0];
 
       if (!username) return;
+      if (!wallet || wallet === '-') {
+        alert('Alamat wallet tujuan wajib diisi untuk pengembalian jaminan.');
+        return;
+      }
 
       const processSubmit = async (proofBase64 = '') => {
         if (!supabaseClient) return;
         try {
-          const { data: buyer } = await supabaseClient.from('buyers').select('*').eq('username', username).maybeSingle();
-          const currentBal = buyer ? parseFloat(buyer.deposit_balance || 0) : 0;
-          const refundAmount = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(currentBal));
+          const nowIso = new Date().toISOString();
 
-          if (buyer && currentBal > 0) {
-            await supabaseClient.from('buyers').update({
-              deposit_balance: 0.00,
-              buyer_deposit_balance: 0.00,
-              seller_deposit_balance: 0.00,
-              status: VerificationStandardCore.PENDING,
-              manual_approved: false,
-              seller_manual_approved: false,
-              has_requested_withdrawal: true
-            }).eq('username', username);
-
-            await supabaseClient.from('auction_deposits_log').insert([
-              {
-                username: username,
-                amount: refundAmount,
-                type: 'withdraw',
-                memo: `Penarikan oleh ${username} (Wallet: ${wallet})`
-              }
-            ]);
-          }
+          await supabaseClient
+            .from('buyers')
+            .upsert([{
+              username: username,
+              wallet_address: wallet,
+              has_requested_withdrawal: true,
+              updated_at: nowIso
+            }], { onConflict: 'username' });
 
           if (typeof HomeCollateralBridge !== 'undefined' && HomeCollateralBridge.writeLedgerRecord) {
             HomeCollateralBridge.writeLedgerRecord(username, {
-              buyer_deposit_balance: 0,
-              seller_deposit_balance: 0,
-              deposit_balance: 0,
-              manual_approved: false,
-              buyer_manual_approved: false,
-              seller_manual_approved: false,
-              status: VerificationStandardCore.PENDING
+              wallet_address: wallet,
+              has_requested_withdrawal: true,
+              updated_at: nowIso
             });
           }
 
           const claimSummaryMessage =
-            `KLAIM JAMINAN\n` +
+            `KLAIM PENARIKAN JAMINAN\n` +
             `- Username: @${username}\n` +
             `- PiBox Wallet: ${wallet}`;
 
@@ -3851,15 +3839,15 @@
             sender: username,
             message: claimSummaryMessage,
             room_type: 'claim',
-            receiver: ADMIN_USERNAMES[0] || null,
+            receiver: 'SIREP74',
             image_url: proofBase64,
-            created_at: new Date().toISOString()
+            created_at: nowIso
           }]);
 
           closeWithdrawalProofModal();
-          checkBuyerStatusInDatabase(username);
+          await fetchBuyersList();
           if (typeof renderBuyersTable === 'function') renderBuyersTable();
-          openChatRoomPage('claim');
+          alert(`Wallet pengembalian jaminan (${wallet}) berhasil disimpan.`);
         } catch (e) {
           console.error("Gagal memproses klaim penarikan:", e.message);
         }
@@ -3873,6 +3861,7 @@
         await processSubmit('');
       }
     }
+
 
     function evaluateBuyerVerificationStatus(buyerRecord, adminApprovedOverride = false) {
       if (adminApprovedOverride && IS_TESTNET) {
