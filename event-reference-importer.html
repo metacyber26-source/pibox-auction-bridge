@@ -27,7 +27,7 @@
     <div class="grid grid-cols-2 gap-2.5 text-xs">
       <div>
         <label for="eventCodeInput" class="block font-semibold text-gray-300 mb-1">Kode Event (Cap)</label>
-        <input type="text" id="eventCodeInput" value="PiDay2026" placeholder="Contoh: PiDay2026" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs font-mono text-yellow-400 focus:outline-none focus:border-yellow-500">
+        <input type="text" id="eventCodeInput" value="PiDay2026" placeholder="Contoh: PiDay2026 / Halloween" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs font-mono text-yellow-400 focus:outline-none focus:border-yellow-500">
       </div>
       <div>
         <label for="eventBatchSelect" class="block font-semibold text-gray-300 mb-1">Batch Event</label>
@@ -40,6 +40,18 @@
       </div>
     </div>
 
+    <!-- On-chain Time (Untuk Event Halloween / Tanggal & Jam) -->
+    <div class="bg-gray-950/70 border border-gray-800 rounded-xl p-3 space-y-1.5 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <label for="onchainTimeInput" class="font-semibold text-amber-300">On-chain time (Tanggal &amp; Jam Event)</label>
+        <button type="button" onclick="setDashOnchainTime()" class="text-[10px] px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700 cursor-pointer transition">
+          Isi '-'
+        </button>
+      </div>
+      <input type="text" id="onchainTimeInput" placeholder="Contoh: 2026-10-31 20:00:00 atau '-' " class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2 text-xs font-mono text-yellow-400 focus:outline-none focus:border-yellow-500">
+      <p class="text-[10px] text-gray-400">Gunakan format <span class="font-mono text-gray-200">YYYY-MM-DD HH:mm:ss</span> (atau tanggal &amp; jam) untuk event seperti Halloween.</p>
+    </div>
+
     <!-- 1. Multi-SS Scanner & Single Entry -->
     <div class="bg-gray-950/70 border border-gray-800 rounded-xl p-3 space-y-2.5 text-xs">
       <div class="flex items-center justify-between gap-2">
@@ -48,7 +60,7 @@
 
       <div class="grid grid-cols-2 gap-2">
         <input type="text" id="singleUsernameInput" placeholder="Username (tanpa @)" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
-        <input type="text" id="singleTitleInput" placeholder="Judul karya - PiDay2026" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
+        <input type="text" id="singleTitleInput" placeholder="Judul karya - Event" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
       </div>
 
       <input type="file" id="ssFilesInput" accept="image/*" multiple class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2 text-xs text-gray-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-yellow-500 file:text-gray-950 cursor-pointer">
@@ -62,9 +74,9 @@
 
     <!-- 2. Bulk Text Import -->
     <div class="bg-gray-950/70 border border-gray-800 rounded-xl p-3 space-y-2 text-xs">
-      <label for="bulkTextInput" class="block font-bold text-indigo-300">2. Impor Massal Teks (1 Baris = username | judul karya | phash_opsional)</label>
-      <textarea id="bulkTextInput" rows="4" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs font-mono text-gray-200 focus:outline-none focus:border-indigo-500 resize-none">parti61 | Sang pangeran - PiDay2026
-suwanti77 | Karya Nusantara - PiDay2026</textarea>
+      <label for="bulkTextInput" class="block font-bold text-indigo-300">2. Impor Massal Teks (1 Baris = username | judul karya | onchain_time_opsional | phash_opsional)</label>
+      <textarea id="bulkTextInput" rows="4" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs font-mono text-gray-200 focus:outline-none focus:border-indigo-500 resize-none">parti61 | Sang pangeran - PiDay2026 | -
+suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       <button id="btnBulkImport" type="button" onclick="importBulkLines()" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer transition shadow-lg">
         Impor Baris Massal
       </button>
@@ -87,13 +99,37 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
     const SESSION_STORAGE_KEY = "pibox_active_session_v1";
     const AUTH_CHANNEL_NAME = "pibox_auth_session_sync";
     const LOCAL_INDEX_CACHE_KEY = "pibox_event_participants_index_v1";
+    const INDEX_TABLE_NAME = "event_participants_index";
 
     let extractedCandidates = [];
     let isProcessingScanner = false;
     let isSavingIndex = false;
+    let unsupportedIndexColumns = new Set();
 
     function normalizeUsername(raw) {
       return String(raw || "").trim().replace(/^@+/, "").replace(/\s+/g, "");
+    }
+
+    function setDashOnchainTime() {
+      const el = document.getElementById("onchainTimeInput");
+      if (el) el.value = "-";
+    }
+
+    function normalizeOnchainTimeInput(rawVal) {
+      const val = String(rawVal || "").trim();
+      if (!val || val === "-") {
+        return { raw: "-", iso: null };
+      }
+
+      const isoCandidate = val.includes("T") ? val : val.replace(" ", "T");
+      const parsed = new Date(isoCandidate);
+      const iso = !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : null;
+      return { raw: val, iso };
+    }
+
+    function extractDateTimeFromOcrText(text) {
+      const m = String(text || "").match(/\b(\d{4}[-/]\d{2}[-/]\d{2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)\b/);
+      return m && m[1] ? m[1].replace(/\//g, "-") : "";
     }
 
     function detectActiveUser() {
@@ -196,7 +232,6 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
       const ch = workCanvas.height;
       const imgData = ctx.getImageData(0, 0, cw, ch).data;
 
-      // Scan left-side thumbnail band (x: 5%..28% of width) for high-saturation / high-variance blocks
       const xStart = Math.floor(cw * 0.05);
       const xEnd = Math.floor(cw * 0.28);
       const rowScores = new Float32Array(ch);
@@ -220,7 +255,6 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
         rowScores[y] = count > 0 ? diffSum / count : 0;
       }
 
-      // Smooth row scores
       const smooth = new Float32Array(ch);
       for (let y = 0; y < ch; y++) {
         let s = 0;
@@ -256,7 +290,6 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
         }
       }
 
-      // Merge bands that belong to the same square/rectangular card thumbnail
       const merged = [];
       for (let i = 0; i < bands.length; i++) {
         const b = bands[i];
@@ -268,7 +301,6 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
         }
       }
 
-      // Filter & normalize into full card rows (thumbnail on left + text area on right)
       const cards = [];
       for (let i = 0; i < merged.length; i++) {
         const bh = merged[i].endY - merged[i].startY;
@@ -291,7 +323,6 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
         });
       }
 
-      // Fallback if automatic band detection finds fewer than 2 cards on a tall list SS
       if (cards.length < 2 && h > w * 1.2) {
         const approxRows = 5;
         const topOffset = Math.round(h * 0.14);
@@ -343,7 +374,8 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
         title = `${title} - ${cleanEvent}`;
       }
 
-      return { title, creator };
+      const detectedTime = extractDateTimeFromOcrText(rawOcrText);
+      return { title, creator, onchainTime: detectedTime };
     }
 
     async function runOcrOnCanvas(canvas) {
@@ -364,6 +396,7 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
       if (!files || files.length === 0) return;
       isProcessingScanner = true;
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
+      const formOnchainVal = document.getElementById("onchainTimeInput")?.value?.trim() || "";
       const fileList = Array.from(files);
       const newItems = [];
 
@@ -419,6 +452,7 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
             sourceFile: file.name,
             username: parsed.creator,
             title: parsed.title,
+            onchainTime: formOnchainVal || parsed.onchainTime || "-",
             phash,
             previewUrl: previewDataUrl
           });
@@ -450,7 +484,10 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
           <div class="bg-gray-900 border border-gray-800 rounded-xl p-2 flex items-center gap-2">
             <img src="${item.previewUrl}" alt="Thumb" class="w-11 h-11 rounded-lg object-cover border border-gray-700 shrink-0">
             <div class="flex-1 min-w-0 space-y-1">
-              <input type="text" value="${escapeHtmlAttr(item.username)}" onchange="updateCandidateField(${idx}, 'username', this.value)" placeholder="username creator" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] font-mono text-emerald-300">
+              <div class="grid grid-cols-2 gap-1">
+                <input type="text" value="${escapeHtmlAttr(item.username)}" onchange="updateCandidateField(${idx}, 'username', this.value)" placeholder="username creator" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] font-mono text-emerald-300">
+                <input type="text" value="${escapeHtmlAttr(item.onchainTime || '-')}" onchange="updateCandidateField(${idx}, 'onchainTime', this.value)" placeholder="YYYY-MM-DD HH:mm:ss" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] font-mono text-amber-300">
+              </div>
               <input type="text" value="${escapeHtmlAttr(item.title)}" onchange="updateCandidateField(${idx}, 'title', this.value)" placeholder="Judul karya - Event" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] text-white">
             </div>
             <button type="button" onclick="removeCandidateAt(${idx})" class="text-red-400 hover:text-red-300 text-xs font-bold px-2 py-1 cursor-pointer">&times;</button>
@@ -499,22 +536,85 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
       } catch (_) {}
     }
 
+    function sanitizeRecordForSchema(record) {
+      const out = { ...record };
+      unsupportedIndexColumns.forEach((col) => {
+        delete out[col];
+      });
+      return out;
+    }
+
+    function extractMissingColumnFromError(err) {
+      const msg = String(err?.message || err?.details || "");
+      const m = msg.match(/Could not find the '([a-zA-Z0-9_]+)' column/i);
+      return m && m[1] ? m[1] : "";
+    }
+
     async function persistIndexRecords(records) {
       if (!Array.isArray(records) || records.length === 0) {
         throw new Error("Tidak ada data valid untuk disimpan.");
       }
 
       if (supabaseClient) {
-        const { error } = await supabaseClient
-          .from("event_participants_index")
-          .upsert(records, { onConflict: "username,event_code,title" });
+        const chunkSize = 50;
+        for (let start = 0; start < records.length; start += chunkSize) {
+          let batch = records.slice(start, start + chunkSize).map(sanitizeRecordForSchema);
+          let lastError = null;
+          let savedChunk = false;
 
-        if (error) {
-          const { error: insertErr } = await supabaseClient
-            .from("event_participants_index")
-            .insert(records);
-          if (insertErr) {
-            throw new Error(insertErr.message || error.message || "Gagal menyimpan ke Supabase.");
+          for (let attempt = 0; attempt < 8; attempt++) {
+            const { error } = await supabaseClient
+              .from(INDEX_TABLE_NAME)
+              .upsert(batch, { onConflict: "username,event_code,title" });
+
+            if (!error) {
+              savedChunk = true;
+              break;
+            }
+
+            lastError = error;
+            const missingCol = extractMissingColumnFromError(error);
+            if (missingCol) {
+              unsupportedIndexColumns.add(missingCol);
+              batch = batch.map(sanitizeRecordForSchema);
+              continue;
+            }
+
+            const { error: insertErr } = await supabaseClient
+              .from(INDEX_TABLE_NAME)
+              .insert(batch);
+
+            if (!insertErr) {
+              savedChunk = true;
+              break;
+            }
+
+            lastError = insertErr;
+            const missingColInsert = extractMissingColumnFromError(insertErr);
+            if (missingColInsert) {
+              unsupportedIndexColumns.add(missingColInsert);
+              batch = batch.map(sanitizeRecordForSchema);
+              continue;
+            }
+
+            if (/conflict|unique|duplicate/i.test(String(insertErr.message || ""))) {
+              for (const row of batch) {
+                await supabaseClient
+                  .from(INDEX_TABLE_NAME)
+                  .update(row)
+                  .eq("username", row.username)
+                  .eq("event_code", row.event_code)
+                  .eq("title", row.title);
+              }
+              savedChunk = true;
+              break;
+            }
+
+            break;
+          }
+
+          if (!savedChunk) {
+            throw new Error(lastError?.message || "Gagal menyimpan ke Supabase.");
           }
         }
       }
@@ -526,6 +626,7 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
       if (isSavingIndex || isProcessingScanner) return;
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
       const batchKey = document.getElementById("eventBatchSelect")?.value || "event_3";
+      const defaultOnchain = normalizeOnchainTimeInput(document.getElementById("onchainTimeInput")?.value || "");
       const nowIso = new Date().toISOString();
 
       const recordsToSave = [];
@@ -536,12 +637,15 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
           const u = normalizeUsername(c.username);
           const t = String(c.title || "").trim();
           if (!u || !t) continue;
+          const timeInfo = normalizeOnchainTimeInput(c.onchainTime || defaultOnchain.raw);
           recordsToSave.push({
             username: u,
             creator_handle: `@${u}`,
             title: t,
             event_code: eventCode,
             batch_key: batchKey,
+            onchain_time: timeInfo.raw,
+            onchain_time_iso: timeInfo.iso,
             phash: c.phash || "",
             image_url: c.previewUrl || null,
             updated_at: nowIso
@@ -569,6 +673,8 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
             title: t,
             event_code: eventCode,
             batch_key: batchKey,
+            onchain_time: defaultOnchain.raw,
+            onchain_time_iso: defaultOnchain.iso,
             phash,
             image_url: previewUrl,
             updated_at: nowIso
@@ -609,6 +715,7 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
       const rawText = String(document.getElementById("bulkTextInput")?.value || "");
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
       const batchKey = document.getElementById("eventBatchSelect")?.value || "event_3";
+      const fallbackTime = normalizeOnchainTimeInput(document.getElementById("onchainTimeInput")?.value || "");
       const nowIso = new Date().toISOString();
 
       const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -618,21 +725,31 @@ suwanti77 | Karya Nusantara - PiDay2026</textarea>
         const parts = lines[i].split("|").map((p) => p.trim());
         const u = normalizeUsername(parts[0] || "");
         const t = String(parts[1] || "").trim();
-        const phash = String(parts[2] || "").trim();
         if (!u || !t) continue;
+
+        let rawTime = parts[2] || fallbackTime.raw;
+        let phash = parts[3] || "";
+        if (parts.length === 3 && /^[0-9a-f]{12,64}$/i.test(parts[2])) {
+          phash = parts[2];
+          rawTime = fallbackTime.raw;
+        }
+
+        const timeInfo = normalizeOnchainTimeInput(rawTime);
         records.push({
           username: u,
           creator_handle: `@${u}`,
           title: t,
           event_code: eventCode,
           batch_key: batchKey,
+          onchain_time: timeInfo.raw,
+          onchain_time_iso: timeInfo.iso,
           phash,
           updated_at: nowIso
         });
       }
 
       if (!records.length) {
-        setImporterStatus("Format baris massal belum valid. Gunakan: username | judul karya | phash_opsional", "error");
+        setImporterStatus("Format baris massal belum valid. Gunakan: username | judul karya | onchain_time_opsional | phash_opsional", "error");
         return;
       }
 
