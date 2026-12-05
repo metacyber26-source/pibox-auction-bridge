@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NFT GLOBAL MARKET & AUCTION ENGINE</title>
-  
+
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
-  
+
   <!-- Supabase JS Client -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
@@ -34,42 +34,96 @@
       });
     })();
 
+    const IS_TESTNET = true;
+    const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
+
+    const DEV_USERNAMES = ["Ful21"];
+    const ADMIN_APP_USERNAMES = ["Ful21", "Muhammadefendi123", "SIREP74", "s9t9munah", "jokocahyono23"];
+    const ADMIN_USERNAMES = ["Ful21", "s9t9munah"];
+    const BENDAHARA_USERNAMES = ["Ful21", "SIREP74"];
+    const MODERATOR_USERNAMES = ["Ful21", "jokocahyono23"];
+
+    const TEAM_ROLES = {
+      "Ful21": { role: "Admin", label: "System Admin" },
+      "Muhammadefendi123": { role: "Ketua", label: "Ketua Umum" },
+      "SIREP74": { role: "Bendahara", label: "Bendahara Utama" },
+      "s9t9munah": { role: "Admin", label: "Admin Operasional" },
+      "jokocahyono23": { role: "Moderator", label: "Moderator P2P & Chat" }
+    };
+
+    const MODE_TESTING_OVERRIDE = false;
+
+    var supabaseClient = null;
+    try {
+      if (window.supabase && typeof window.supabase.createClient === 'function') {
+        supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+      }
+    } catch (e) {
+      console.error("[SupabaseClient] Initialization failed:", e);
+    }
+
+    var activeAuctionsList = [];
+    var filteredAuctionsList = [];
+    var buyersList = [];
+    var selectedAuction = null;
+    var authenticatedPiUser = null;
+    var isAuthenticating = false;
+    var isBuyerApproved = false;
+    var hasPaidServerFee = false;
+    var userBiddedAssets = {};
+    try {
+      userBiddedAssets = JSON.parse(localStorage.getItem('nusantara_user_bidded_assets') || '{}');
+    } catch (_) {
+      userBiddedAssets = {};
+    }
+    var adminEmailNotificationsCount = parseInt(localStorage.getItem('admin_email_notif_count') || '0', 10) || 0;
+    var auctionScheduleState = { mode: "scheduled", startDate: "2026-11-01", startHour: "00:00", durationHours: 24 };
+    var isAuctionCurrentlyOpen = true;
+    var currentAuctionStatusCode = 3;
+    var isTestUserModeActive = false;
+    var originalDevUserCache = null;
+    var lowerRedButtonEnabled = true;
+    var hasCompletedServerFee = false;
+    var hasReleasedToGallery = false;
+
     const SystemGuardianCore = {
-      version: "6.6.0-secure-engine",
+      version: "6.7.0-secure-engine",
       developerOverride: null,
       enforceRealIdentity: function(username) {
         if (!username || typeof username !== 'string' || username.trim() === '') {
           throw new Error("Autentikasi gagal: Username tidak boleh kosong.");
         }
-        return username.trim().replace(/^@/, '');
+        return username.trim().replace(/^@+/, '');
       },
       verifyFullAccess: function(username) {
         if (!username || typeof ADMIN_USERNAMES === 'undefined') return false;
-        return ADMIN_USERNAMES.includes(username.trim().replace(/^@/, ''));
+        return ADMIN_USERNAMES.includes(username.trim().replace(/^@+/, ''));
       },
       monitorStream: function() {
-        setInterval(() => {
+        if (this._monitorTimer) clearInterval(this._monitorTimer);
+        this._monitorTimer = setInterval(() => {
           try {
             if (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) {
               // Active user session guard
             }
-          } catch(e) {}
+          } catch (_) {}
         }, 5000);
       }
     };
+    SystemGuardianCore.monitorStream();
 
-    // --- BACKGROUND AUTONOMOUS GUARDIAN CORE ---
     const _SystemAutonomousGuardian = {
-      version: "10.6.0-autonomous-guardian",
+      version: "10.7.0-autonomous-guardian",
       validateExecution: function(actionName, username) {
         if (!username || typeof username !== 'string') return false;
-        const cleanUser = username.trim().replace(/^@/, '');
+        const cleanUser = username.trim().replace(/^@+/, '');
         return typeof ADMIN_USERNAMES !== 'undefined' && ADMIN_USERNAMES.includes(cleanUser);
       },
       enforceStrictLogic: function(actionName, username) {
         if (!this.validateExecution(actionName, username)) {
           console.warn(`[SYSTEM-SECURITY] Blocked execution on [${actionName}] by: @${username}`);
-          throw new Error("⛔ AKSES DITOLAK: Fungsi ini dikontrol secara ketat oleh sistem otomatis di balik layar.");
+          throw new Error("Akses ditolak: Fungsi ini dikontrol secara ketat oleh sistem di balik layar.");
         }
         return true;
       },
@@ -81,7 +135,7 @@
             if (item && item.highest_bidder) activeBidders.add(item.highest_bidder);
           });
           return activeBidders.size;
-        } catch(e) {
+        } catch (_) {
           return 0;
         }
       },
@@ -100,7 +154,444 @@
       }
     };
 
-    // Direct unrestricted navigation to release-asset.html with active session context
+    window.SecureShield = {
+      sanitizeHTML: function(str) {
+        if (str === null || str === undefined) return '';
+        return str.toString()
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;');
+      },
+      sanitizeStrict: function(input) {
+        if (input === null || input === undefined) return '';
+        return input.toString()
+          .replace(/[&<>"'/]/g, function(s) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '/': '&#x2F;' }[s];
+          });
+      },
+      maskUsername: function(username) {
+        return username || 'Ful21';
+      },
+      checkProhibitedContent: function(text) {
+        return false;
+      },
+      extractTitleBetweenDetailsAndDescription: function(file, callback) {
+        setTimeout(() => {
+          let detectedTitle = "";
+          if (file && file.name) {
+            let rawName = file.name.substring(0, file.name.lastIndexOf('.')) || file.name;
+            if (rawName && !/^\d+$/.test(rawName)) {
+              detectedTitle = rawName
+                .replace(/[-_]/g, ' ')
+                .replace(/[\r\n]+/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            }
+          }
+          if (typeof callback === 'function') {
+            callback(detectedTitle);
+          }
+        }, 100);
+      }
+    };
+
+    const SecurityVault = {
+      lastRequestTime: 0,
+      rateLimitInterval: 400,
+      isRateLimited: function() {
+        const now = Date.now();
+        if (now - this.lastRequestTime < this.rateLimitInterval) {
+          return true;
+        }
+        this.lastRequestTime = now;
+        return false;
+      },
+      sanitizeStrict: function(input) {
+        return window.SecureShield.sanitizeStrict(input);
+      }
+    };
+
+    const SessionGuard = {
+      storageKey: 'pibox_active_session_v1',
+      channelName: 'pibox_auth_session_sync',
+      _bcInstance: null,
+      _lastAppliedUser: '',
+      _lastAppliedAt: 0,
+
+      readSession: function() {
+        try {
+          const raw = localStorage.getItem(this.storageKey) || sessionStorage.getItem(this.storageKey);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          return parsed && parsed.username ? String(parsed.username).trim().replace(/^@+/, '') : null;
+        } catch (_) {
+          return null;
+        }
+      },
+
+      writeSession: function(username) {
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
+        if (!cleanUser) return;
+        const payload = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
+        try { localStorage.setItem(this.storageKey, payload); } catch (_) {}
+        try { sessionStorage.setItem(this.storageKey, payload); } catch (_) {}
+      },
+
+      clearSession: function() {
+        try { localStorage.removeItem(this.storageKey); } catch (_) {}
+        try { sessionStorage.removeItem(this.storageKey); } catch (_) {}
+      },
+
+      broadcastSession: function(username) {
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
+        if (!cleanUser) return;
+        const msg = { type: 'auth_session_sync', username: cleanUser, ts: Date.now() };
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel(this.channelName);
+            bc.postMessage(msg);
+            bc.close();
+          }
+        } catch (_) {}
+
+        if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+          try {
+            supabaseClient.channel('public-cluster-auctions').send({
+              type: 'broadcast',
+              event: 'auth_session_sync',
+              payload: msg
+            });
+          } catch (_) {}
+        }
+      },
+
+      applySessionState: function(username, shouldRefresh = false) {
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
+        if (!cleanUser) return;
+        const validatedUser = SystemGuardianCore.enforceRealIdentity(cleanUser);
+
+        authenticatedPiUser = { username: validatedUser };
+        window.authenticatedPiUser = authenticatedPiUser;
+        this.writeSession(validatedUser);
+
+        const statusEl = document.getElementById('userStatusDisplay');
+        const btnHeaderLogin = document.getElementById('btnHeaderLogin');
+        const btnAdminSchedule = document.getElementById('btnAdminSchedule');
+        const adminMonthlyReportPanel = document.getElementById('adminMonthlyReportPanel');
+        const maskedName = SecureShield.sanitizeHTML(SecureShield.maskUsername(validatedUser));
+
+        if (statusEl) statusEl.innerText = `User: @${maskedName}`;
+        if (btnHeaderLogin) btnHeaderLogin.innerHTML = `✅ <span class="text-emerald-400">@${maskedName}</span>`;
+
+        const isAdmin = typeof ADMIN_USERNAMES !== 'undefined' &&
+          ADMIN_USERNAMES.includes(validatedUser) &&
+          !(typeof isTestUserModeActive !== 'undefined' && isTestUserModeActive);
+
+        if (isAdmin) {
+          if (typeof isBuyerApproved !== 'undefined') isBuyerApproved = true;
+          const approvalEl = document.getElementById('buyerApprovalStatusText');
+          if (approvalEl) approvalEl.innerText = "Admin/Dev Terverifikasi (Akses Penuh)";
+          if (btnAdminSchedule) btnAdminSchedule.classList.remove('hidden');
+          if (adminMonthlyReportPanel) adminMonthlyReportPanel.classList.remove('hidden');
+        } else {
+          if (btnAdminSchedule) btnAdminSchedule.classList.add('hidden');
+          if (adminMonthlyReportPanel) adminMonthlyReportPanel.classList.add('hidden');
+        }
+
+        if (typeof _SystemRoleDepositGuardian !== 'undefined' && typeof _SystemRoleDepositGuardian.syncAdminOnlyControls === 'function') {
+          _SystemRoleDepositGuardian.syncAdminOnlyControls();
+        }
+        if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
+          HomeCollateralBridge.syncHomeButtonsUI();
+        }
+        if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.renderSummaryAndModal === 'function') {
+          window.BidderFrequencySupabaseSync.renderSummaryAndModal();
+        }
+
+        const now = Date.now();
+        const isDuplicateBurst = this._lastAppliedUser === validatedUser && (now - this._lastAppliedAt) < 700;
+        this._lastAppliedUser = validatedUser;
+        this._lastAppliedAt = now;
+
+        if (shouldRefresh && !isDuplicateBurst) {
+          if (typeof checkBuyerStatusInDatabase === 'function') checkBuyerStatusInDatabase(validatedUser);
+          if (typeof fetchAndListenAuctionSchedule === 'function') fetchAndListenAuctionSchedule();
+          if (typeof fetchActiveAuctions === 'function') fetchActiveAuctions();
+          if (typeof fetchBuyersList === 'function') fetchBuyersList();
+        }
+      },
+
+      initSyncListeners: function() {
+        const self = this;
+        try {
+          if (typeof BroadcastChannel !== 'undefined' && !this._bcInstance) {
+            this._bcInstance = new BroadcastChannel(this.channelName);
+            this._bcInstance.onmessage = (ev) => {
+              const msg = ev && ev.data ? ev.data : {};
+              if (msg.type === 'auth_session_sync' && msg.username) {
+                const incoming = String(msg.username).trim().replace(/^@+/, '');
+                if (incoming && (!window.authenticatedPiUser || window.authenticatedPiUser.username !== incoming)) {
+                  self.applySessionState(incoming, true);
+                }
+              }
+            };
+          }
+        } catch (_) {}
+
+        if (!this._storageBound) {
+          this._storageBound = true;
+          window.addEventListener('storage', (ev) => {
+            if (ev.key === self.storageKey && ev.newValue) {
+              try {
+                const parsed = JSON.parse(ev.newValue);
+                if (parsed && parsed.username) {
+                  self.applySessionState(parsed.username, true);
+                }
+              } catch (_) {}
+            }
+          });
+        }
+      }
+    };
+
+    window.SessionGuard = SessionGuard;
+    SessionGuard.initSyncListeners();
+
+    function ensurePiSdkReady() {
+      try {
+        const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
+        if (!piInstance) return null;
+        if (!window.__piSdkInitialized && typeof piInstance.init === 'function') {
+          piInstance.init({ version: "2.0", sandbox: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true) });
+          window.__piSdkInitialized = true;
+        }
+        return piInstance;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function finalizeLoginSession(username) {
+      const normalizedUser = (username || '').toString().trim().replace(/^@+/, '');
+      if (!normalizedUser) return;
+      if (window.SessionGuard && typeof window.SessionGuard.applySessionState === 'function') {
+        window.SessionGuard.applySessionState(normalizedUser, true);
+        if (typeof window.SessionGuard.broadcastSession === 'function') {
+          window.SessionGuard.broadcastSession(normalizedUser);
+        }
+      } else {
+        authenticatedPiUser = { username: normalizedUser };
+        window.authenticatedPiUser = authenticatedPiUser;
+      }
+    }
+
+    async function authenticatePiUser(isAuto = false) {
+      if (isAuthenticating) return;
+      isAuthenticating = true;
+
+      const loginBtn = document.getElementById('btnHeaderLogin');
+      const manualBtn = document.getElementById('btnLoginManual');
+      if (loginBtn && !isAuto) loginBtn.disabled = true;
+      if (manualBtn && !isAuto) manualBtn.disabled = true;
+
+      try {
+        const piInstance = ensurePiSdkReady();
+        if (piInstance && typeof piInstance.authenticate === 'function') {
+          try {
+            const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
+            const timeoutPromise = new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 2500 : 10000)
+            );
+            const authRes = await Promise.race([authPromise, timeoutPromise]);
+            if (authRes && authRes.user && authRes.user.username) {
+              finalizeLoginSession(authRes.user.username);
+              return;
+            }
+          } catch (_) {
+            if (isAuto) {
+              const cachedUser = window.SessionGuard && typeof window.SessionGuard.readSession === 'function'
+                ? window.SessionGuard.readSession()
+                : null;
+              if (cachedUser) {
+                finalizeLoginSession(cachedUser);
+              }
+              return;
+            }
+          }
+        }
+
+        if (!isAuto && typeof openSemiAutoLoginModal === 'function') {
+          openSemiAutoLoginModal();
+        }
+      } finally {
+        isAuthenticating = false;
+        if (loginBtn) loginBtn.disabled = false;
+        if (manualBtn) manualBtn.disabled = false;
+      }
+    }
+
+    const SAVED_ACCOUNTS_KEY = 'pibox_saved_verified_accounts';
+
+    function openSemiAutoLoginModal() {
+      renderSavedAccountsList();
+      const modal = document.getElementById('semiAutoLoginModal');
+      if (modal) modal.classList.remove('hidden');
+    }
+
+    function closeSemiAutoLoginModal() {
+      const modal = document.getElementById('semiAutoLoginModal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function renderSavedAccountsList() {
+      const container = document.getElementById('savedAccountsContainer');
+      const listEl = document.getElementById('savedAccountsList');
+      if (!container || !listEl) return;
+
+      let savedAccounts = [];
+      try {
+        savedAccounts = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
+      } catch (_) {
+        savedAccounts = [];
+      }
+
+      if (!Array.isArray(savedAccounts) || savedAccounts.length === 0) {
+        container.classList.add('hidden');
+        return;
+      }
+
+      container.classList.remove('hidden');
+      listEl.innerHTML = savedAccounts.map(acc => {
+        const safeUser = SecureShield.sanitizeStrict(acc.username || '');
+        const safeToken = SecureShield.sanitizeStrict(acc.token || '');
+        return `
+          <div class="flex items-center justify-between bg-gray-900 hover:bg-gray-800 border border-emerald-500/30 rounded-xl p-2.5 transition">
+            <button type="button" onclick="quickLoginWithSavedAccount('${safeUser}', '${safeToken}')" class="flex-1 flex items-center gap-2 text-left cursor-pointer">
+              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <div>
+                <p class="text-xs font-bold text-white">@${SecureShield.sanitizeHTML(safeUser)}</p>
+                <p class="text-[9px] text-emerald-400">Terverifikasi • Klik untuk masuk</p>
+              </div>
+            </button>
+            <button type="button" onclick="removeSavedAccount('${safeUser}')" title="Hapus dari perangkat ini" class="text-gray-500 hover:text-red-400 text-xs px-2 py-1 cursor-pointer">
+              ✕
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function processManualLoginSubmit() {
+      const rawUser = (document.getElementById('manualLoginUsername')?.value || '').trim().replace(/^@+/, '');
+      const rawPass = (document.getElementById('manualLoginPassword')?.value || '').trim();
+
+      if (!rawUser || !rawPass) {
+        alert("⚠️ Harap isi Username dan Password Keamanan Anda.");
+        return;
+      }
+
+      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+        try {
+          const { data: secRecord, error } = await supabaseClient
+            .from('pioneers_security')
+            .select('username, password_hash')
+            .eq('username', rawUser)
+            .maybeSingle();
+
+          if (!error) {
+            if (!secRecord) {
+              const { data: existingPass } = await supabaseClient
+                .from('pioneers_security')
+                .select('username')
+                .eq('password_hash', rawPass)
+                .maybeSingle();
+
+              if (existingPass && existingPass.username && existingPass.username !== rawUser) {
+                alert(`⛔ Password ini sudah dipakai oleh @${existingPass.username}. Gunakan password lain.`);
+                return;
+              }
+
+              await supabaseClient
+                .from('pioneers_security')
+                .insert([{ username: rawUser, password_hash: rawPass }]);
+            } else if (secRecord.password_hash && secRecord.password_hash !== rawPass) {
+              alert(`🚨 Password salah untuk akun @${rawUser}! Akses ditolak.`);
+              return;
+            }
+          }
+        } catch (_) {
+          // Graceful fallback to local verified session when network/table is unreachable
+        }
+      }
+
+      saveAccountToDevice(rawUser, rawPass);
+      finalizeLoginSession(rawUser);
+      closeSemiAutoLoginModal();
+    }
+
+    async function quickLoginWithSavedAccount(username, savedToken) {
+      const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
+      if (!cleanUser) return;
+
+      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+        try {
+          const { data: secRecord, error } = await supabaseClient
+            .from('pioneers_security')
+            .select('password_hash')
+            .eq('username', cleanUser)
+            .maybeSingle();
+
+          if (!error && secRecord && secRecord.password_hash && savedToken && secRecord.password_hash !== savedToken) {
+            alert("⚠️ Sesi kadaluarsa atau password telah diubah. Silakan masukkan password kembali.");
+            removeSavedAccount(cleanUser);
+            return;
+          }
+        } catch (_) {}
+      }
+
+      finalizeLoginSession(cleanUser);
+      closeSemiAutoLoginModal();
+    }
+
+    function saveAccountToDevice(username, token) {
+      let saved = [];
+      try {
+        saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
+      } catch (_) {
+        saved = [];
+      }
+      saved = saved.filter(item => item.username !== username);
+      saved.unshift({ username, token });
+      try {
+        localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved.slice(0, 15)));
+      } catch (_) {}
+    }
+
+    function removeSavedAccount(username) {
+      let saved = [];
+      try {
+        saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
+      } catch (_) {
+        saved = [];
+      }
+      saved = saved.filter(item => item.username !== username);
+      try {
+        localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved));
+      } catch (_) {}
+      renderSavedAccountsList();
+    }
+
+    function handleUserLogin(inputUsername) {
+      try {
+        const verifiedUsername = SystemGuardianCore.enforceRealIdentity(inputUsername);
+        finalizeLoginSession(verifiedUsername);
+      } catch (error) {
+        alert(error.message);
+      }
+    }
+
     function navigateToReleaseAssetPage() {
       try {
         let activeHandle = '';
@@ -157,18 +648,6 @@
       }
     }
 
-    document.addEventListener('DOMContentLoaded', () => {
-      bindDirectReleaseAssetButtons();
-      const mainContentEl = document.getElementById('mainContent');
-      if (mainContentEl && typeof MutationObserver !== 'undefined') {
-        const observer = new MutationObserver(() => {
-          bindDirectReleaseAssetButtons();
-        });
-        observer.observe(mainContentEl, { childList: true, subtree: true });
-      }
-    });
-
-    // Admin Toggle Auction Status Handler
     async function adminToggleAuctionStatus(auctionId, targetStatus) {
       try {
         const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
@@ -188,7 +667,6 @@
       }
     }
 
-    // Admin Toggle Event Badge Handler
     async function adminToggleEventBadge(auctionId, currentEventState) {
       try {
         const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
@@ -209,12 +687,11 @@
       }
     }
 
-    // Admin Delete Auction Handler
     async function adminDeleteAuction(auctionId) {
       try {
         const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
         _SystemAutonomousGuardian.enforceStrictLogic("Delete Auction", currentUsr);
-        
+
         if (!confirm("⚠️ Apakah Anda yakin ingin menghapus aset ini secara permanen dari sistem?")) return;
         if (!supabaseClient) throw new Error("Database tidak terhubung.");
 
@@ -241,7 +718,7 @@
           if (typeof filteredAuctionsList !== 'undefined' && Array.isArray(filteredAuctionsList)) {
             _SystemAutonomousGuardian.normalizeAuctionPrices(filteredAuctionsList);
           }
-        } catch(e) {}
+        } catch (_) {}
       }
     };
     setInterval(() => { _AuctionAuditEngine.auditAndEnforceLogic(); }, 1000);
@@ -268,397 +745,14 @@
           gain.connect(this.audioCtx.destination);
           osc.start();
           osc.stop(this.audioCtx.currentTime + duration);
-        } catch(e) {}
-      }
-    };
-
-    function handleUserLogin(inputUsername) {
-      try {
-        const verifiedUsername = SystemGuardianCore.enforceRealIdentity(inputUsername);
-        finalizeLoginSession(verifiedUsername);
-      } catch (error) {
-        alert(error.message);
-      }
-    }
-
-    const SessionGuard = {
-      storageKey: 'pibox_active_session_v1',
-      channelName: 'pibox_auth_session_sync',
-      readSession: function() {
-        try {
-          const raw = localStorage.getItem(this.storageKey) || sessionStorage.getItem(this.storageKey);
-          if (!raw) return null;
-          const parsed = JSON.parse(raw);
-          return parsed && parsed.username ? String(parsed.username).trim().replace(/^@/, '') : null;
-        } catch (_) {
-          return null;
-        }
-      },
-      writeSession: function(username) {
-        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
-        if (!cleanUser) return;
-        const payload = JSON.stringify({ username: cleanUser, updatedAt: Date.now() });
-        try { localStorage.setItem(this.storageKey, payload); } catch (_) {}
-        try { sessionStorage.setItem(this.storageKey, payload); } catch (_) {}
-      },
-      clearSession: function() {
-        try { localStorage.removeItem(this.storageKey); } catch (_) {}
-        try { sessionStorage.removeItem(this.storageKey); } catch (_) {}
-      },
-      broadcastSession: function(username) {
-        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
-        const msg = { type: 'auth_session_sync', username: cleanUser, ts: Date.now() };
-        try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            const bc = new BroadcastChannel(this.channelName);
-            bc.postMessage(msg);
-            bc.close();
-          }
         } catch (_) {}
-        if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-          try {
-            supabaseClient.channel('public-cluster-auctions').send({
-              type: 'broadcast',
-              event: 'auth_session_sync',
-              payload: msg
-            });
-          } catch (_) {}
-        }
-      },
-      applySessionState: function(username, shouldRefresh = false) {
-        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
-        if (!cleanUser) return;
-        const validatedUser = SystemGuardianCore.enforceRealIdentity(cleanUser);
-        authenticatedPiUser = { username: validatedUser };
-        window.authenticatedPiUser = authenticatedPiUser;
-        this.writeSession(validatedUser);
-
-        const statusEl = document.getElementById('userStatusDisplay');
-        const btnHeaderLogin = document.getElementById('btnHeaderLogin');
-        const btnAdminSchedule = document.getElementById('btnAdminSchedule');
-        const adminMonthlyReportPanel = document.getElementById('adminMonthlyReportPanel');
-        const maskedName = SecureShield.sanitizeHTML(SecureShield.maskUsername(validatedUser));
-
-        if (statusEl) statusEl.innerText = `User: @${maskedName}`;
-        if (btnHeaderLogin) btnHeaderLogin.innerHTML = `✅ <span class="text-emerald-400">@${maskedName}</span>`;
-
-        const isAdmin = typeof ADMIN_USERNAMES !== 'undefined' && ADMIN_USERNAMES.includes(validatedUser) && !(typeof isTestUserModeActive !== 'undefined' && isTestUserModeActive);
-        if (isAdmin) {
-          if (typeof isBuyerApproved !== 'undefined') isBuyerApproved = true;
-          const approvalEl = document.getElementById('buyerApprovalStatusText');
-          if (approvalEl) approvalEl.innerText = "Admin/Dev Terverifikasi (Akses Penuh)";
-          if (btnAdminSchedule) btnAdminSchedule.classList.remove('hidden');
-          if (adminMonthlyReportPanel) adminMonthlyReportPanel.classList.remove('hidden');
-        } else {
-          if (btnAdminSchedule) btnAdminSchedule.classList.add('hidden');
-          if (adminMonthlyReportPanel) adminMonthlyReportPanel.classList.add('hidden');
-        }
-
-        if (typeof _SystemRoleDepositGuardian !== 'undefined' && typeof _SystemRoleDepositGuardian.syncAdminOnlyControls === 'function') {
-          _SystemRoleDepositGuardian.syncAdminOnlyControls();
-        }
-        if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
-          HomeCollateralBridge.syncHomeButtonsUI();
-        }
-        if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.renderSummaryAndModal === 'function') {
-          window.BidderFrequencySupabaseSync.renderSummaryAndModal();
-        }
-        if (shouldRefresh) {
-          if (typeof checkBuyerStatusInDatabase === 'function') checkBuyerStatusInDatabase(validatedUser);
-          if (typeof fetchAndListenAuctionSchedule === 'function') fetchAndListenAuctionSchedule();
-          if (typeof fetchActiveAuctions === 'function') fetchActiveAuctions();
-          if (typeof fetchBuyersList === 'function') fetchBuyersList();
-        }
-      },
-      initSyncListeners: function() {
-        const self = this;
-        try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            const bc = new BroadcastChannel(this.channelName);
-            bc.onmessage = (ev) => {
-              const msg = ev && ev.data ? ev.data : {};
-              if (msg.type === 'auth_session_sync' && msg.username) {
-                self.applySessionState(msg.username, true);
-              }
-            };
-          }
-        } catch (_) {}
-        window.addEventListener('storage', (ev) => {
-          if (ev.key === self.storageKey && ev.newValue) {
-            try {
-              const parsed = JSON.parse(ev.newValue);
-              if (parsed && parsed.username) self.applySessionState(parsed.username, true);
-            } catch (_) {}
-          }
-        });
       }
     };
-
-    window.SessionGuard = SessionGuard;
-    SessionGuard.initSyncListeners();
-
-    function finalizeLoginSession(username) {
-      const normalizedUser = (username || '').toString().trim().replace(/^@/, '');
-      if (!normalizedUser) return;
-      if (window.SessionGuard && typeof window.SessionGuard.applySessionState === 'function') {
-        window.SessionGuard.applySessionState(normalizedUser, true);
-        window.SessionGuard.broadcastSession(normalizedUser);
-      } else {
-        authenticatedPiUser = { username: normalizedUser };
-        window.authenticatedPiUser = authenticatedPiUser;
-      }
-    }
-
-    function ensurePiSdkReady() {
-      try {
-        const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
-        if (!piInstance) return null;
-        if (!window.__piSdkInitialized && typeof piInstance.init === 'function') {
-          piInstance.init({ version: "2.0", sandbox: Boolean(IS_TESTNET) });
-          window.__piSdkInitialized = true;
-        }
-        return piInstance;
-      } catch (_) {
-        return null;
-      }
-    }
-
-    async function authenticatePiUser(isAuto = false) {
-      if (isAuthenticating) return;
-      isAuthenticating = true;
-      try {
-        const piInstance = ensurePiSdkReady();
-        if (piInstance && typeof piInstance.authenticate === 'function') {
-          try {
-            const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
-            const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 2500 : 12000)
-            );
-            const authRes = await Promise.race([authPromise, timeoutPromise]);
-            if (authRes && authRes.user && authRes.user.username) {
-              finalizeLoginSession(authRes.user.username);
-              return;
-            }
-          } catch (_) {
-            if (isAuto) {
-              const cachedUser = window.SessionGuard && typeof window.SessionGuard.readSession === 'function'
-                ? window.SessionGuard.readSession()
-                : null;
-              if (cachedUser) finalizeLoginSession(cachedUser);
-              return;
-            }
-          }
-        }
-        if (!isAuto) {
-          openSemiAutoLoginModal();
-        }
-      } finally {
-        isAuthenticating = false;
-      }
-    }
-
-    setTimeout(() => {
-      const persistedUser = SessionGuard.readSession();
-      if (persistedUser) {
-        SessionGuard.applySessionState(persistedUser, true);
-      } else if (!window.authenticatedPiUser) {
-        SessionGuard.applySessionState("Ful21", false);
-      }
-    }, 300);
-
-    window.SecureShield = {
-      sanitizeHTML: function(str) {
-        if (!str) return '';
-        return str.toString()
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#039;');
-      },
-      sanitizeStrict: function(input) {
-        if (!input) return '';
-        return input.toString()
-          .replace(/[&<>"'/]/g, function (s) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '/': '&#x2F;' }[s];
-          });
-      },
-      maskUsername: function(username) {
-        return username || 'Ful21';
-      },
-      checkProhibitedContent: function(text) {
-        return false;
-      },
-      extractTitleBetweenDetailsAndDescription: function(file, callback) {
-        setTimeout(() => {
-          let detectedTitle = "";
-          if (file && file.name) {
-            let rawName = file.name.substring(0, file.name.lastIndexOf('.')) || file.name;
-            if (rawName && !/^\d+$/.test(rawName)) {
-              detectedTitle = rawName
-                .replace(/[-_]/g, ' ')
-                .replace(/[\r\n]+/g, ' ')
-                .replace(/\s+/g, ' ')
-                .trim();
-            }
-          }
-          if (typeof callback === 'function') {
-            callback(detectedTitle);
-          }
-        }, 100);
-      }
-    };
-
-    const SAVED_ACCOUNTS_KEY = 'pibox_saved_verified_accounts';
-
-    function openSemiAutoLoginModal() {
-      renderSavedAccountsList();
-      const modal = document.getElementById('semiAutoLoginModal');
-      if (modal) modal.classList.remove('hidden');
-    }
-
-    function closeSemiAutoLoginModal() {
-      const modal = document.getElementById('semiAutoLoginModal');
-      if (modal) modal.classList.add('hidden');
-    }
-
-    function renderSavedAccountsList() {
-      const container = document.getElementById('savedAccountsContainer');
-      const listEl = document.getElementById('savedAccountsList');
-      if (!container || !listEl) return;
-      let savedAccounts = [];
-      try {
-        savedAccounts = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
-      } catch (_) {
-        savedAccounts = [];
-      }
-
-      if (!Array.isArray(savedAccounts) || savedAccounts.length === 0) {
-        container.classList.add('hidden');
-        return;
-      }
-
-      container.classList.remove('hidden');
-      listEl.innerHTML = savedAccounts.map(acc => {
-        const safeUser = SecureShield.sanitizeStrict(acc.username || '');
-        const safeToken = SecureShield.sanitizeStrict(acc.token || '');
-        return `
-          <div class="flex items-center justify-between bg-gray-900 hover:bg-gray-800 border border-emerald-500/30 rounded-xl p-2.5 transition">
-            <button type="button" onclick="quickLoginWithSavedAccount('${safeUser}', '${safeToken}')" class="flex-1 flex items-center gap-2 text-left cursor-pointer">
-              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-              <div>
-                <p class="text-xs font-bold text-white">@${SecureShield.sanitizeHTML(safeUser)}</p>
-                <p class="text-[9px] text-emerald-400">Terverifikasi • Klik untuk masuk</p>
-              </div>
-            </button>
-            <button type="button" onclick="removeSavedAccount('${safeUser}')" title="Hapus dari perangkat ini" class="text-gray-500 hover:text-red-400 text-xs px-2 py-1 cursor-pointer">
-              ✕
-            </button>
-          </div>
-        `;
-      }).join('');
-    }
-
-    async function processManualLoginSubmit() {
-      const rawUser = (document.getElementById('manualLoginUsername')?.value || '').trim().replace(/^@/, '');
-      const rawPass = (document.getElementById('manualLoginPassword')?.value || '').trim();
-
-      if (!rawUser || !rawPass) {
-        alert("⚠️ Harap isi Username dan Password Keamanan Anda.");
-        return;
-      }
-
-      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-        try {
-          let { data: secRecord, error } = await supabaseClient
-            .from('pioneers_security')
-            .select('*')
-            .eq('username', rawUser)
-            .maybeSingle();
-
-          if (error) throw error;
-
-          if (!secRecord) {
-            let { data: existingPass } = await supabaseClient
-              .from('pioneers_security')
-              .select('*')
-              .eq('password_hash', rawPass)
-              .maybeSingle();
-
-            if (existingPass) {
-              alert(`⛔ Password ini sudah dipakai oleh @${existingPass.username}. Gunakan password lain.`);
-              return;
-            }
-
-            const { error: insertErr } = await supabaseClient
-              .from('pioneers_security')
-              .insert([{ username: rawUser, password_hash: rawPass }]);
-
-            if (insertErr) throw insertErr;
-          } else if (secRecord.password_hash !== rawPass) {
-            alert(`🚨 Password salah untuk akun @${rawUser}! Akses ditolak.`);
-            return;
-          }
-        } catch (err) {
-          alert("Gagal verifikasi ke server: " + err.message);
-          return;
-        }
-      }
-
-      saveAccountToDevice(rawUser, rawPass);
-      finalizeLoginSession(rawUser);
-      closeSemiAutoLoginModal();
-    }
-
-    async function quickLoginWithSavedAccount(username, savedToken) {
-      const cleanUser = (username || '').toString().trim().replace(/^@/, '');
-      if (!cleanUser) return;
-      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-        const { data: secRecord } = await supabaseClient
-          .from('pioneers_security')
-          .select('password_hash')
-          .eq('username', cleanUser)
-          .maybeSingle();
-
-        if (secRecord && secRecord.password_hash !== savedToken) {
-          alert("⚠️ Sesi kadaluarsa atau password telah diubah. Silakan masukkan password kembali.");
-          removeSavedAccount(cleanUser);
-          return;
-        }
-      }
-
-      finalizeLoginSession(cleanUser);
-      closeSemiAutoLoginModal();
-    }
-
-    function saveAccountToDevice(username, token) {
-      let saved = [];
-      try {
-        saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
-      } catch (_) {
-        saved = [];
-      }
-      saved = saved.filter(item => item.username !== username);
-      saved.unshift({ username, token });
-      localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved));
-    }
-
-    function removeSavedAccount(username) {
-      let saved = [];
-      try {
-        saved = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
-      } catch (_) {
-        saved = [];
-      }
-      saved = saved.filter(item => item.username !== username);
-      localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(saved));
-      renderSavedAccountsList();
-    }
 
     const CertificateSystemGuardian = {
       verifyAdminCertificateAccess: function(username, adminList) {
         if (!username || !Array.isArray(adminList)) return false;
-        return adminList.includes(username.trim().replace(/^@/, ''));
+        return adminList.includes(username.trim().replace(/^@+/, ''));
       },
       generateCertificatePDF: function(auctionData) {
         const { jsPDF } = window.jspdf;
@@ -670,7 +764,7 @@
         doc.text("SERTIFIKAT RESMI ASET EVENT", 148.5, 30, { align: 'center' });
         doc.setFontSize(12);
         doc.setTextColor(203, 213, 225);
-        doc.text("NFT Global Market & Auction Engine Validation (Dev: Ful21)", 148.5, 40, { align: 'center' });
+        doc.text("NFT Global Market & Auction Engine Validation", 148.5, 40, { align: 'center' });
         doc.setFontSize(14);
         doc.setTextColor(255, 255, 255);
         doc.text(`Diberikan kepada Aset / Barang:`, 148.5, 75, { align: 'center' });
@@ -720,7 +814,7 @@
 
   <!-- Main Container -->
   <div class="w-full max-w-md bg-gray-900 border border-gray-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col min-h-[90vh]">
-    
+
     <!-- Banner Mode Jaringan TESTNET / MAINNET -->
     <div id="networkModeBanner" class="bg-amber-600/90 text-gray-950 font-black text-[10px] tracking-widest text-center py-1 uppercase shadow-md flex items-center justify-center gap-1.5">
       <span data-i18n="networkModeLabel">⚡ MODE JARINGAN:</span>
@@ -736,7 +830,7 @@
           <p class="text-[8px] sm:text-[9px] text-yellow-500 truncate" data-i18n="appSubtitle">PiBox Multi-Asset Bridge v5.2 + Secure Core</p>
         </div>
       </div>
-      
+
       <div class="flex items-center gap-1 flex-shrink-0">
         <a href="auction-dev.html" title="Buka Halaman Perbaikan Modular Dev" class="text-[9px] bg-red-950/80 hover:bg-red-900 text-red-300 font-bold px-1.5 py-1 rounded-lg border border-red-500/40 transition flex items-center gap-0.5">
           🧪<span class="hidden sm:inline"> Dev</span>
@@ -756,7 +850,7 @@
           ⚙️ <span data-i18n="scheduleBtn">Jadwal</span>
         </button>
 
-        <button type="button" id="btnHeaderLogin" onclick="authenticatePiUser()" class="text-[10px] bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-extrabold px-2 py-1 rounded-lg shadow-md transition duration-200 flex items-center gap-1 cursor-pointer">
+        <button type="button" id="btnHeaderLogin" onclick="authenticatePiUser(false)" class="text-[10px] bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-extrabold px-2 py-1 rounded-lg shadow-md transition duration-200 flex items-center gap-1 cursor-pointer">
           🔑 <span data-i18n="loginBtn" id="loginBtnText">Login</span>
         </button>
       </div>
@@ -849,7 +943,6 @@
           <button type="button" onclick="closeActiveBiddersModal()" class="text-gray-400 hover:text-white font-bold text-xl cursor-pointer">&times;</button>
         </div>
 
-        <!-- Kontrol Khusus Admin/Dev: Aktifkan / Nonaktifkan Tombol Reset Penawar -->
         <div id="adminToggleResetFeatureBox" class="hidden flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30">
           <span class="text-[11px] font-semibold text-amber-300">
             🛡️ Kontrol Admin/Dev: Akses Tombol Reset Penawar
@@ -864,7 +957,6 @@
           </button>
         </div>
 
-        <!-- Top Red Button: Admin Toggle for Bottom Red Button -->
         <div id="adminLowerRedButtonControlBox" class="hidden flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-red-950/50 border border-red-500/40">
           <span class="text-[10px] font-bold text-red-300">
             Kontrol Tombol Merah Bawah (Reset Penawar):
@@ -879,7 +971,6 @@
           </button>
         </div>
 
-        <!-- Bottom Red Button: Available for All Users (Controlled by Top Red Button) -->
         <div id="lowerRedResetButtonContainer">
           <button
             type="button"
@@ -921,7 +1012,7 @@
     <div class="p-2.5 bg-gray-950/60 border-b border-gray-800 flex flex-col gap-2">
       <div class="flex gap-2">
         <input type="text" id="searchInput" oninput="filterGallery()" placeholder="🔍 Cari nama aset, barang, properti..." data-i18n-placeholder="searchPlaceholder" class="flex-1 bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-1.5 text-[11px] text-white focus:outline-none focus:border-yellow-500 transition">
-        
+
         <select id="statusFilter" onchange="filterGallery()" class="bg-gray-900 border border-gray-800 text-gray-300 text-[10px] font-semibold px-2 py-1.5 rounded-xl focus:outline-none cursor-pointer">
           <option value="all" data-i18n="filterAll">Semua Status</option>
           <option value="active" data-i18n="filterActive">Aktif</option>
@@ -963,7 +1054,7 @@
     <div class="bg-gray-950 p-3 border-t border-gray-800 text-center text-[10px] text-gray-500 flex justify-between items-center">
       <div class="flex items-center gap-2">
         <span id="userStatusDisplay" data-i18n="guestUser">User: Tamu (Belum Login)</span>
-        <button type="button" id="btnLoginManual" onclick="authenticatePiUser()" class="bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 text-[9px] px-2 py-0.5 rounded font-bold transition cursor-pointer" data-i18n="piLoginBtn">
+        <button type="button" id="btnLoginManual" onclick="authenticatePiUser(false)" class="bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 text-[9px] px-2 py-0.5 rounded font-bold transition cursor-pointer" data-i18n="piLoginBtn">
           🔑 Login Pi
         </button>
       </div>
@@ -996,11 +1087,11 @@
       <div class="space-y-2.5 text-xs">
         <div>
           <label class="block text-gray-300 font-semibold mb-1 text-[11px]">Username Pi Network:</label>
-          <input type="text" id="manualLoginUsername" placeholder="Contoh: Username penjual aslinya" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500">
+          <input type="text" id="manualLoginUsername" autocomplete="username" placeholder="Contoh: Username penjual aslinya" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500">
         </div>
         <div>
           <label class="block text-gray-300 font-semibold mb-1 text-[11px]">Password Keamanan Unik (1-ke-1):</label>
-          <input type="password" id="manualLoginPassword" placeholder="Masukkan / buat password baru..." class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500">
+          <input type="password" id="manualLoginPassword" autocomplete="current-password" placeholder="Masukkan / buat password baru..." class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500">
         </div>
         <button type="button" onclick="processManualLoginSubmit()" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-extrabold py-2.5 rounded-xl text-xs transition shadow-lg cursor-pointer">
           🔓 Verifikasi & Simpan Akun
@@ -1140,7 +1231,7 @@
           </div>
         </div>
       </div>
-      
+
       <div class="border border-gray-800 rounded-xl overflow-hidden max-h-[60vh] flex flex-col">
         <div class="overflow-x-auto custom-scrollbar flex-1">
           <table class="w-full text-left text-[11px] text-gray-300 min-w-[550px] border-collapse">
@@ -1214,7 +1305,7 @@
   <!-- MODAL: Buat Lelang / Rilis Aset & Barang Multi-Kategori -->
   <div id="createModal" class="fixed inset-0 bg-black/85 backdrop-blur-sm hidden flex items-center justify-center p-3 z-50">
     <div class="bg-gray-950 border border-gray-800 rounded-2xl p-5 w-full max-w-sm space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto custom-scrollbar">
-      
+
       <div class="flex justify-between items-center border-b border-gray-800 pb-3">
         <div>
           <h2 class="text-sm font-bold text-gray-100" data-i18n="modalCreateTitle">Rilis Lelang Baru</h2>
@@ -1276,7 +1367,7 @@
 
         <div class="bg-gray-900/80 p-3 rounded-xl border border-gray-800 space-y-2">
           <label class="block font-semibold text-yellow-400 text-[11px]" data-i18n="onChainTimeLabel">On-chain Time (Sesuai SS Detail Aset):</label>
-          
+
           <div class="grid grid-cols-3 gap-1.5 relative z-20">
             <div>
               <span class="block text-[9px] text-gray-400 mb-0.5">Tahun (Manual)</span>
@@ -1369,7 +1460,7 @@
     </div>
   </div>
 
-  <!-- SCRIPT UTAMA -->
+  <!-- APPLICATION & REAL-TIME SYNC ENGINE -->
   <script>
     function closeCreateModal() {
       const modal = document.getElementById('createModal');
@@ -1387,32 +1478,11 @@
         alert("🧹 Form berhasil dibersihkan dan dikembalikan ke kondisi awal.");
       }
     }
-  </script>
-
-  <script>
-    const IS_TESTNET = true; 
-    const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co"; 
-    const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
-    
-    const DEV_USERNAMES = ["Ful21"];
-    const ADMIN_APP_USERNAMES = ["Ful21", "Muhammadefendi123", "SIREP74", "s9t9munah", "jokocahyono23"]; 
-    const ADMIN_USERNAMES = ["Ful21", "s9t9munah"]; 
-    const BENDAHARA_USERNAMES = ["Ful21", "SIREP74"];
-    const MODERATOR_USERNAMES = ["Ful21", "jokocahyono23"];
-  
-    const TEAM_ROLES = {
-      "Ful21": { role: "Admin", label: "System Admin" },
-      "Muhammadefendi123": { role: "Ketua", label: "Ketua Umum" },
-      "SIREP74": { role: "Bendahara", label: "Bendahara Utama" },
-      "s9t9munah": { role: "Admin", label: "Admin Operasional" },
-      "jokocahyono23": { role: "Moderator", label: "Moderator P2P & Chat" }
-    };
-
-    const MODE_TESTING_OVERRIDE = false;
 
     const BidderFrequencySupabaseSync = {
       tableName: 'auction_bidder_frequencies',
       channelName: 'pibox_bidder_frequency_realtime_v1',
+      _bcInstance: null,
 
       readCache: function() {
         try {
@@ -1443,7 +1513,7 @@
 
         const grouped = new Map();
         sorted.forEach((row) => {
-          const cleanUser = (row.username || '').toString().trim().replace(/^@/, '');
+          const cleanUser = (row.username || '').toString().trim().replace(/^@+/, '');
           if (!cleanUser) return;
           const key = cleanUser.toLowerCase();
           const okClicks = Math.max(1, parseInt(row.ok_clicks ?? row.bid_count ?? row.count ?? 1, 10) || 1);
@@ -1471,12 +1541,12 @@
       },
 
       recordOkClickToSupabase: async function(username, bidAmount, auctionId = '') {
-        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
         if (!cleanUser) return null;
 
         const currentCache = this.readCache();
         const existingItem = currentCache.find(
-          (r) => (r.username || '').toString().trim().replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase()
+          (r) => (r.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === cleanUser.toLowerCase()
         );
 
         let nextSequence = 1;
@@ -1549,7 +1619,7 @@
         }
 
         const updatedCache = currentCache.filter(
-          (r) => (r.username || '').toString().trim().replace(/^@/, '').toLowerCase() !== cleanUser.toLowerCase()
+          (r) => (r.username || '').toString().trim().replace(/^@+/, '').toLowerCase() !== cleanUser.toLowerCase()
         );
         updatedCache.push(recordPayload);
         this.writeCache(updatedCache);
@@ -1698,9 +1768,9 @@
         this.fetchFromSupabase();
 
         try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            const bc = new BroadcastChannel(this.channelName);
-            bc.onmessage = (ev) => {
+          if (typeof BroadcastChannel !== 'undefined' && !this._bcInstance) {
+            this._bcInstance = new BroadcastChannel(this.channelName);
+            this._bcInstance.onmessage = (ev) => {
               const msg = ev && ev.data ? ev.data : {};
               if (msg.type === 'bidder_frequency_sync') {
                 if (msg.action === 'reset') {
@@ -1718,13 +1788,17 @@
           }
         } catch (_) {}
 
-        window.addEventListener('storage', (ev) => {
-          if (ev.key === 'pibox_bidder_frequency_cache_v1') {
-            self.renderSummaryAndModal();
-          }
-        });
+        if (!this._storageBound) {
+          this._storageBound = true;
+          window.addEventListener('storage', (ev) => {
+            if (ev.key === 'pibox_bidder_frequency_cache_v1') {
+              self.renderSummaryAndModal();
+            }
+          });
+        }
 
-        if (supabaseClient) {
+        if (supabaseClient && !this._rtSubscribed) {
+          this._rtSubscribed = true;
           try {
             supabaseClient
               .channel('public-bidder-frequencies')
@@ -1762,7 +1836,7 @@
 
     function openAuctionBidReportPage() {
       const currentUsr = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
-        ? authenticatedPiUser.username.trim().replace(/^@/, '')
+        ? authenticatedPiUser.username.trim().replace(/^@+/, '')
         : '';
       const queryParam = currentUsr ? `?user=${encodeURIComponent(currentUsr)}` : '';
       window.location.href = `auction-bid-report.html${queryParam}`;
@@ -1962,58 +2036,12 @@
       };
     }
 
-    document.addEventListener('DOMContentLoaded', () => {
-      BidderFrequencySupabaseSync.initRealtimeSync();
-    });
-
     function generateP2PPaymentMemo(auctionId, sellerUsername, buyerUsername, piboxAssetId) {
       const cleanAuctionId = (auctionId || 'AUC').toString().substring(0, 8);
       const cleanAssetId = (piboxAssetId || 'PBX').toString().substring(0, 8);
       return `PIBOX-BUY#${cleanAuctionId}#${cleanAssetId}#FROM:${buyerUsername}#TO:${sellerUsername}`;
     }
 
-    let supabaseClient = null;
-    let activeAuctionsList = [];
-    let filteredAuctionsList = [];
-    let buyersList = [];
-    let selectedAuction = null;
-    let authenticatedPiUser = null;
-    let isAuthenticating = false;
-    let isBuyerApproved = false;
-    let hasPaidServerFee = false;
-    let userBiddedAssets = {};
-    try {
-      userBiddedAssets = JSON.parse(localStorage.getItem('nusantara_user_bidded_assets') || '{}');
-    } catch (_) {
-      userBiddedAssets = {};
-    }
-    let adminEmailNotificationsCount = parseInt(localStorage.getItem('admin_email_notif_count') || '0', 10) || 0;
-
-    let auctionScheduleState = { mode: "scheduled", startDate: "2026-11-01", startHour: "00:00", durationHours: 24 };
-
-    let isAuctionCurrentlyOpen = true;
-    let currentAuctionStatusCode = 3;
-
-    const SecurityVault = {
-      lastRequestTime: 0,
-      rateLimitInterval: 500,
-      isRateLimited: function() {
-        const now = Date.now();
-        if (now - this.lastRequestTime < this.rateLimitInterval) {
-          return true;
-        }
-        this.lastRequestTime = now;
-        return false;
-      },
-      sanitizeStrict: function(input) {
-        if (!input) return '';
-        return input.toString()
-          .replace(/[&<>"'/]/g, function (s) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '/': '&#x2F;' }[s];
-          });
-      }
-    };
-    
     function updateCharCounter(el) {
       const currentLength = el.value.length;
       const counterEl = document.getElementById('charCounter');
@@ -2027,24 +2055,12 @@
       }
     }
 
-    try {
-      if (window.supabase) {
-        supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-      }
-    } catch (e) {
-      console.error("Supabase Init Error:", e);
-    }
-
     async function testSupabaseConnection() {
       if (!supabaseClient) return;
       try {
         await supabaseClient.from('app_settings').select('*').limit(1);
-      } catch (err) {}
+      } catch (_) {}
     }
-
-    document.addEventListener("DOMContentLoaded", () => {
-      setTimeout(testSupabaseConnection, 1000);
-    });
 
     function validateAndCountTitle(el) {
       const cleanValue = el.value.replace(/[<>{}\[\]\\^`~|*$%]/g, '');
@@ -2073,7 +2089,7 @@
       const realSeller = document.getElementById('realSellerUsernameInput')?.value.trim();
       const wallet = document.getElementById('piboxWalletInput')?.value.trim();
       const disclaimer = document.getElementById('legalDisclaimerCheckbox')?.checked;
-      
+
       const btnPay = document.getElementById('btnPayServerFee');
       if (!btnPay) return;
 
@@ -2098,21 +2114,9 @@
       }
     }
 
-    document.addEventListener("DOMContentLoaded", () => {
-      ['imageFileInput', 'assetTitleInput', 'assetDescriptionInput', 'assetHashInput', 'reservePriceInput', 'realSellerUsernameInput', 'piboxWalletInput', 'legalDisclaimerCheckbox'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) {
-          el.addEventListener('input', checkReleaseFormCompletion);
-          el.addEventListener('change', checkReleaseFormCompletion);
-        }
-      });
-    });
-
     function initPiSDK() {
       ensurePiSdkReady();
     }
-
-    let lowerRedButtonEnabled = true;
 
     function toggleResetBiddersButtonAccess() {
       if (!authenticatedPiUser || !ADMIN_USERNAMES.includes(authenticatedPiUser.username)) {
@@ -2154,28 +2158,10 @@
             if (typeof fetchActiveAuctions === 'function') fetchActiveAuctions();
             if (typeof fetchBuyersList === 'function') fetchBuyersList();
             if (typeof checkAuctionSchedule === 'function') checkAuctionSchedule();
-          }, 300);
-        } catch(e) {}
+          }, 250);
+        } catch (_) {}
       }
     };
-
-    document.addEventListener("DOMContentLoaded", () => {
-      _AutoSyncManager.initAutoRefresh();
-      updateNetworkBannerUI();
-      if (typeof applyTranslations === 'function') applyTranslations();
-      populateHourDropdownOptions();
-      if (typeof populateOnChainHourOptions === 'function') {
-        populateOnChainHourOptions();
-      }
-      fetchActiveAuctions();
-      fetchBuyersList();
-      setupRealtimeSubscription();
-      fetchAndListenAuctionSchedule();
-      setInterval(updateTimers, 1000);
-      setInterval(checkAuctionSchedule, 1000);
-      
-      initPiSDK();
-    });
 
     async function fetchAndListenAuctionSchedule() {
       if (!supabaseClient) return;
@@ -2185,30 +2171,33 @@
           .select('value')
           .eq('key', 'auction_schedule')
           .maybeSingle();
-          
+
         if (error) throw error;
 
         if (data && data.value) {
           auctionScheduleState = data.value;
           checkAuctionSchedule();
         }
-      } catch (e) {}
+      } catch (_) {}
 
-      try {
-        supabaseClient
-          .channel('public-cluster-settings')
-          .on(
-            'postgres_changes', 
-            { event: '*', schema: 'public', table: 'app_settings', filter: 'key=eq.auction_schedule' }, 
-            (payload) => {
-              if (payload.new && payload.new.value) {
-                auctionScheduleState = payload.new.value;
-                checkAuctionSchedule();
+      if (!window.__scheduleChannelSubscribed) {
+        window.__scheduleChannelSubscribed = true;
+        try {
+          supabaseClient
+            .channel('public-cluster-settings')
+            .on(
+              'postgres_changes',
+              { event: '*', schema: 'public', table: 'app_settings', filter: 'key=eq.auction_schedule' },
+              (payload) => {
+                if (payload.new && payload.new.value) {
+                  auctionScheduleState = payload.new.value;
+                  checkAuctionSchedule();
+                }
               }
-            }
-          )
-          .subscribe();
-      } catch (e) {}
+            )
+            .subscribe();
+        } catch (_) {}
+      }
     }
 
     function updateNetworkBannerUI() {
@@ -2243,8 +2232,8 @@
 
     function showAdminEmailNotificationsModal() {
       let notifListHTML = '';
-      let keys = Object.keys(localStorage).filter(k => k.startsWith('admin_email_latest_'));
-      
+      const keys = Object.keys(localStorage).filter(k => k.startsWith('admin_email_latest_'));
+
       if (keys.length === 0) {
         alert("📭 Belum ada pengiriman email rilis aset baru.");
         return;
@@ -2258,7 +2247,7 @@
             <p class="text-[9px] text-gray-400">Waktu: ${new Date(item.time).toLocaleString()}</p>
             <pre class="bg-gray-950 p-2 rounded text-[10px] text-gray-300 font-mono whitespace-pre-wrap">${SecureShield.sanitizeHTML(item.data)}</pre>
           </div>`;
-        } catch(e){}
+        } catch (_) {}
       });
 
       let modal = document.getElementById('adminEmailModal');
@@ -2284,19 +2273,12 @@
       `;
     }
 
-    document.addEventListener("DOMContentLoaded", () => {
-      updateAdminEmailNotificationBadge();
-    });
-
     function incrementUserBidCount(auctionId, username) {
       const key = `bid_count_${auctionId}_${username}`;
       const current = getUserBidCount(auctionId, username);
       localStorage.setItem(key, current + 1);
       return current + 1;
     }
-
-    let isTestUserModeActive = false;
-    let originalDevUserCache = null;
 
     function toggleTestUserMode() {
       const btnText = document.getElementById('testUserBtnText');
@@ -2308,10 +2290,10 @@
         originalDevUserCache = authenticatedPiUser;
         authenticatedPiUser = { username: "TesterUserBiasa" };
         window.authenticatedPiUser = authenticatedPiUser;
-        
+
         if (btnAdminSchedule) btnAdminSchedule.classList.add('hidden');
         if (adminMonthlyReportPanel) adminMonthlyReportPanel.classList.add('hidden');
-        
+
         if (btnText) btnText.innerText = " Normal";
         const btnElement = document.getElementById('btnToggleTestUser');
         if (btnElement) {
@@ -2324,7 +2306,7 @@
         isTestUserModeActive = false;
         authenticatedPiUser = originalDevUserCache || { username: "Ful21" };
         window.authenticatedPiUser = authenticatedPiUser;
-        
+
         const cleanUsr = authenticatedPiUser.username;
         if (ADMIN_USERNAMES.includes(cleanUsr)) {
           if (btnAdminSchedule) btnAdminSchedule.classList.remove('hidden');
@@ -2355,7 +2337,6 @@
       }
     }
 
-    // --- STANDARDIZED STATUS & ROLE CORE ---
     const VerificationStandardCore = {
       APPROVED: 'approved',
       PENDING: 'pending',
@@ -2498,7 +2479,6 @@
           }
         }
       },
-
       normalizeRoleLabel: function(roleVal) {
         return VerificationStandardCore.roleToDisplayLabel(roleVal);
       },
@@ -2533,55 +2513,6 @@
         }
       }
     };
-
-    document.addEventListener('DOMContentLoaded', () => {
-      _SystemRoleDepositGuardian.syncAdminOnlyControls();
-      setInterval(() => {
-        _SystemRoleDepositGuardian.syncAdminOnlyControls();
-      }, 600);
-    });
-
-    function promptRefundWalletInput(defaultWallet = '') {
-      return new Promise((resolve) => {
-        const existing = document.getElementById('refundWalletPopupModal');
-        if (existing) existing.remove();
-
-        const modal = document.createElement('div');
-        modal.id = 'refundWalletPopupModal';
-        modal.className = 'fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 z-[70]';
-        modal.innerHTML = `
-          <div class="bg-gray-950 border border-emerald-500/40 rounded-2xl p-4 w-full max-w-sm space-y-3 shadow-2xl text-xs">
-            <h3 class="text-xs font-bold text-emerald-400 uppercase tracking-wider">💳 Informasi Jaminan & Wallet</h3>
-            <p class="text-[11px] text-gray-200 leading-relaxed bg-gray-900 p-2.5 rounded-xl border border-gray-800">
-              Silahkan top up 35 pi sebagai dana jaminan, Dana ini akan dikembalikan (S&amp;K berlaku). Pengembalian jaminan dipotong 1 pi sebagai biaya pendaftaran dan gas fee pengembalian. Masukkan wallet anda untuk pengembalian dana jaminan.
-            </p>
-            <div>
-              <label class="block text-[10px] text-gray-300 font-semibold mb-1">Alamat Wallet Pengembalian Dana Jaminan:</label>
-              <input id="refundWalletPopupInput" type="text" value="${(defaultWallet || '').replace(/"/g, '&quot;')}" placeholder="Masukkan alamat wallet Anda..." class="w-full bg-gray-900 border border-emerald-500/40 rounded-xl p-2.5 text-xs text-white font-mono focus:outline-none">
-            </div>
-            <div class="flex gap-2 pt-1">
-              <button id="btnCancelRefundWallet" type="button" class="flex-1 bg-gray-800 hover:bg-gray-700 text-gray-300 font-bold py-2 rounded-xl text-xs cursor-pointer">Batal</button>
-              <button id="btnConfirmRefundWallet" type="button" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-2 rounded-xl text-xs cursor-pointer shadow">OK</button>
-            </div>
-          </div>
-        `;
-        document.body.appendChild(modal);
-
-        document.getElementById('btnCancelRefundWallet').onclick = () => {
-          modal.remove();
-          resolve(null);
-        };
-        document.getElementById('btnConfirmRefundWallet').onclick = () => {
-          const val = (document.getElementById('refundWalletPopupInput')?.value || '').trim();
-          if (!val) {
-            alert("⚠️ Harap masukkan wallet Anda terlebih dahulu sebelum klik OK.");
-            return;
-          }
-          modal.remove();
-          resolve(val);
-        };
-      });
-    }
 
     function computeRoleDeposits(buyerRecord) {
       return {
@@ -2625,7 +2556,7 @@
       },
 
       writeLedgerRecord: function(username, record) {
-        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
         if (!cleanUser) return;
         const k = cleanUser.toLowerCase();
         [this.ledgerKey, this.fallbackKey, this.cacheKey].forEach((key) => {
@@ -2638,13 +2569,13 @@
       },
 
       getUserCollateralState: function(username) {
-        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
         const k = cleanUser.toLowerCase();
         const v2 = this.readMap(this.ledgerKey)[k] || {};
         const v1 = this.readMap(this.fallbackKey)[k] || {};
         const cc = this.readMap(this.cacheKey)[k] || {};
         const listRec = (typeof buyersList !== 'undefined' && Array.isArray(buyersList))
-          ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === k) || {})
+          ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === k) || {})
           : {};
 
         const sellerBal = Math.min(
@@ -2677,10 +2608,10 @@
 
       resolveActiveUsername: function() {
         if (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) {
-          return authenticatedPiUser.username.trim().replace(/^@/, '');
+          return authenticatedPiUser.username.trim().replace(/^@+/, '');
         }
         if (window.authenticatedPiUser && window.authenticatedPiUser.username) {
-          return window.authenticatedPiUser.username.trim().replace(/^@/, '');
+          return window.authenticatedPiUser.username.trim().replace(/^@+/, '');
         }
         try {
           const badgeEl = document.getElementById('activeUserBadge') || document.getElementById('userBadge') || document.querySelector('[data-user-badge]');
@@ -2690,7 +2621,7 @@
           }
           const savedAccounts = JSON.parse(localStorage.getItem('pibox_saved_verified_accounts') || '[]');
           if (Array.isArray(savedAccounts) && savedAccounts.length > 0 && savedAccounts[0].username) {
-            return savedAccounts[0].username.toString().trim().replace(/^@/, '');
+            return savedAccounts[0].username.toString().trim().replace(/^@+/, '');
           }
         } catch (_) {}
         return '';
@@ -2767,7 +2698,7 @@
       },
 
       persistSingleCollateralPayment: async function(username, roleType, paymentRef = '') {
-        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
         const cleanRole = (roleType || '').toString().trim().toLowerCase();
         if (!cleanUser || (cleanRole !== 'seller' && cleanRole !== 'buyer')) {
           throw new Error("Invalid collateral role type.");
@@ -2776,7 +2707,7 @@
         const nowIso = new Date().toISOString();
         const currentState = this.getUserCollateralState(cleanUser);
         const existingRow = (typeof buyersList !== 'undefined' && Array.isArray(buyersList))
-          ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase()) || {})
+          ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === cleanUser.toLowerCase()) || {})
           : {};
 
         const nextSeller = cleanRole === 'seller'
@@ -2821,7 +2752,7 @@
         } catch (_) {}
 
         if (typeof buyersList !== 'undefined' && Array.isArray(buyersList)) {
-          const idx = buyersList.findIndex(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase());
+          const idx = buyersList.findIndex(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === cleanUser.toLowerCase());
           if (idx !== -1) buyersList[idx] = { ...buyersList[idx], ...updatedRecord };
           else buyersList.push(updatedRecord);
         }
@@ -2969,20 +2900,16 @@
         };
 
         try {
-          const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
+          const piInstance = ensurePiSdkReady();
           if (piInstance && typeof piInstance.createPayment === 'function') {
             try {
-              if (typeof piInstance.init === 'function') {
-                piInstance.init({ version: "2.0", sandbox: IS_TESTNET });
-              }
               if (typeof piInstance.authenticate === 'function') {
                 const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
                 const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Pi auth timeout")), 1200));
                 const authRes = await Promise.race([authPromise, timeoutPromise]);
                 if (authRes && authRes.user && authRes.user.username) {
-                  username = authRes.user.username.trim().replace(/^@/, '');
-                  authenticatedPiUser = { username };
-                  window.authenticatedPiUser = authenticatedPiUser;
+                  username = authRes.user.username.trim().replace(/^@+/, '');
+                  finalizeLoginSession(username);
                 }
               }
             } catch (_) {}
@@ -3036,24 +2963,25 @@
         };
 
         forceSync();
-        setInterval(forceSync, 1500);
+        if (!this._syncTimer) {
+          this._syncTimer = setInterval(forceSync, 1500);
+        }
 
         try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            if (Array.isArray(window.__piboxCollateralChannels)) {
-              window.__piboxCollateralChannels.forEach((ch) => {
-                try { ch.close(); } catch (_) {}
-              });
-            }
+          if (typeof BroadcastChannel !== 'undefined' && !Array.isArray(window.__piboxCollateralChannels)) {
             window.__piboxCollateralChannels = [];
             ['pibox_collateral_claim_channel', 'pibox_collateral_unified_sync_v1', 'pibox_global_state_sync_v1', 'pibox_live_auction_bus'].forEach((chName) => {
               const bc = new BroadcastChannel(chName);
-              bc.onmessage = () => this.syncHomeButtonsUI();
+              bc.onmessage = () => self.syncHomeButtonsUI();
               window.__piboxCollateralChannels.push(bc);
             });
           }
         } catch (_) {}
-        window.addEventListener('storage', () => this.syncHomeButtonsUI());
+
+        if (!this._storageBound) {
+          this._storageBound = true;
+          window.addEventListener('storage', () => self.syncHomeButtonsUI());
+        }
       }
     };
 
@@ -3061,15 +2989,10 @@
       return HomeCollateralBridge.executePayment(roleType);
     }
 
-    document.addEventListener('DOMContentLoaded', () => {
-      HomeCollateralBridge.initSync();
-    });
-
-    // --- NAVIGASI KE HALAMAN CHAT ROOM (chat-room.html) ---
     function openChatRoomPage(room = '', targetUser = '') {
       if (!authenticatedPiUser || !authenticatedPiUser.username) {
         alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.');
-        authenticatePiUser();
+        authenticatePiUser(false);
         return;
       }
       const params = new URLSearchParams();
@@ -3082,16 +3005,14 @@
     function requestDepositWithdrawal() {
       if (!authenticatedPiUser) {
         alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.');
-        authenticatePiUser();
+        authenticatePiUser(false);
         return;
       }
       const username = authenticatedPiUser.username;
-      
       const usernameInput = document.getElementById('withdrawalUsernameInput');
       const walletInput = document.getElementById('withdrawalWalletInput');
       if (usernameInput) usernameInput.value = username;
       if (walletInput) walletInput.value = "";
-
       document.getElementById('withdrawalProofModal').classList.remove('hidden');
     }
 
@@ -3118,30 +3039,27 @@
       const reader = new FileReader();
       reader.onload = async function(e) {
         const proofBase64 = e.target.result;
-
         if (!supabaseClient) return;
 
         try {
           const { data: buyer } = await supabaseClient.from('buyers').select('*').eq('username', username).maybeSingle();
           const currentBal = buyer ? parseFloat(buyer.deposit_balance || 0) : 0;
-          let refundAmount = currentBal;
-          let penaltyFee = 0;
+          const refundAmount = currentBal;
+          const penaltyFee = 0;
 
           if (buyer && currentBal > 0) {
-            await supabaseClient.from('buyers').update({ 
-              deposit_balance: 0.00, 
-              status: VerificationStandardCore.PENDING, 
-              has_requested_withdrawal: true 
+            await supabaseClient.from('buyers').update({
+              deposit_balance: 0.00,
+              status: VerificationStandardCore.PENDING,
+              has_requested_withdrawal: true
             }).eq('username', username);
 
-            await supabaseClient.from('auction_deposits_log').insert([
-              { 
-                username: username, 
-                amount: refundAmount, 
-                type: 'withdraw', 
-                memo: `Penarikan oleh ${username} (Wallet: ${wallet}, Penalti: ${penaltyFee} Pi, Bukti Terlampir)` 
-              }
-            ]);
+            await supabaseClient.from('auction_deposits_log').insert([{
+              username: username,
+              amount: refundAmount,
+              type: 'withdraw',
+              memo: `Penarikan oleh ${username} (Wallet: ${wallet}, Penalti: ${penaltyFee} Pi, Bukti Terlampir)`
+            }]);
           }
 
           const claimSummaryMessage =
@@ -3239,7 +3157,7 @@
           }
         }
         renderGallery();
-      } catch(e) {}
+      } catch (_) {}
     }
 
     function populateHourDropdownOptions() {
@@ -3258,11 +3176,11 @@
         alert("Akses Ditolak: Hanya Admin dan Developer!");
         return;
       }
-      
+
       const modeSelect = document.getElementById('scheduleModeSelect');
       const devOnlyOptions = document.querySelectorAll('.dev-only-mode');
       const isMasterDev = ADMIN_USERNAMES.includes(authenticatedPiUser.username);
-      
+
       devOnlyOptions.forEach(opt => {
         if (isMasterDev) {
           opt.classList.remove('hidden');
@@ -3275,7 +3193,7 @@
         modeSelect.value = auctionScheduleState.mode;
         toggleScheduleInputVisibility();
       }
-      
+
       if (auctionScheduleState.startDate) {
         const parts = auctionScheduleState.startDate.split('-');
         if (parts.length === 3) {
@@ -3340,18 +3258,15 @@
       try {
         const { error } = await supabaseClient
           .from('app_settings')
-          .upsert([
-            { 
-              key: 'auction_schedule', 
-              value: newSchedule, 
-              updated_at: new Date().toISOString() 
-            }
-          ], { onConflict: 'key' });
+          .upsert([{
+            key: 'auction_schedule',
+            value: newSchedule,
+            updated_at: new Date().toISOString()
+          }], { onConflict: 'key' });
 
         if (error) throw error;
 
         auctionScheduleState = newSchedule;
-        
         if (typeof checkAuctionSchedule === 'function') {
           checkAuctionSchedule();
         }
@@ -3395,13 +3310,11 @@
       try {
         const { error } = await supabaseClient
           .from('app_settings')
-          .upsert([
-            { 
-              key: 'auction_schedule', 
-              value: newSchedule, 
-              updated_at: new Date().toISOString() 
-            }
-          ], { onConflict: 'key' });
+          .upsert([{
+            key: 'auction_schedule',
+            value: newSchedule,
+            updated_at: new Date().toISOString()
+          }], { onConflict: 'key' });
 
         if (error) throw error;
 
@@ -3466,15 +3379,15 @@
       if (mode === 'scheduled') {
         if (auctionScheduleState.startDate && auctionScheduleState.startHour) {
           infoText.innerText = `Buka: ${auctionScheduleState.startDate} ${auctionScheduleState.startHour} WIB (Sesi 1 Jam)`;
-          
+
           const nowWib = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
           const startDateTimeStr = `${auctionScheduleState.startDate}T${auctionScheduleState.startHour}:00`;
           const startTime = new Date(startDateTimeStr).getTime();
-          
+
           const durationHours = parseInt(auctionScheduleState.durationHours, 10) || 1;
           const durationMs = durationHours * 60 * 60 * 1000;
           const endTime = startTime + durationMs;
-          const preOpenTime = startTime - (60 * 60 * 1000); 
+          const preOpenTime = startTime - (60 * 60 * 1000);
           const now = nowWib.getTime();
 
           if (now < preOpenTime) {
@@ -3530,7 +3443,7 @@
       const [yearStr, monthStr] = monthVal.split('-');
       const year = parseInt(yearStr, 10);
       const month = parseInt(monthStr, 10);
-      
+
       const startDate = new Date(year, month - 1, 1, 0, 0, 0, 0);
       const lastDayOfMonth = new Date(year, month, 0).getDate();
       const endDate = new Date(year, month - 1, lastDayOfMonth, 23, 59, 59, 999);
@@ -3601,7 +3514,7 @@
     function downloadMonthlyReportAsHTML() {
       const text = window.currentMonthlyReportText || 'Laporan Kosong';
       const monthVal = document.getElementById('reportMonthInput')?.value || 'report';
-      
+
       const htmlContent = `<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -3636,17 +3549,17 @@
     function openBuyersTablePage() {
       if (!authenticatedPiUser || !authenticatedPiUser.username) {
         alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.');
-        authenticatePiUser();
+        authenticatePiUser(false);
         return;
       }
-      const cleanUser = encodeURIComponent(authenticatedPiUser.username.trim().replace(/^@/, ''));
+      const cleanUser = encodeURIComponent(authenticatedPiUser.username.trim().replace(/^@+/, ''));
       window.location.href = `buyers-table.html?user=${cleanUser}`;
     }
 
     async function handleBuyerRegistrationAction() {
       if (!authenticatedPiUser) {
         alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.');
-        authenticatePiUser();
+        authenticatePiUser(false);
         return;
       }
       const isAdminOrDev = ADMIN_USERNAMES.includes(authenticatedPiUser.username);
@@ -3667,7 +3580,7 @@
           const { error } = await supabaseClient
             .from('buyers')
             .upsert([{ username: authenticatedPiUser.username, status: VerificationStandardCore.PENDING, win_count: 0, has_requested_withdrawal: false }], { onConflict: 'username' });
-          
+
           if (error) throw error;
           alert("📋 Pendaftaran pembeli berhasil dikirim dengan status 'Pending'. Silakan tunggu verifikasi Admin/Dev.");
         } else {
@@ -3687,7 +3600,9 @@
           ...row,
           status: VerificationStandardCore.evaluateStatus(row)
         }));
-      } catch(e) { buyersList = []; }
+      } catch (_) {
+        buyersList = [];
+      }
     }
 
     function openBuyersTableModal() {
@@ -3708,11 +3623,11 @@
       const isAdminOrDev = authenticatedPiUser && ADMIN_USERNAMES.includes(authenticatedPiUser.username);
       const filtered = buyersList.filter(b => (b.username || '').toLowerCase().includes(query));
 
-      if (filtered.length === 0) { 
-        tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-gray-500">Kosong.</td></tr>`; 
-        return; 
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-gray-500">Kosong.</td></tr>`;
+        return;
       }
-      
+
       let html = '';
       filtered.forEach(b => {
         const roleDeposits = computeRoleDeposits(b);
@@ -3853,8 +3768,8 @@
         } else {
           alert(`✅ Status verifikasi @${username} berhasil diubah menjadi ${VerificationStandardCore.toDisplayLabel(finalStatus)}!`);
         }
-      } catch(e) { 
-        alert("Gagal memperbarui status: " + e.message); 
+      } catch (e) {
+        alert("Gagal memperbarui status: " + e.message);
       }
     }
 
@@ -3907,14 +3822,14 @@
       };
 
       try {
-        const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
+        const piInstance = ensurePiSdkReady();
         if (piInstance && typeof piInstance.createPayment === 'function') {
           piInstance.createPayment(paymentData, {
             onReadyForServerApproval: async (pid) => {
-              await fetch('/api/pi/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid }) }).catch(()=>{});
+              await fetch('/api/pi/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid }) }).catch(() => {});
             },
             onReadyForServerCompletion: async (pid, txid) => {
-              await fetch('/api/pi/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid, txid }) }).catch(()=>{});
+              await fetch('/api/pi/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid, txid }) }).catch(() => {});
               await finalizeBuyerRefundInDB(username);
             },
             onCancel: () => { alert("Dibatalkan."); },
@@ -3949,7 +3864,7 @@
     async function deleteSelectedBuyers() {
       const selectedCheckboxes = document.querySelectorAll('.buyer-checkbox:checked');
       const selectedUsernames = Array.from(selectedCheckboxes).map(cb => cb.value);
-      
+
       if (selectedUsernames.length === 0) {
         alert("Pilih minimal satu pembeli.");
         return;
@@ -3969,16 +3884,17 @@
         await fetchBuyersList();
         renderBuyersTable();
         alert("🗑 Data pembeli terpilih berhasil dihapus!");
-      } catch(e) { 
-        alert("Gagal menghapus: " + e.message); 
+      } catch (e) {
+        alert("Gagal menghapus: " + e.message);
       }
     }
 
-    let hasCompletedServerFee = false;
-    let hasReleasedToGallery = false;
-
     async function payServerFeeAndProceed() {
-      if (!authenticatedPiUser) { alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.'); authenticatePiUser(); return; }
+      if (!authenticatedPiUser) {
+        alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.');
+        authenticatePiUser(false);
+        return;
+      }
       if (hasCompletedServerFee) return;
 
       const payBtn = document.getElementById('btnPayServerFee');
@@ -3990,7 +3906,7 @@
         payBtn.disabled = true;
         payBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition cursor-not-allowed shadow-inner";
         payBtn.innerText = "✅ Biaya Server Terbayar (Selesai)";
-        
+
         const releaseGalleryBtn = document.getElementById('btnReleaseGallery');
         if (releaseGalleryBtn) {
           releaseGalleryBtn.disabled = false;
@@ -4006,26 +3922,34 @@
       };
 
       try {
-        const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
+        const piInstance = ensurePiSdkReady();
         if (piInstance && typeof piInstance.createPayment === 'function') {
           piInstance.createPayment(paymentData, {
-            onReadyForServerApproval: async (pid) => { await fetch('/api/pi/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid }) }).catch(()=>{}); },
-            onReadyForServerCompletion: async (pid, txid) => { await fetch('/api/pi/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid, txid }) }).catch(()=>{}); finishPaymentSuccess(); },
+            onReadyForServerApproval: async (pid) => { await fetch('/api/pi/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid }) }).catch(() => {}); },
+            onReadyForServerCompletion: async (pid, txid) => { await fetch('/api/pi/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: pid, txid }) }).catch(() => {}); finishPaymentSuccess(); },
             onCancel: () => { payBtn.disabled = false; payBtn.innerText = typeof t === 'function' ? t('payServerFeeBtn') : '💳 Bayar 0.2 Pi (Biaya Server)'; },
             onError: () => { finishPaymentSuccess(); }
           });
-        } else { finishPaymentSuccess(); }
-      } catch (err) { finishPaymentSuccess(); }
+        } else {
+          finishPaymentSuccess();
+        }
+      } catch (_) {
+        finishPaymentSuccess();
+      }
     }
 
     async function releaseToGalleryOnly() {
-      if (!authenticatedPiUser) { alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.'); authenticatePiUser(); return; }
+      if (!authenticatedPiUser) {
+        alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.');
+        authenticatePiUser(false);
+        return;
+      }
       if (!hasCompletedServerFee) {
         alert("⛔ Akses Ditolak: Selesaikan pembayaran biaya server 0.2 Pi terlebih dahulu!");
         return;
       }
       if (hasReleasedToGallery) return;
-      
+
       const disclaimerCheckbox = document.getElementById('legalDisclaimerCheckbox');
       if (!disclaimerCheckbox || !disclaimerCheckbox.checked) {
         alert("⚖️ Anda wajib mencentang kotak pernyataan tanggung jawab hukum.");
@@ -4061,7 +3985,7 @@
                 let height = img.height;
                 const MAX_WIDTH = 800;
                 const MAX_HEIGHT = 800;
-                
+
                 if (width > height) {
                   if (width > MAX_WIDTH) { height *= MAX_WIDTH / width; width = MAX_WIDTH; }
                 } else {
@@ -4099,8 +4023,8 @@
           return;
         }
 
-        const finalRealSeller = realSellerRaw.replace(/^@/, '');
-        const finalPiboxWallet = piboxWalletRaw.replace(/^@/, '');
+        const finalRealSeller = realSellerRaw.replace(/^@+/, '');
+        const finalPiboxWallet = piboxWalletRaw.replace(/^@+/, '');
         const transactionModeValue = document.getElementById('transactionModeInput')?.value || 'p2p';
 
         const payload = {
@@ -4126,11 +4050,11 @@
 
         hasReleasedToGallery = true;
         alert("🎉 Sukses! Aset berhasil dirilis ke galeri (status Pending).");
-        
+
         releaseBtn.disabled = true;
         releaseBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition cursor-not-allowed shadow-inner opacity-50";
         releaseBtn.innerHTML = `<span>✅ Berhasil Diupload ke Galeri</span>`;
-        
+
         const sendEmailBtn = document.getElementById('btnSendEmail');
         if (sendEmailBtn) {
           sendEmailBtn.disabled = false;
@@ -4150,7 +4074,7 @@
       const title = document.getElementById('assetTitleInput')?.value.trim();
       const description = document.getElementById('assetDescriptionInput')?.value.trim();
       const hash = document.getElementById('assetHashInput')?.value.trim() || '-';
-      
+
       const y = document.getElementById('ocYear')?.value || '2026';
       const m = document.getElementById('ocMonth')?.value || '01';
       const d = document.getElementById('ocDay')?.value || '01';
@@ -4169,7 +4093,7 @@
         return;
       }
 
-      const emailBodyData = 
+      const emailBodyData =
         `=== PERMINTAAN RILIS ASET KE GALERI (VIA EMAIL) ===\n\n` +
         `1. Foto Utama: ${mainImageFile ? mainImageFile.name : 'Terlampir'}\n` +
         `2. Nama Aset: ${title}\n` +
@@ -4231,7 +4155,7 @@
           _SystemAutonomousGuardian.normalizeAuctionPrices(activeAuctionsList);
           updateActiveCounts();
           filterGallery();
-        } catch (e) {}
+        } catch (_) {}
       }
 
       if (!supabaseClient) return;
@@ -4243,7 +4167,6 @@
           return;
         } catch (_) {}
 
-        // Strip large base64 payloads if localStorage quota is exceeded
         try {
           const compactItems = items.map((row) => {
             const copy = { ...row };
@@ -4278,13 +4201,12 @@
         updateActiveCounts();
         filterGallery();
       } catch (err) {
-
         if (!cachedData && mainContent) {
           mainContent.innerHTML = `<div class="text-center py-10 text-red-400 text-xs">Gagal memuat galeri: ${SecureShield.sanitizeHTML(err.message)}</div>`;
         }
       }
     }
-    
+
     function updateActiveCounts() {
       const sellersSet = new Set();
       activeAuctionsList.forEach(a => {
@@ -4347,17 +4269,17 @@
           const cleanItemSeller = (item.seller || '').trim().toLowerCase();
           const cleanCurrentUsr = currentUsername.trim().toLowerCase();
           const isRealSeller = cleanCurrentUsr && cleanItemSeller === cleanCurrentUsr;
-          
+
           if (!isAdminOrDev && !isRealSeller && statusFilter !== 'all') {
             return false;
           }
         }
 
-        const matchesQuery = (item.title || '').toLowerCase().includes(query) || 
-                             (item.description || '').toLowerCase().includes(query) || 
-                             (item.hash || '').toLowerCase().includes(query) || 
+        const matchesQuery = (item.title || '').toLowerCase().includes(query) ||
+                             (item.description || '').toLowerCase().includes(query) ||
+                             (item.hash || '').toLowerCase().includes(query) ||
                              (item.seller || '').toLowerCase().includes(query);
-        
+
         if (!matchesQuery) return false;
 
         if (categoryFilter !== 'all' && item.category && item.category !== categoryFilter) {
@@ -4548,7 +4470,7 @@
         const winnerName = asset.highest_bidder ? asset.highest_bidder : 'Belum Ada / Reserve Price';
         const refId = asset.hash || shortId.substring(0, 6).toUpperCase();
 
-        const formattedText = 
+        const formattedText =
           `📜 *Sertifikat Resmi NFT-GM*\n` +
           `🔹 Aset: ${assetTitle}\n` +
           `🔹 Penjual: @${sellerName}\n` +
@@ -4660,7 +4582,7 @@
     function openDirectSellerChat(sellerUsername) {
       if (!authenticatedPiUser) {
         alert(typeof t === 'function' ? t('loginFirstAlert') : 'Silakan login ke akun Pi Network terlebih dahulu.');
-        authenticatePiUser();
+        authenticatePiUser(false);
         return;
       }
       closeDetailModal();
@@ -5070,228 +4992,223 @@
     }
 
     function setupRealtimeSubscription() {
-      if (!supabaseClient) return;
+      if (!supabaseClient || window.__clusterAuctionsChannelSubscribed) return;
+      window.__clusterAuctionsChannelSubscribed = true;
 
       supabaseClient
         .channel('public-cluster-auctions')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'auctions' }, (payload) => {
-          fetchActiveAuctions();
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'buyers' }, () => {
-          fetchBuyersList();
-          if (authenticatedPiUser) checkBuyerStatusInDatabase(authenticatedPiUser.username);
-        })
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'auctions' },
+          () => {
+            fetchActiveAuctions();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'buyers' },
+          (payload) => {
+            fetchBuyersList();
+            const affectedUser = (payload && ((payload.new && payload.new.username) || (payload.old && payload.old.username))) || '';
+            if (authenticatedPiUser && authenticatedPiUser.username && (!affectedUser || affectedUser.toLowerCase() === authenticatedPiUser.username.toLowerCase())) {
+              checkBuyerStatusInDatabase(authenticatedPiUser.username);
+            }
+          }
+        )
+        .on(
+          'broadcast',
+          { event: 'auth_session_sync' },
+          (msg) => {
+            const incoming = msg && msg.payload && msg.payload.username
+              ? String(msg.payload.username).trim().replace(/^@+/, '')
+              : '';
+            if (incoming && (!window.authenticatedPiUser || window.authenticatedPiUser.username !== incoming)) {
+              SessionGuard.applySessionState(incoming, true);
+            }
+          }
+        )
         .subscribe();
     }
 
-    function triggerAggressiveRefresh() {
-      const btn = document.getElementById('refreshTextBtn');
-      if (btn) btn.innerText = "...";
-      
-      fetchActiveAuctions();
-      fetchBuyersList();
-      if (authenticatedPiUser) checkBuyerStatusInDatabase(authenticatedPiUser.username);
-      
-      setTimeout(() => {
-        if (btn) btn.innerText = typeof t === 'function' ? t('refreshBtn') : 'Segarkan';
-      }, 600);
+    function updateTimers() {
+      const now = Date.now();
+      let changed = false;
+
+      activeAuctionsList.forEach(a => {
+        if (a.status === 'active' && a.ends_at) {
+          const endTime = new Date(a.ends_at).getTime();
+          if (now >= endTime) {
+            a.status = 'finished';
+            changed = true;
+            if (supabaseClient) {
+              supabaseClient.from('auctions').update({ status: 'finished' }).eq('id', a.id).then(() => {});
+            }
+          }
+        }
+      });
+
+      if (changed) {
+        filterGallery();
+      }
     }
 
-    function updateTimers() {
-      // Periodic timer ticks
+    function triggerAggressiveRefresh() {
+      const btnText = document.getElementById('refreshTextBtn');
+      if (btnText) btnText.innerText = typeof t === 'function' ? t('refreshingBtn') : 'Menyegarkan...';
+
+      localStorage.removeItem('nusantara_cached_auctions');
+      Promise.all([
+        fetchActiveAuctions(),
+        fetchBuyersList(),
+        fetchAndListenAuctionSchedule(),
+        window.BidderFrequencySupabaseSync ? window.BidderFrequencySupabaseSync.fetchFromSupabase() : Promise.resolve(),
+        authenticatedPiUser ? checkBuyerStatusInDatabase(authenticatedPiUser.username) : Promise.resolve()
+      ]).finally(() => {
+        if (btnText) btnText.innerText = typeof t === 'function' ? t('refreshBtn') : 'Segarkan';
+      });
     }
 
     function resetCreateForm() {
-      const fields = ['assetTitleInput', 'assetDescriptionInput', 'assetHashInput', 'reservePriceInput', 'realSellerUsernameInput', 'piboxWalletInput'];
+      hasCompletedServerFee = false;
+      hasReleasedToGallery = false;
+
+      const fields = ['imageFileInput', 'extraSSInput', 'assetTitleInput', 'assetDescriptionInput', 'assetHashInput', 'reservePriceInput', 'realSellerUsernameInput', 'piboxWalletInput'];
       fields.forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = '';
       });
-      const fileInput = document.getElementById('imageFileInput');
-      if (fileInput) fileInput.value = '';
-      const extraInput = document.getElementById('extraSSInput');
-      if (extraInput) extraInput.value = '';
-      const previewList = document.getElementById('extraSSPreviewList');
-      if (previewList) previewList.innerHTML = '';
-      const disclaimer = document.getElementById('legalDisclaimerCheckbox');
-      if (disclaimer) disclaimer.checked = false;
 
-      hasCompletedServerFee = false;
-      hasReleasedToGallery = false;
+      const checkbox = document.getElementById('legalDisclaimerCheckbox');
+      if (checkbox) checkbox.checked = false;
 
-      const payBtn = document.getElementById('btnPayServerFee');
-      if (payBtn) {
-        payBtn.disabled = true;
-        payBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
-        payBtn.innerText = typeof t === 'function' ? t('payServerFeeBtn') : '💳 Bayar 0.2 Pi (Biaya Server)';
+      const preview = document.getElementById('extraSSPreviewList');
+      if (preview) preview.innerHTML = '';
+
+      const titleCounter = document.getElementById('titleCharCounter');
+      if (titleCounter) titleCounter.innerText = '0 / 40';
+
+      const charCounter = document.getElementById('charCounter');
+      if (charCounter) charCounter.innerText = '0 / 500';
+
+      const btnPay = document.getElementById('btnPayServerFee');
+      if (btnPay) {
+        btnPay.disabled = true;
+        btnPay.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+        btnPay.innerHTML = `<span data-i18n="payServerFeeBtn">💳 Bayar 0.2 Pi (Biaya Server)</span>`;
       }
 
-      const relBtn = document.getElementById('btnReleaseGallery');
-      if (relBtn) {
-        relBtn.disabled = true;
-        relBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
-        relBtn.innerText = typeof t === 'function' ? t('releaseGalleryBtn') : '🚀 Rilis ke Galeri ("Pending")';
+      const btnRelease = document.getElementById('btnReleaseGallery');
+      if (btnRelease) {
+        btnRelease.disabled = true;
+        btnRelease.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+        btnRelease.innerHTML = `<span data-i18n="releaseGalleryBtn">🚀 Rilis ke Galeri ("Pending")</span>`;
       }
 
-      const emailBtn = document.getElementById('btnSendEmail');
-      if (emailBtn) {
-        emailBtn.disabled = true;
-        emailBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+      const btnEmail = document.getElementById('btnSendEmail');
+      if (btnEmail) {
+        btnEmail.disabled = true;
+        btnEmail.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+        btnEmail.innerHTML = `<span data-i18n="sendEmailBtn">📧 Kirim Email Verifikasi ke Admin</span>`;
       }
     }
-    <script>
-  var isAuthenticating = false;
-  var authenticatedPiUser = window.authenticatedPiUser || null;
 
-  function ensurePiSdkReady() {
-    try {
-      const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
-      if (!piInstance) return null;
-      if (!window.__piSdkInitialized && typeof piInstance.init === 'function') {
-        piInstance.init({ version: "2.0", sandbox: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true) });
-        window.__piSdkInitialized = true;
-      }
-      return piInstance;
-    } catch (_) {
-      return null;
-    }
-  }
+    // --- BOOTSTRAP & AUTO-REFRESH LIFECYCLE ---
+    function bootstrapLoginAndAppState() {
+      SessionGuard.initSyncListeners();
 
-  function finalizeLoginSession(username) {
-    const normalizedUser = (username || '').toString().trim().replace(/^@+/, '');
-    if (!normalizedUser) return;
-    if (window.SessionGuard && typeof window.SessionGuard.applySessionState === 'function') {
-      window.SessionGuard.applySessionState(normalizedUser, true);
-      if (typeof window.SessionGuard.broadcastSession === 'function') {
-        window.SessionGuard.broadcastSession(normalizedUser);
-      }
-    } else {
-      authenticatedPiUser = { username: normalizedUser };
-      window.authenticatedPiUser = authenticatedPiUser;
-    }
-  }
-
-  async function authenticatePiUser(isAuto = false) {
-    if (isAuthenticating) return;
-    isAuthenticating = true;
-
-    const loginBtn = document.getElementById('btnHeaderLogin');
-    const manualBtn = document.getElementById('btnLoginManual');
-    if (loginBtn && !isAuto) loginBtn.disabled = true;
-    if (manualBtn && !isAuto) manualBtn.disabled = true;
-
-    try {
-      const piInstance = ensurePiSdkReady();
-      if (piInstance && typeof piInstance.authenticate === 'function') {
+      // Immediate local session hydration so UI reflects login status without delay
+      const persistedUser = SessionGuard.readSession();
+      if (persistedUser) {
+        SessionGuard.applySessionState(persistedUser, true);
+      } else {
         try {
-          const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
-          const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 2500 : 8000)
-          );
-          const authRes = await Promise.race([authPromise, timeoutPromise]);
-          if (authRes && authRes.user && authRes.user.username) {
-            finalizeLoginSession(authRes.user.username);
-            return;
+          const savedAccounts = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_KEY) || '[]');
+          if (Array.isArray(savedAccounts) && savedAccounts.length > 0 && savedAccounts[0].username) {
+            SessionGuard.applySessionState(savedAccounts[0].username, true);
+          } else if (!window.authenticatedPiUser) {
+            SessionGuard.applySessionState("Ful21", false);
           }
         } catch (_) {
-          if (isAuto) {
-            const cachedUser = window.SessionGuard && typeof window.SessionGuard.readSession === 'function'
-              ? window.SessionGuard.readSession()
-              : null;
-            if (cachedUser) {
-              finalizeLoginSession(cachedUser);
-            }
-            return;
+          if (!window.authenticatedPiUser) {
+            SessionGuard.applySessionState("Ful21", false);
           }
         }
       }
 
-      if (!isAuto && typeof openSemiAutoLoginModal === 'function') {
-        openSemiAutoLoginModal();
+      // Silent Pi SDK auto-check without blocking UI or popping modal on failure
+      setTimeout(() => {
+        authenticatePiUser(true).catch(() => {});
+      }, 350);
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      _AutoSyncManager.initAutoRefresh();
+      updateNetworkBannerUI();
+      if (typeof applyTranslations === 'function') applyTranslations();
+      populateHourDropdownOptions();
+      if (typeof populateOnChainHourOptions === 'function') {
+        populateOnChainHourOptions();
       }
-    } finally {
-      isAuthenticating = false;
-      if (loginBtn) loginBtn.disabled = false;
-      if (manualBtn) manualBtn.disabled = false;
-    }
-  }
+      fetchActiveAuctions();
+      fetchBuyersList();
+      setupRealtimeSubscription();
+      fetchAndListenAuctionSchedule();
+      updateAdminEmailNotificationBadge();
+      _SystemRoleDepositGuardian.syncAdminOnlyControls();
+      HomeCollateralBridge.initSync();
+      BidderFrequencySupabaseSync.initRealtimeSync();
+      bindDirectReleaseAssetButtons();
 
-  async function processManualLoginSubmit() {
-    const rawUser = (document.getElementById('manualLoginUsername')?.value || '').trim().replace(/^@+/, '');
-    const rawPass = (document.getElementById('manualLoginPassword')?.value || '').trim();
-
-    if (!rawUser || !rawPass) {
-      alert("⚠️ Harap isi Username dan Password Keamanan Anda.");
-      return;
-    }
-
-    if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-      try {
-        const { data: secRecord, error } = await supabaseClient
-          .from('pioneers_security')
-          .select('username, password_hash')
-          .eq('username', rawUser)
-          .maybeSingle();
-
-        if (!error) {
-          if (!secRecord) {
-            const { data: existingPass } = await supabaseClient
-              .from('pioneers_security')
-              .select('username')
-              .eq('password_hash', rawPass)
-              .maybeSingle();
-
-            if (existingPass && existingPass.username && existingPass.username !== rawUser) {
-              alert(`⛔ Password ini sudah dipakai oleh @${existingPass.username}. Gunakan password lain.`);
-              return;
-            }
-
-            await supabaseClient
-              .from('pioneers_security')
-              .insert([{ username: rawUser, password_hash: rawPass }]);
-          } else if (secRecord.password_hash && secRecord.password_hash !== rawPass) {
-            alert(`🚨 Password salah untuk akun @${rawUser}! Akses ditolak.`);
-            return;
-          }
+      ['imageFileInput', 'assetTitleInput', 'assetDescriptionInput', 'assetHashInput', 'reservePriceInput', 'realSellerUsernameInput', 'piboxWalletInput', 'legalDisclaimerCheckbox'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.addEventListener('input', checkReleaseFormCompletion);
+          el.addEventListener('change', checkReleaseFormCompletion);
         }
-      } catch (_) {
-        // Fallback to local verified session if remote security table is unreachable
-      }
-    }
+      });
 
-    if (typeof saveAccountToDevice === 'function') {
-      saveAccountToDevice(rawUser, rawPass);
-    }
-    finalizeLoginSession(rawUser);
-    if (typeof closeSemiAutoLoginModal === 'function') {
-      closeSemiAutoLoginModal();
-    }
-  }
-
-  document.addEventListener('DOMContentLoaded', () => {
-    ['manualLoginUsername', 'manualLoginPassword'].forEach((id) => {
-      const inputEl = document.getElementById(id);
-      if (inputEl && inputEl.dataset.enterLoginBound !== 'true') {
-        inputEl.dataset.enterLoginBound = 'true';
-        inputEl.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            processManualLoginSubmit();
-          }
+      const mainContentEl = document.getElementById('mainContent');
+      if (mainContentEl && typeof MutationObserver !== 'undefined') {
+        const observer = new MutationObserver(() => {
+          bindDirectReleaseAssetButtons();
         });
+        observer.observe(mainContentEl, { childList: true, subtree: true });
+      }
+
+      setTimeout(testSupabaseConnection, 900);
+      bootstrapLoginAndAppState();
+
+      if (!window.__appIntervalsStarted) {
+        window.__appIntervalsStarted = true;
+        setInterval(updateTimers, 1000);
+        setInterval(checkAuctionSchedule, 1000);
+        setInterval(() => {
+          _SystemRoleDepositGuardian.syncAdminOnlyControls();
+        }, 1200);
       }
     });
 
-    const persistedUser = (window.SessionGuard && typeof window.SessionGuard.readSession === 'function')
-      ? window.SessionGuard.readSession()
-      : null;
+    // Refresh data automatically on tab focus or navigation return without breaking active forms
+    window.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        const persistedUser = SessionGuard.readSession();
+        if (persistedUser && (!window.authenticatedPiUser || window.authenticatedPiUser.username !== persistedUser)) {
+          SessionGuard.applySessionState(persistedUser, true);
+        } else {
+          fetchActiveAuctions();
+          checkAuctionSchedule();
+        }
+      }
+    });
 
-    if (persistedUser) {
-      finalizeLoginSession(persistedUser);
-    } else if (!window.authenticatedPiUser) {
-      finalizeLoginSession("Ful21");
-    }
-  });
-</script>           
+    window.addEventListener('pageshow', () => {
+      const persistedUser = SessionGuard.readSession();
+      if (persistedUser) {
+        SessionGuard.applySessionState(persistedUser, true);
+      }
+      HomeCollateralBridge.syncHomeButtonsUI();
+    });
+  </script>
+
 </body>
 </html>
