@@ -3212,7 +3212,145 @@
         }
       },
 
-      // Submit proposed payment amount to Pi SDK
+      persistSingleCollateralPayment: async function(username, roleType, txRef, paidAmountPi) {
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
+        const cleanRole = (roleType || '').toString().trim().toLowerCase();
+        if (!cleanUser || (cleanRole !== 'seller' && cleanRole !== 'buyer')) return;
+
+        const keyLower = cleanUser.toLowerCase();
+        const currentState = this.getUserCollateralState(cleanUser);
+        const addedAmount = this.toExact(paidAmountPi ?? this.collateralAmount);
+
+        const nextSellerBal = cleanRole === 'seller'
+          ? Math.min(this.collateralAmount, this.addExact(currentState.sellerBalance, addedAmount))
+          : currentState.sellerBalance;
+        const nextBuyerBal = cleanRole === 'buyer'
+          ? Math.min(this.collateralAmount, this.addExact(currentState.buyerBalance, addedAmount))
+          : currentState.buyerBalance;
+        const nextTotalBal = this.addExact(nextSellerBal, nextBuyerBal);
+
+        const nextSellerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextSellerBal, false, Boolean(IS_TESTNET));
+        const nextBuyerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextBuyerBal, false, Boolean(IS_TESTNET));
+        const combinedRole = (nextSellerBal > 0 && nextBuyerBal > 0)
+          ? VerificationStandardCore.ROLE_BOTH
+          : (cleanRole === 'seller' ? VerificationStandardCore.ROLE_SELLER : VerificationStandardCore.ROLE_BUYER);
+        const nowIso = new Date().toISOString();
+
+        const ledgerPatch = {
+          username: cleanUser,
+          role: combinedRole,
+          seller_deposit_balance: nextSellerBal,
+          buyer_deposit_balance: nextBuyerBal,
+          deposit_balance: nextTotalBal,
+          seller_status: nextSellerStatus,
+          buyer_status: nextBuyerStatus,
+          status: (nextBuyerStatus === 'active' || nextSellerStatus === 'active')
+            ? VerificationStandardCore.APPROVED
+            : VerificationStandardCore.PENDING,
+          last_payment_ref: txRef || 'PI-SDK',
+          updated_at: nowIso
+        };
+
+        this.writeLedgerRecord(cleanUser, ledgerPatch);
+
+        if (typeof buyersList !== 'undefined' && Array.isArray(buyersList)) {
+          const idx = buyersList.findIndex(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === keyLower);
+          if (idx !== -1) {
+            buyersList[idx] = {
+              ...buyersList[idx],
+              ...ledgerPatch,
+              status: VerificationStandardCore.evaluateStatus({ ...buyersList[idx], ...ledgerPatch })
+            };
+          } else {
+            buyersList.push({
+              ...ledgerPatch,
+              has_requested_withdrawal: false
+            });
+          }
+        }
+
+        if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+          try {
+            const { data: existingRow } = await supabaseClient
+              .from('buyers')
+              .select('id, role')
+              .ilike('username', cleanUser)
+              .maybeSingle();
+
+            const dbPayload = {
+              username: cleanUser,
+              role: combinedRole,
+              seller_deposit_balance: nextSellerBal,
+              buyer_deposit_balance: nextBuyerBal,
+              deposit_balance: nextTotalBal,
+              status: ledgerPatch.status,
+              has_requested_withdrawal: false,
+              updated_at: nowIso
+            };
+
+            if (existingRow && existingRow.id) {
+              const { error: updErr } = await supabaseClient
+                .from('buyers')
+                .update(dbPayload)
+                .eq('id', existingRow.id);
+
+              if (updErr && /column/i.test(updErr.message || '')) {
+                await supabaseClient
+                  .from('buyers')
+                  .update({
+                    deposit_balance: nextTotalBal,
+                    status: ledgerPatch.status,
+                    has_requested_withdrawal: false
+                  })
+                  .eq('id', existingRow.id);
+              }
+            } else {
+              const { error: insErr } = await supabaseClient
+                .from('buyers')
+                .upsert([dbPayload], { onConflict: 'username' });
+
+              if (insErr && /column/i.test(insErr.message || '')) {
+                await supabaseClient
+                  .from('buyers')
+                  .upsert([{
+                    username: cleanUser,
+                    deposit_balance: nextTotalBal,
+                    status: ledgerPatch.status,
+                    has_requested_withdrawal: false
+                  }], { onConflict: 'username' });
+              }
+            }
+
+            await supabaseClient.from('auction_deposits_log').insert([{
+              username: cleanUser,
+              amount: addedAmount,
+              type: `collateral_${cleanRole}`,
+              memo: `PI_SDK[${cleanRole.toUpperCase()}] @${cleanUser} +${addedAmount} Pi (Ref: ${txRef || 'PI-SDK'})`
+            }]);
+          } catch (_) {}
+        }
+
+        if (cleanRole === 'buyer' && nextBuyerStatus === 'active') {
+          isBuyerApproved = true;
+        }
+
+        if (typeof updateDetailedDepositDisplay === 'function') {
+          updateDetailedDepositDisplay(nextBuyerBal, nextSellerBal);
+        }
+        if (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.renderUserLedgerBreakdown === 'function') {
+          window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(cleanUser);
+        }
+        if (typeof renderBuyersTable === 'function') {
+          renderBuyersTable();
+        }
+        if (typeof renderGallery === 'function') {
+          renderGallery();
+        }
+
+        this.broadcastCollateralSync(ledgerPatch);
+      },
+
+      // Submit proposed payment amount to Pi SDK and open Pi payment modal
       triggerPiSdkTopup: async function(username, roleType, amountPi) {
         const cleanAmount = Math.min(
           this.collateralAmount,
@@ -3227,12 +3365,13 @@
           throw new Error('Pi SDK createPayment unavailable in this environment.');
         }
 
-        if (typeof piInstance.authenticate === 'function') {
+        if (typeof piInstance.authenticate === 'function' && (!window.authenticatedPiUser || !window.authenticatedPiUser.username || window.authenticatedPiUser.username === 'Ful21')) {
           try {
             const authRes = await piInstance.authenticate(['username', 'payments'], () => {});
             if (authRes && authRes.user && authRes.user.username) {
               const sdkUser = String(authRes.user.username).trim().replace(/^@/, '');
-              if (sdkUser && sdkUser.toLowerCase() !== String(username || '').toLowerCase()) {
+              if (sdkUser) {
+                username = sdkUser;
                 finalizeLoginSession(sdkUser);
               }
             }
@@ -3241,11 +3380,11 @@
 
         return await new Promise((resolve, reject) => {
           const timeoutId = setTimeout(() => {
-            reject(new Error('Pi SDK payment request timed out.'));
-          }, 30000);
+            reject(new Error('Pi SDK payment popup timed out.'));
+          }, 60000);
 
           try {
-            piInstance.createPayment(
+            const paymentPromise = piInstance.createPayment(
               {
                 amount: Number(cleanAmount.toFixed(6)),
                 memo: `PIBOX-${roleType.toUpperCase()}-COLLATERAL-${PiPrecisionMath.formatPi(cleanAmount)}PI-@${username}`,
@@ -3270,12 +3409,28 @@
                   clearTimeout(timeoutId);
                   reject(new Error(`Payment cancelled (${paymentId || 'user'})`));
                 },
-                onError: function(error) {
+                onError: function(error, payment) {
                   clearTimeout(timeoutId);
-                  reject(error || new Error('Pi SDK payment error'));
+                  reject(error || payment || new Error('Pi SDK payment error'));
                 }
               }
             );
+
+            if (paymentPromise && typeof paymentPromise.then === 'function') {
+              paymentPromise.then((res) => {
+                if (res && (res.txid || res.identifier)) {
+                  clearTimeout(timeoutId);
+                  resolve({
+                    paymentId: res.identifier || res.txid,
+                    txid: (res.transaction && res.transaction.txid) || res.txid || res.identifier,
+                    amount: cleanAmount
+                  });
+                }
+              }).catch((promiseErr) => {
+                clearTimeout(timeoutId);
+                reject(promiseErr);
+              });
+            }
           } catch (invokeErr) {
             clearTimeout(timeoutId);
             reject(invokeErr);
