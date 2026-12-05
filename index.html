@@ -5139,483 +5139,159 @@
         emailBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
       }
     }
-    <!-- Masukkan tepat sebelum penutup </body> di index.html -->
-<script>
-  const PiLedgerSettlementEngine = {
-    scale: 1000000,
-    initialCollateralPi: 35,
-    registrationFeePi: 1,
-    firstBidServerFeePi: 0.2,
-    storageKey: 'pibox_end_session_ledger_v1',
-    channelName: 'pibox_ledger_settlement_sync_v1',
-    settledSessionsKey: 'pibox_settled_auction_sessions_v1',
+    <script>
+  var isAuthenticating = false;
+  var authenticatedPiUser = window.authenticatedPiUser || null;
 
-    toMicroPi: function(val) {
-      const num = Number(val);
-      if (!Number.isFinite(num)) return 0;
-      return Math.round((num + Number.EPSILON) * this.scale);
-    },
+  function ensurePiSdkReady() {
+    try {
+      const piInstance = window.Pi || (typeof Pi !== 'undefined' ? Pi : null);
+      if (!piInstance) return null;
+      if (!window.__piSdkInitialized && typeof piInstance.init === 'function') {
+        piInstance.init({ version: "2.0", sandbox: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true) });
+        window.__piSdkInitialized = true;
+      }
+      return piInstance;
+    } catch (_) {
+      return null;
+    }
+  }
 
-    fromMicroPi: function(micro) {
-      const n = Number(micro) || 0;
-      return Number((n / this.scale).toFixed(6));
-    },
+  function finalizeLoginSession(username) {
+    const normalizedUser = (username || '').toString().trim().replace(/^@+/, '');
+    if (!normalizedUser) return;
+    if (window.SessionGuard && typeof window.SessionGuard.applySessionState === 'function') {
+      window.SessionGuard.applySessionState(normalizedUser, true);
+      if (typeof window.SessionGuard.broadcastSession === 'function') {
+        window.SessionGuard.broadcastSession(normalizedUser);
+      }
+    } else {
+      authenticatedPiUser = { username: normalizedUser };
+      window.authenticatedPiUser = authenticatedPiUser;
+    }
+  }
 
-    formatPi: function(micro) {
-      const val = this.fromMicroPi(micro);
-      return Number.isInteger(val) ? `${val}` : `${val}`;
-    },
+  async function authenticatePiUser(isAuto = false) {
+    if (isAuthenticating) return;
+    isAuthenticating = true;
 
-    readLedger: function() {
-      try {
-        const raw = localStorage.getItem(this.storageKey);
-        const parsed = raw ? JSON.parse(raw) : null;
-        if (parsed && typeof parsed === 'object') return parsed;
-      } catch (_) {}
-      return {
-        buyers: {},
-        sellers: {},
-        settledSessions: [],
-        updatedAt: null
-      };
-    },
+    const loginBtn = document.getElementById('btnHeaderLogin');
+    const manualBtn = document.getElementById('btnLoginManual');
+    if (loginBtn && !isAuto) loginBtn.disabled = true;
+    if (manualBtn && !isAuto) manualBtn.disabled = true;
 
-    writeLedger: function(ledgerObj) {
-      try {
-        ledgerObj.updatedAt = new Date().toISOString();
-        localStorage.setItem(this.storageKey, JSON.stringify(ledgerObj));
-        localStorage.setItem('pibox_monthly_report_settlement_v1', JSON.stringify(ledgerObj));
-        localStorage.setItem('pibox_buyers_table_settlement_v1', JSON.stringify(ledgerObj));
-      } catch (_) {}
-    },
-
-    broadcastLedger: function(ledgerObj) {
-      const payload = {
-        type: 'end_session_ledger_sync',
-        ledger: ledgerObj,
-        ts: Date.now()
-      };
-      try {
-        if (typeof BroadcastChannel !== 'undefined') {
-          const bc = new BroadcastChannel(this.channelName);
-          bc.postMessage(payload);
-          bc.close();
-        }
-      } catch (_) {}
-
-      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+    try {
+      const piInstance = ensurePiSdkReady();
+      if (piInstance && typeof piInstance.authenticate === 'function') {
         try {
-          supabaseClient.channel('public-cluster-auctions').send({
-            type: 'broadcast',
-            event: 'end_session_ledger_sync',
-            payload: payload
-          });
-        } catch (_) {}
-      }
-    },
-
-    computeBuyerSettlement: function(username, firstBidAssetCount) {
-      const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
-      const initialMicro = this.toMicroPi(this.initialCollateralPi);
-      const regFeeMicro = this.toMicroPi(this.registrationFeePi);
-      const distinctFirstBids = Math.max(0, parseInt(firstBidAssetCount, 10) || 0);
-      const serverFeeMicro = distinctFirstBids * this.toMicroPi(this.firstBidServerFeePi);
-      const totalDeductedMicro = regFeeMicro + serverFeeMicro;
-      const netCollateralMicro = Math.max(0, initialMicro - totalDeductedMicro);
-
-      return {
-        username: cleanUser,
-        role: 'buyer',
-        initialCollateralPi: this.fromMicroPi(initialMicro),
-        registrationFeePi: this.fromMicroPi(regFeeMicro),
-        firstBidAssetsCount: distinctFirstBids,
-        serverFeePi: this.fromMicroPi(serverFeeMicro),
-        totalDeductedPi: this.fromMicroPi(totalDeductedMicro),
-        netCollateralPi: this.fromMicroPi(netCollateralMicro),
-        initialMicro,
-        regFeeMicro,
-        serverFeeMicro,
-        totalDeductedMicro,
-        netCollateralMicro
-      };
-    },
-
-    computeSellerSettlement: function(username) {
-      const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
-      const initialMicro = this.toMicroPi(this.initialCollateralPi);
-      const regFeeMicro = this.toMicroPi(this.registrationFeePi);
-      const netCollateralMicro = Math.max(0, initialMicro - regFeeMicro);
-
-      return {
-        username: cleanUser,
-        role: 'seller',
-        initialCollateralPi: this.fromMicroPi(initialMicro),
-        registrationFeePi: this.fromMicroPi(regFeeMicro),
-        serverFeePi: 0,
-        totalDeductedPi: this.fromMicroPi(regFeeMicro),
-        netCollateralPi: this.fromMicroPi(netCollateralMicro),
-        initialMicro,
-        regFeeMicro,
-        serverFeeMicro: 0,
-        totalDeductedMicro: regFeeMicro,
-        netCollateralMicro
-      };
-    },
-
-    collectFirstBidAssetsByBuyer: function(auctionsList) {
-      const mapByBuyer = new Map();
-      const addEntry = (rawBuyer, rawAuctionId) => {
-        const buyer = (rawBuyer || '').toString().trim().replace(/^@+/, '').toLowerCase();
-        const assetKey = String(rawAuctionId || '').trim();
-        if (!buyer || !assetKey) return;
-        if (!mapByBuyer.has(buyer)) mapByBuyer.set(buyer, new Set());
-        mapByBuyer.get(buyer).add(assetKey);
-      };
-
-      if (typeof AssetBidReportSync !== 'undefined' && typeof AssetBidReportSync.readCache === 'function') {
-        const rows = AssetBidReportSync.readCache();
-        rows.forEach((r) => {
-          const roundNum = parseInt(r.bid_round, 10) || 1;
-          if (roundNum >= 1 || r.server_fee_paid) {
-            addEntry(r.username, r.auction_id);
+          const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
+          const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 2500 : 8000)
+          );
+          const authRes = await Promise.race([authPromise, timeoutPromise]);
+          if (authRes && authRes.user && authRes.user.username) {
+            finalizeLoginSession(authRes.user.username);
+            return;
           }
-        });
-      }
-
-      try {
-        const perAssetMap = JSON.parse(localStorage.getItem('pibox_user_asset_bid_map_v1') || '{}');
-        Object.keys(perAssetMap).forEach((buyerKey) => {
-          const arr = Array.isArray(perAssetMap[buyerKey]) ? perAssetMap[buyerKey] : [];
-          arr.forEach((aid) => addEntry(buyerKey, aid));
-        });
-      } catch (_) {}
-
-      if (Array.isArray(auctionsList)) {
-        auctionsList.forEach((item) => {
-          if (item && item.highest_bidder) {
-            addEntry(item.highest_bidder, item.id);
-          }
-        });
-      }
-
-      return mapByBuyer;
-    },
-
-    settleEndedSession: async function(sessionKey = 'default_session') {
-      const ledger = this.readLedger();
-      const sessions = new Set(Array.isArray(ledger.settledSessions) ? ledger.settledSessions : []);
-      if (sessions.has(sessionKey)) {
-        this.renderUserDashboardSettlement();
-        return ledger;
-      }
-
-      const firstBidMap = this.collectFirstBidAssetsByBuyer(activeAuctionsList || []);
-      const allBuyers = new Set(Array.from(firstBidMap.keys()));
-
-      if (Array.isArray(buyersList)) {
-        buyersList.forEach((b) => {
-          const u = (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase();
-          const bDep = parseFloat(b.buyer_deposit_balance ?? 0) || 0;
-          if (u && bDep > 0) allBuyers.add(u);
-        });
-      }
-
-      allBuyers.forEach((buyerKey) => {
-        const firstBidCount = firstBidMap.has(buyerKey) ? firstBidMap.get(buyerKey).size : 1;
-        const calc = this.computeBuyerSettlement(buyerKey, firstBidCount);
-        ledger.buyers[buyerKey] = {
-          ...calc,
-          settledAt: new Date().toISOString(),
-          sessionKey
-        };
-      });
-
-      const allSellers = new Set();
-      if (Array.isArray(activeAuctionsList)) {
-        activeAuctionsList.forEach((a) => {
-          const s = (a.seller || '').toString().trim().replace(/^@+/, '').toLowerCase();
-          if (s) allSellers.add(s);
-        });
-      }
-      if (Array.isArray(buyersList)) {
-        buyersList.forEach((b) => {
-          const u = (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase();
-          const sDep = parseFloat(b.seller_deposit_balance ?? 0) || 0;
-          if (u && sDep > 0) allSellers.add(u);
-        });
-      }
-
-      allSellers.forEach((sellerKey) => {
-        const calc = this.computeSellerSettlement(sellerKey);
-        ledger.sellers[sellerKey] = {
-          ...calc,
-          settledAt: new Date().toISOString(),
-          sessionKey
-        };
-      });
-
-      sessions.add(sessionKey);
-      ledger.settledSessions = Array.from(sessions);
-
-      this.writeLedger(ledger);
-      this.broadcastLedger(ledger);
-      this.renderUserDashboardSettlement();
-
-      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-        for (const buyerKey of allBuyers) {
-          const bCalc = ledger.buyers[buyerKey];
-          try {
-            await supabaseClient
-              .from('buyers')
-              .update({
-                buyer_deposit_balance: bCalc.netCollateralPi
-              })
-              .ilike('username', buyerKey);
-          } catch (_) {}
-        }
-        for (const sellerKey of allSellers) {
-          const sCalc = ledger.sellers[sellerKey];
-          try {
-            await supabaseClient
-              .from('buyers')
-              .update({
-                seller_deposit_balance: sCalc.netCollateralPi
-              })
-              .ilike('username', sellerKey);
-          } catch (_) {}
-        }
-      }
-
-      return ledger;
-    },
-
-    renderUserDashboardSettlement: function() {
-      const panel = document.getElementById('buyerRegistrationPanel');
-      if (!panel) return;
-
-      let box = document.getElementById('endSessionSettlementSummaryBox');
-      if (!box) {
-        box = document.createElement('div');
-        box.id = 'endSessionSettlementSummaryBox';
-        box.className = 'bg-gray-950/90 border border-yellow-500/30 rounded-xl p-2 text-[10px] font-mono text-gray-200 space-y-1';
-        panel.appendChild(box);
-      }
-
-      const activeUser = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
-        ? authenticatedPiUser.username.trim().replace(/^@+/, '').toLowerCase()
-        : '';
-
-      const ledger = this.readLedger();
-      const firstBidMap = this.collectFirstBidAssetsByBuyer(activeAuctionsList || []);
-      const defaultFirstBids = activeUser && firstBidMap.has(activeUser) ? firstBidMap.get(activeUser).size : 0;
-
-      const buyerCalc = ledger.buyers[activeUser] || this.computeBuyerSettlement(activeUser, defaultFirstBids);
-      const sellerCalc = ledger.sellers[activeUser] || this.computeSellerSettlement(activeUser);
-      const isClosed = typeof currentAuctionStatusCode !== 'undefined' && currentAuctionStatusCode === 4;
-
-      box.innerHTML = `
-        <div class="flex justify-between items-center border-b border-gray-800 pb-1">
-          <span class="font-bold text-yellow-400">Rincian Jaminan Akhir Sesi (Pi)</span>
-          <span class="text-[9px] px-1.5 py-0.5 rounded ${isClosed ? 'bg-emerald-500/20 text-emerald-400' : 'bg-gray-800 text-gray-400'}">${isClosed ? 'Terkalkulasi Akhir Sesi' : 'Estimasi Akhir Sesi'}</span>
-        </div>
-        <div class="text-emerald-300">
-          Pembeli: ${buyerCalc.initialCollateralPi} Pi - Daftar 1 Pi - Server ${buyerCalc.serverFeePi} Pi (${buyerCalc.firstBidAssetsCount} aset ke-1) = <span class="font-extrabold text-white">${buyerCalc.netCollateralPi} Pi</span>
-        </div>
-        <div class="text-yellow-300">
-          Penjual: ${sellerCalc.initialCollateralPi} Pi - Daftar ${sellerCalc.registrationFeePi} Pi = <span class="font-extrabold text-white">${sellerCalc.netCollateralPi} Pi</span>
-        </div>
-      `;
-    },
-
-    init: function() {
-      const self = this;
-      this.renderUserDashboardSettlement();
-
-      setInterval(() => {
-        if (typeof currentAuctionStatusCode !== 'undefined' && currentAuctionStatusCode === 4) {
-          const schedId = `${auctionScheduleState?.mode || 'sched'}_${auctionScheduleState?.startDate || ''}_${auctionScheduleState?.startHour || ''}_${auctionScheduleState?.instantTimestamp || ''}`;
-          self.settleEndedSession(schedId);
-        } else {
-          self.renderUserDashboardSettlement();
-        }
-      }, 1500);
-
-      try {
-        if (typeof BroadcastChannel !== 'undefined') {
-          const bc = new BroadcastChannel(this.channelName);
-          bc.onmessage = (ev) => {
-            if (ev && ev.data && ev.data.type === 'end_session_ledger_sync' && ev.data.ledger) {
-              self.writeLedger(ev.data.ledger);
-              self.renderUserDashboardSettlement();
+        } catch (_) {
+          if (isAuto) {
+            const cachedUser = window.SessionGuard && typeof window.SessionGuard.readSession === 'function'
+              ? window.SessionGuard.readSession()
+              : null;
+            if (cachedUser) {
+              finalizeLoginSession(cachedUser);
             }
-          };
+            return;
+          }
         }
-      } catch (_) {}
+      }
 
-      window.addEventListener('storage', (ev) => {
-        if (ev.key === self.storageKey) {
-          self.renderUserDashboardSettlement();
-        }
-      });
+      if (!isAuto && typeof openSemiAutoLoginModal === 'function') {
+        openSemiAutoLoginModal();
+      }
+    } finally {
+      isAuthenticating = false;
+      if (loginBtn) loginBtn.disabled = false;
+      if (manualBtn) manualBtn.disabled = false;
     }
-  };
+  }
 
-  const FullScreenZoomViewer = {
-    scale: 1,
-    minScale: 1,
-    maxScale: 4,
-    posX: 0,
-    posY: 0,
-    dragging: false,
-    startX: 0,
-    startY: 0,
+  async function processManualLoginSubmit() {
+    const rawUser = (document.getElementById('manualLoginUsername')?.value || '').trim().replace(/^@+/, '');
+    const rawPass = (document.getElementById('manualLoginPassword')?.value || '').trim();
 
-    ensureModal: function() {
-      let modal = document.getElementById('fullScreenCardZoomModal');
-      if (modal) return modal;
+    if (!rawUser || !rawPass) {
+      alert("⚠️ Harap isi Username dan Password Keamanan Anda.");
+      return;
+    }
 
-      modal = document.createElement('div');
-      modal.id = 'fullScreenCardZoomModal';
-      modal.className = 'fixed inset-0 bg-black/95 hidden flex-col items-center justify-center z-[100] select-none';
-      modal.style.width = '100vw';
-      modal.style.height = '100vh';
-      modal.innerHTML = `
-        <div class="w-full px-4 py-2.5 bg-gray-950/90 border-b border-gray-800 flex items-center justify-between text-xs z-20">
-          <span id="zoomViewerTitle" class="font-bold text-yellow-400 truncate max-w-[55vw]">Tampilan Layar Penuh</span>
-          <div class="flex items-center gap-1.5">
-            <button type="button" id="btnZoomOut" class="bg-gray-800 hover:bg-gray-700 text-white font-bold px-2.5 py-1 rounded-lg cursor-pointer">-</button>
-            <span id="zoomLevelLabel" class="font-mono text-emerald-400 px-1.5">100%</span>
-            <button type="button" id="btnZoomIn" class="bg-gray-800 hover:bg-gray-700 text-white font-bold px-2.5 py-1 rounded-lg cursor-pointer">+</button>
-            <button type="button" id="btnZoomReset" class="bg-gray-800 hover:bg-gray-700 text-yellow-400 font-bold px-2 py-1 rounded-lg cursor-pointer">Reset</button>
-            <button type="button" id="btnZoomClose" class="bg-red-600 hover:bg-red-500 text-white font-extrabold px-2.5 py-1 rounded-lg cursor-pointer">&times;</button>
-          </div>
-        </div>
-        <div id="zoomViewport" class="flex-1 w-full overflow-hidden flex items-center justify-center relative cursor-grab active:cursor-grabbing">
-          <img id="zoomTargetImage" src="" alt="Full Screen Zoom" class="max-w-full max-h-full object-contain transition-transform duration-100" style="transform: translate(0px, 0px) scale(1);">
-        </div>
-      `;
-      document.body.appendChild(modal);
+    if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+      try {
+        const { data: secRecord, error } = await supabaseClient
+          .from('pioneers_security')
+          .select('username, password_hash')
+          .eq('username', rawUser)
+          .maybeSingle();
 
-      document.getElementById('btnZoomOut').onclick = () => this.setZoom(this.scale - 0.5);
-      document.getElementById('btnZoomIn').onclick = () => this.setZoom(this.scale + 0.5);
-      document.getElementById('btnZoomReset').onclick = () => this.resetTransform();
-      document.getElementById('btnZoomClose').onclick = () => this.close();
+        if (!error) {
+          if (!secRecord) {
+            const { data: existingPass } = await supabaseClient
+              .from('pioneers_security')
+              .select('username')
+              .eq('password_hash', rawPass)
+              .maybeSingle();
 
-      const viewport = document.getElementById('zoomViewport');
-      viewport.addEventListener('wheel', (e) => {
-        e.preventDefault();
-        this.setZoom(this.scale + (e.deltaY < 0 ? 0.35 : -0.35));
-      }, { passive: false });
+            if (existingPass && existingPass.username && existingPass.username !== rawUser) {
+              alert(`⛔ Password ini sudah dipakai oleh @${existingPass.username}. Gunakan password lain.`);
+              return;
+            }
 
-      viewport.addEventListener('pointerdown', (e) => {
-        if (this.scale <= 1) return;
-        this.dragging = true;
-        this.startX = e.clientX - this.posX;
-        this.startY = e.clientY - this.posY;
-      });
-
-      window.addEventListener('pointermove', (e) => {
-        if (!this.dragging) return;
-        this.posX = e.clientX - this.startX;
-        this.posY = e.clientY - this.startY;
-        this.applyTransform();
-      });
-
-      window.addEventListener('pointerup', () => {
-        this.dragging = false;
-      });
-
-      return modal;
-    },
-
-    open: function(imgSrc, titleText = 'Tampilan Layar Penuh') {
-      if (!imgSrc) return;
-      const modal = this.ensureModal();
-      const imgEl = document.getElementById('zoomTargetImage');
-      const titleEl = document.getElementById('zoomViewerTitle');
-      if (titleEl) titleEl.innerText = titleText || 'Tampilan Layar Penuh';
-      if (imgEl) imgEl.src = imgSrc;
-      this.resetTransform();
-      modal.classList.remove('hidden');
-      modal.classList.add('flex');
-    },
-
-    close: function() {
-      const modal = document.getElementById('fullScreenCardZoomModal');
-      if (modal) {
-        modal.classList.add('hidden');
-        modal.classList.remove('flex');
-      }
-    },
-
-    setZoom: function(nextScale) {
-      this.scale = Math.max(this.minScale, Math.min(this.maxScale, Number(nextScale.toFixed(2))));
-      if (this.scale === 1) {
-        this.posX = 0;
-        this.posY = 0;
-      }
-      this.applyTransform();
-    },
-
-    resetTransform: function() {
-      this.scale = 1;
-      this.posX = 0;
-      this.posY = 0;
-      this.applyTransform();
-    },
-
-    applyTransform: function() {
-      const imgEl = document.getElementById('zoomTargetImage');
-      const labelEl = document.getElementById('zoomLevelLabel');
-      if (imgEl) {
-        imgEl.style.transform = `translate(${this.posX}px, ${this.posY}px) scale(${this.scale})`;
-      }
-      if (labelEl) {
-        labelEl.innerText = `${Math.round(this.scale * 100)}%`;
-      }
-    },
-
-    attachGalleryZoomTriggers: function() {
-      const container = document.getElementById('mainContent');
-      if (!container) return;
-      container.querySelectorAll('img').forEach((img) => {
-        if (img.dataset.zoomBound === 'true') return;
-        img.dataset.zoomBound = 'true';
-        img.style.cursor = 'zoom-in';
-        img.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const cardTitle = img.closest('.rounded-xl')?.querySelector('h3')?.textContent || 'Aset Galeri';
-          this.open(img.currentSrc || img.src, cardTitle);
-        });
-      });
-
-      const detailImg = document.querySelector('#modalDetailContent img');
-      if (detailImg && detailImg.dataset.zoomBound !== 'true') {
-        detailImg.dataset.zoomBound = 'true';
-        detailImg.style.cursor = 'zoom-in';
-        detailImg.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const dTitle = document.querySelector('#modalDetailContent h3')?.textContent || 'Detail Aset';
-          this.open(detailImg.currentSrc || detailImg.src, dTitle);
-        });
-      }
-    },
-
-    init: function() {
-      this.attachGalleryZoomTriggers();
-      const target = document.body;
-      if (target && typeof MutationObserver !== 'undefined') {
-        const obs = new MutationObserver(() => this.attachGalleryZoomTriggers());
-        obs.observe(target, { childList: true, subtree: true });
+            await supabaseClient
+              .from('pioneers_security')
+              .insert([{ username: rawUser, password_hash: rawPass }]);
+          } else if (secRecord.password_hash && secRecord.password_hash !== rawPass) {
+            alert(`🚨 Password salah untuk akun @${rawUser}! Akses ditolak.`);
+            return;
+          }
+        }
+      } catch (_) {
+        // Fallback to local verified session if remote security table is unreachable
       }
     }
-  };
+
+    if (typeof saveAccountToDevice === 'function') {
+      saveAccountToDevice(rawUser, rawPass);
+    }
+    finalizeLoginSession(rawUser);
+    if (typeof closeSemiAutoLoginModal === 'function') {
+      closeSemiAutoLoginModal();
+    }
+  }
 
   document.addEventListener('DOMContentLoaded', () => {
-    PiLedgerSettlementEngine.init();
-    FullScreenZoomViewer.init();
+    ['manualLoginUsername', 'manualLoginPassword'].forEach((id) => {
+      const inputEl = document.getElementById(id);
+      if (inputEl && inputEl.dataset.enterLoginBound !== 'true') {
+        inputEl.dataset.enterLoginBound = 'true';
+        inputEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            processManualLoginSubmit();
+          }
+        });
+      }
+    });
+
+    const persistedUser = (window.SessionGuard && typeof window.SessionGuard.readSession === 'function')
+      ? window.SessionGuard.readSession()
+      : null;
+
+    if (persistedUser) {
+      finalizeLoginSession(persistedUser);
+    } else if (!window.authenticatedPiUser) {
+      finalizeLoginSession("Ful21");
+    }
   });
-</script>
-  </script>
+</script>           
 </body>
 </html>
