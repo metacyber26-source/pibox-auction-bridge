@@ -3335,28 +3335,28 @@
       },
 
       extractCircleBalances: function(username) {
-        const cleanUser = (username || '').toString().trim().replace(/^@/, '');
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
         const k = cleanUser.toLowerCase();
         const v2 = this.readMap(this.ledgerKey)[k] || {};
         const v1 = this.readMap(this.fallbackKey)[k] || {};
         const cc = this.readMap(this.cacheKey)[k] || {};
         const listRec = (typeof buyersList !== 'undefined' && Array.isArray(buyersList))
-          ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === k) || {})
+          ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === k) || {})
           : {};
 
         const greenCircleBuyerBalance = this.toExact(
+          v2.buyer_initial_balance ??
+          listRec.buyer_initial_balance ??
           v2.buyer_deposit_balance ??
           v1.buyer_deposit_balance ??
           cc.buyer_deposit_balance ??
           listRec.buyer_deposit_balance ??
-          v2.deposit_balance ??
-          v1.deposit_balance ??
-          cc.deposit_balance ??
-          listRec.deposit_balance ??
           0
         );
 
         const redCircleSellerBalance = this.toExact(
+          v2.seller_initial_balance ??
+          listRec.seller_initial_balance ??
           v2.seller_deposit_balance ??
           v1.seller_deposit_balance ??
           cc.seller_deposit_balance ??
@@ -3372,147 +3372,6 @@
         };
       },
 
-      getUserCollateralState: function(username) {
-        const circles = this.extractCircleBalances(username);
-        const sellerBal = circles.redCircleSellerBalance;
-        const buyerBal = circles.greenCircleBuyerBalance;
-
-        const sellerDisabled = AuctionRulesEngine.shouldDisableTopupButton(sellerBal);
-        const buyerDisabled = AuctionRulesEngine.shouldDisableTopupButton(buyerBal);
-
-        const sellerNeededPi = AuctionRulesEngine.computeTopupNeeded(sellerBal);
-        const buyerNeededPi = AuctionRulesEngine.computeTopupNeeded(buyerBal);
-
-        return {
-          sellerPaid: sellerDisabled,
-          buyerPaid: buyerDisabled,
-          sellerBalance: sellerBal,
-          buyerBalance: buyerBal,
-          sellerNeededPi,
-          buyerNeededPi,
-          sellerStatus: AuctionRulesEngine.evaluateRoleStatusByBalance(sellerBal, circles.manualSellerFlag, Boolean(IS_TESTNET)),
-          buyerStatus: AuctionRulesEngine.evaluateRoleStatusByBalance(buyerBal, circles.manualBuyerFlag, Boolean(IS_TESTNET))
-        };
-      },
-
-      resolveActiveUsername: function() {
-        if (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) {
-          return authenticatedPiUser.username.trim().replace(/^@/, '');
-        }
-        if (window.authenticatedPiUser && window.authenticatedPiUser.username) {
-          return window.authenticatedPiUser.username.trim().replace(/^@/, '');
-        }
-        try {
-          const savedAccounts = JSON.parse(localStorage.getItem('pibox_saved_verified_accounts') || '[]');
-          if (Array.isArray(savedAccounts) && savedAccounts.length > 0 && savedAccounts[0].username) {
-            return savedAccounts[0].username.toString().trim().replace(/^@/, '');
-          }
-        } catch (_) {}
-        return '';
-      },
-
-      syncRoleButtonState: function(btnEl, baseLabel, balancePi, lockKey) {
-        if (!btnEl) return;
-        if (this.activeLocks.has(lockKey)) return;
-
-        const isOverCap = AuctionRulesEngine.shouldDisableTopupButton(balancePi);
-        const neededPi = AuctionRulesEngine.computeTopupNeeded(balancePi);
-
-        if (isOverCap) {
-          btnEl.disabled = true;
-          btnEl.setAttribute('disabled', 'disabled');
-          btnEl.classList.add('opacity-50', 'cursor-not-allowed');
-          btnEl.classList.remove('cursor-pointer');
-          btnEl.innerHTML = `${baseLabel} · Nonaktif`;
-          return;
-        }
-
-        btnEl.disabled = false;
-        btnEl.removeAttribute('disabled');
-        btnEl.classList.remove('opacity-50', 'cursor-not-allowed');
-        btnEl.classList.add('cursor-pointer');
-        btnEl.style.pointerEvents = 'auto';
-        btnEl.innerHTML = `${baseLabel} (${PiPrecisionMath.formatPi(neededPi)} Pi)`;
-      },
-
-      syncHomeButtonsUI: function() {
-        this.pruneDuplicateCollateralButtons();
-        const sellerBtn = document.querySelector('#homeSellerCollateralBtn, #homeDuplicateSellerCollateralBtn');
-        const buyerBtn = document.querySelector('#homeBuyerCollateralBtn, #homeDuplicateBuyerCollateralBtn');
-        const currentUser = this.resolveActiveUsername();
-
-        if (!currentUser) {
-          this.syncRoleButtonState(sellerBtn, 'Penjual', 0, 'guest|seller');
-          this.syncRoleButtonState(buyerBtn, 'Pembeli', 0, 'guest|buyer');
-          return;
-        }
-
-        const state = this.getUserCollateralState(currentUser);
-        const k = currentUser.toLowerCase();
-        this.syncRoleButtonState(sellerBtn, 'Penjual', state.sellerBalance, `${k}|seller`);
-        this.syncRoleButtonState(buyerBtn, 'Pembeli', state.buyerBalance, `${k}|buyer`);
-      },
-
-      broadcastCollateralSync: function(record) {
-        const payload = {
-          type: 'collateral_role_payment_sync',
-          record: record,
-          ts: Date.now()
-        };
-        try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            ['pibox_collateral_claim_channel', 'pibox_collateral_unified_sync_v1', 'pibox_global_state_sync_v1', 'pibox_live_auction_bus'].forEach((chName) => {
-              const bc = new BroadcastChannel(chName);
-              bc.postMessage(payload);
-              bc.close();
-            });
-          }
-        } catch (_) {}
-
-        if (supabaseClient) {
-          try {
-            supabaseClient.channel('public-cluster-auctions').send({
-              type: 'broadcast',
-              event: 'collateral_unified_sync',
-              payload: payload
-            });
-          } catch (_) {}
-        }
-      },
-
-      computeRolePaymentProposal: function(username, roleType) {
-        const cleanRole = (roleType || '').toString().trim().toLowerCase();
-        const state = this.getUserCollateralState(username);
-        const currentBalance = cleanRole === 'seller' ? state.sellerBalance : state.buyerBalance;
-        const proposedAmount = AuctionRulesEngine.computeTopupNeeded(currentBalance);
-        return {
-          username,
-          role: cleanRole,
-          targetCollateral: this.targetCollateral,
-          currentBalance,
-          proposedAmount
-        };
-      },
-
-      resolvePiSdkInstance: function() {
-        try {
-          const globalPi = (typeof window !== 'undefined' && window.Pi)
-            ? window.Pi
-            : (typeof Pi !== 'undefined' ? Pi : null);
-          if (!globalPi) return null;
-          if (!window.__piSdkInitialized && typeof globalPi.init === 'function') {
-            globalPi.init({
-              version: '2.0',
-              sandbox: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
-            });
-            window.__piSdkInitialized = true;
-          }
-          return globalPi;
-        } catch (_) {
-          return null;
-        }
-      },
-
       persistSingleCollateralPayment: async function(username, roleType, txRef, paidAmountPi) {
         const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
         const cleanRole = (roleType || '').toString().trim().toLowerCase();
@@ -3520,141 +3379,102 @@
 
         const keyLower = cleanUser.toLowerCase();
         const currentState = this.getUserCollateralState(cleanUser);
-        const currentRoleBal = cleanRole === 'seller' ? currentState.sellerBalance : currentState.buyerBalance;
-        const maxTopupAllowed = AuctionRulesEngine.computeTopupNeeded(currentRoleBal);
-        const addedAmount = Math.min(maxTopupAllowed, this.toExact(paidAmountPi ?? maxTopupAllowed));
-        if (addedAmount <= 0) {
+        const currentInitial = cleanRole === 'seller' ? currentState.sellerBalance : currentState.buyerBalance;
+
+        if (AuctionRulesEngine.shouldDisableTopupButton(currentInitial)) {
           this.syncHomeButtonsUI();
           return;
         }
 
-        const nextSellerBal = cleanRole === 'seller'
-          ? this.addExact(currentState.sellerBalance, addedAmount)
-          : currentState.sellerBalance;
-        const nextBuyerBal = cleanRole === 'buyer'
-          ? this.addExact(currentState.buyerBalance, addedAmount)
-          : currentState.buyerBalance;
-        const nextTotalBal = this.addExact(nextSellerBal, nextBuyerBal);
+        const nextSellerInitial = cleanRole === 'seller' ? 35 : currentState.sellerBalance;
+        const nextBuyerInitial = cleanRole === 'buyer' ? 35 : currentState.buyerBalance;
 
-        const nextSellerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextSellerBal, false, Boolean(IS_TESTNET));
-        const nextBuyerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextBuyerBal, false, Boolean(IS_TESTNET));
-        const combinedRole = (nextSellerBal > 0 && nextBuyerBal > 0)
-          ? VerificationStandardCore.ROLE_BOTH
-          : (cleanRole === 'seller' ? VerificationStandardCore.ROLE_SELLER : VerificationStandardCore.ROLE_BUYER);
+        const sessionKey = (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.getSessionKey === 'function')
+          ? window.PiLedgerSettlementEngine.getSessionKey(auctionScheduleState)
+          : 'default_session';
+
+        const releasedCount = (window.PiLedgerSettlementEngine && nextSellerInitial > 0)
+          ? Math.round(PiPrecisionMath.toMicro(window.PiLedgerSettlementEngine.getSellerSessionServerFee(cleanUser, sessionKey)) / PiPrecisionMath.toMicro(0.2))
+          : 0;
+        const firstBidAssetsCount = (window.PiLedgerSettlementEngine && nextBuyerInitial > 0)
+          ? window.PiLedgerSettlementEngine.getUserFirstBidAssets(cleanUser, sessionKey).length
+          : 0;
+
+        const sellerDeduction = nextSellerInitial > 0
+          ? PiPrecisionMath.add(1, PiPrecisionMath.mul(0.2, releasedCount))
+          : 0;
+
+        const buyerDeduction = nextBuyerInitial > 0
+          ? PiPrecisionMath.add(1, PiPrecisionMath.mul(0.2, firstBidAssetsCount))
+          : 0;
+
+        const nextSellerFinal = nextSellerInitial > 0 ? PiPrecisionMath.sub(nextSellerInitial, sellerDeduction) : 0;
+        const nextBuyerFinal = nextBuyerInitial > 0 ? PiPrecisionMath.sub(nextBuyerInitial, buyerDeduction) : 0;
+        const nextTotalRefundable = PiPrecisionMath.add(nextSellerFinal, nextBuyerFinal);
+
+        const isBuyerNowActive = PiPrecisionMath.toMicro(nextBuyerInitial) >= PiPrecisionMath.toMicro(35);
+        const combinedRole = (nextSellerInitial > 0 && nextBuyerInitial > 0)
+          ? 'Penjual & Pembeli'
+          : (cleanRole === 'seller' ? 'Penjual' : 'Pembeli');
         const nowIso = new Date().toISOString();
 
         const ledgerPatch = {
           username: cleanUser,
           role: combinedRole,
-          seller_deposit_balance: nextSellerBal,
-          buyer_deposit_balance: nextBuyerBal,
-          deposit_balance: nextTotalBal,
-          seller_status: nextSellerStatus,
-          buyer_status: nextBuyerStatus,
-          status: (nextBuyerStatus === 'active' || nextSellerStatus === 'active')
-            ? VerificationStandardCore.APPROVED
-            : VerificationStandardCore.PENDING,
+          seller_initial_balance: nextSellerInitial,
+          seller_deduction_fee: sellerDeduction,
+          seller_deposit_balance: nextSellerFinal,
+          buyer_initial_balance: nextBuyerInitial,
+          buyer_deduction_fee: buyerDeduction,
+          buyer_deposit_balance: nextBuyerFinal,
+          deposit_balance: nextTotalRefundable,
+          status: isBuyerNowActive ? 'approved' : 'pending',
           last_payment_ref: txRef || 'PI-SDK',
           updated_at: nowIso
         };
 
         this.writeLedgerRecord(cleanUser, ledgerPatch);
 
-        if (typeof buyersList !== 'undefined' && Array.isArray(buyersList)) {
-          const idx = buyersList.findIndex(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === keyLower);
-          if (idx !== -1) {
-            buyersList[idx] = {
-              ...buyersList[idx],
-              ...ledgerPatch,
-              status: VerificationStandardCore.evaluateStatus({ ...buyersList[idx], ...ledgerPatch })
-            };
-          } else {
-            buyersList.push({
-              ...ledgerPatch,
-              has_requested_withdrawal: false
-            });
-          }
-        }
-
         if (typeof supabaseClient !== 'undefined' && supabaseClient) {
           try {
-            const { data: existingRow } = await supabaseClient
+            await supabaseClient
               .from('buyers')
-              .select('id, role')
-              .ilike('username', cleanUser)
-              .maybeSingle();
-
-            const dbPayload = {
-              username: cleanUser,
-              role: combinedRole,
-              seller_deposit_balance: nextSellerBal,
-              buyer_deposit_balance: nextBuyerBal,
-              deposit_balance: nextTotalBal,
-              status: ledgerPatch.status,
-              has_requested_withdrawal: false,
-              updated_at: nowIso
-            };
-
-            if (existingRow && existingRow.id) {
-              const { error: updErr } = await supabaseClient
-                .from('buyers')
-                .update(dbPayload)
-                .eq('id', existingRow.id);
-
-              if (updErr && /column/i.test(updErr.message || '')) {
-                await supabaseClient
-                  .from('buyers')
-                  .update({
-                    deposit_balance: nextTotalBal,
-                    status: ledgerPatch.status,
-                    has_requested_withdrawal: false
-                  })
-                  .eq('id', existingRow.id);
-              }
-            } else {
-              const { error: insErr } = await supabaseClient
-                .from('buyers')
-                .upsert([dbPayload], { onConflict: 'username' });
-
-              if (insErr && /column/i.test(insErr.message || '')) {
-                await supabaseClient
-                  .from('buyers')
-                  .upsert([{
-                    username: cleanUser,
-                    deposit_balance: nextTotalBal,
-                    status: ledgerPatch.status,
-                    has_requested_withdrawal: false
-                  }], { onConflict: 'username' });
-              }
-            }
+              .upsert([{
+                username: cleanUser,
+                role: combinedRole,
+                seller_initial_balance: nextSellerInitial,
+                seller_deduction_fee: sellerDeduction,
+                seller_deposit_balance: nextSellerFinal,
+                buyer_initial_balance: nextBuyerInitial,
+                buyer_deduction_fee: buyerDeduction,
+                buyer_deposit_balance: nextBuyerFinal,
+                deposit_balance: nextTotalRefundable,
+                status: ledgerPatch.status,
+                has_requested_withdrawal: false,
+                updated_at: nowIso
+              }], { onConflict: 'username' });
 
             await supabaseClient.from('auction_deposits_log').insert([{
               username: cleanUser,
-              amount: addedAmount,
+              amount: 35,
               type: `collateral_${cleanRole}`,
-              memo: `PI_SDK[${cleanRole.toUpperCase()}] @${cleanUser} +${addedAmount} Pi (Ref: ${txRef || 'PI-SDK'})`
+              memo: `PI_SDK[${combinedRole}] @${cleanUser} +35 Pi (Ref: ${txRef || 'PI-SDK'})`
             }]);
           } catch (_) {}
         }
 
-        if (cleanRole === 'buyer' && nextBuyerStatus === 'active') {
+        if (isBuyerNowActive) {
           isBuyerApproved = true;
         }
 
-        if (typeof updateDetailedDepositDisplay === 'function') {
-          updateDetailedDepositDisplay(nextBuyerBal, nextSellerBal);
-        }
-        if (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.renderUserLedgerBreakdown === 'function') {
+        this.syncHomeButtonsUI();
+        if (window.PiLedgerSettlementEngine) {
           window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(cleanUser);
         }
-        if (typeof renderBuyersTable === 'function') {
-          renderBuyersTable();
-        }
-        if (typeof renderGallery === 'function') {
-          renderGallery();
-        }
-
+        if (typeof renderGallery === 'function') renderGallery();
         this.broadcastCollateralSync(ledgerPatch);
+
+        requestDepositWithdrawal();
       },
 
       triggerPiSdkTopup: async function(username, roleType, amountPi) {
