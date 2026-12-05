@@ -22,18 +22,22 @@
 </head>
 <body class="min-h-screen py-4 px-2 sm:px-4">
 
-  <!-- TOP ACTION BAR (NO PRINT) -->
-  <div class="no-print max-w-3xl mx-auto mb-3 bg-gray-950 border border-gray-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 shadow-xl">
+  <!-- TOP ACTION BAR (NO PRINT — SEMUA TOMBOL RATA KANAN) -->
+  <div class="no-print max-w-4xl mx-auto mb-3 bg-gray-950 border border-gray-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 shadow-xl">
     <div class="flex items-center gap-2">
-      <a href="index.html" class="bg-gray-900 hover:bg-gray-800 text-gray-200 border border-gray-700 font-bold text-xs px-3 py-2 rounded-xl transition flex items-center gap-1.5">
-        ← Back to Auction
-      </a>
+      <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+      <span class="text-xs font-extrabold text-amber-400 tracking-wide uppercase">Auction Bid Report</span>
+    </div>
+
+    <div class="flex items-center justify-end gap-2 flex-wrap ml-auto">
+      <button type="button" onclick="AuctionBidReportEngine.resetColumnOrder()" class="bg-gray-900 hover:bg-gray-800 text-gray-300 border border-gray-700 font-bold text-xs px-3 py-2 rounded-xl transition cursor-pointer" title="Kembalikan urutan kolom standar">
+        ↺ Reset Kolom
+      </button>
+
       <button type="button" onclick="AuctionBidReportEngine.refreshData()" class="bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 border border-yellow-500/40 font-bold text-xs px-3 py-2 rounded-xl transition cursor-pointer">
         🔄 Refresh Data
       </button>
-    </div>
 
-    <div class="flex items-center gap-2 flex-wrap">
       <!-- ADMIN ONLY: SHARE / COPY REPORT LINK -->
       <button type="button" id="btnAdminShareReportLink" onclick="AuctionBidReportEngine.copyShareableReportLink()" class="hidden bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl shadow-lg transition cursor-pointer flex items-center gap-1.5">
         🔗 Share / Copy Report Link
@@ -43,11 +47,15 @@
       <button type="button" onclick="window.print()" class="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl shadow-lg transition cursor-pointer flex items-center gap-1.5">
         🖨️ Save / Print PDF
       </button>
+
+      <a href="index.html" class="bg-gray-900 hover:bg-gray-800 text-gray-200 border border-gray-700 font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center gap-1.5">
+        ← Back to Auction
+      </a>
     </div>
   </div>
 
   <!-- AUCTION BID REPORT DOCUMENT -->
-  <main id="reportDocumentContainer" class="report-sheet max-w-3xl mx-auto bg-white text-slate-900 rounded-2xl shadow-2xl border-2 border-slate-800 overflow-hidden">
+  <main id="reportDocumentContainer" class="report-sheet max-w-4xl mx-auto bg-white text-slate-900 rounded-2xl shadow-2xl border-2 border-slate-800 overflow-hidden">
     <!-- DOCUMENT HEADER -->
     <header class="bg-slate-900 text-white px-5 py-4 border-b-4 border-amber-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
       <div>
@@ -94,12 +102,15 @@
         </div>
       </div>
 
-      <!-- MULTI-ASSET FILTER -->
-      <div class="no-print mt-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-        <label for="assetReportFilter" class="text-[11px] font-bold text-slate-700">Asset View Filter:</label>
-        <select id="assetReportFilter" onchange="AuctionBidReportEngine.renderReport()" class="flex-1 bg-white border border-slate-400 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:outline-none">
-          <option value="all">🌐 Show All Auction Assets</option>
-        </select>
+      <!-- MULTI-ASSET FILTER & COLUMN SWAP INFO -->
+      <div class="no-print mt-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+        <div class="flex items-center gap-2 flex-1">
+          <label for="assetReportFilter" class="text-[11px] font-bold text-slate-700 whitespace-nowrap">Asset View Filter:</label>
+          <select id="assetReportFilter" onchange="AuctionBidReportEngine.renderReport()" class="flex-1 bg-white border border-slate-400 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:outline-none">
+            <option value="all">🌐 Show All Auction Assets</option>
+          </select>
+        </div>
+        <span class="text-[10px] text-slate-500 font-semibold">💡 Gunakan tombol ◀ / ▶ pada header tabel untuk menukar posisi kolom</span>
       </div>
     </section>
 
@@ -127,6 +138,9 @@
       }
     } catch (_) {}
 
+    const DEFAULT_REPORT_COLUMNS = ["no", "username", "bidCount", "lastBid", "status"];
+    const COLUMN_STORAGE_KEY = "pibox_bid_report_col_order_v1";
+
     const AuctionBidReportEngine = {
       auctions: [],
       assetReports: [],
@@ -138,6 +152,43 @@
       broadcastChannel: null,
       refreshTimer: null,
       isFetching: false,
+      columnOrder: [...DEFAULT_REPORT_COLUMNS],
+
+      loadColumnOrder: function() {
+        try {
+          const saved = JSON.parse(localStorage.getItem(COLUMN_STORAGE_KEY) || "null");
+          if (Array.isArray(saved) && saved.length === DEFAULT_REPORT_COLUMNS.length) {
+            const valid = DEFAULT_REPORT_COLUMNS.every(k => saved.includes(k));
+            if (valid) {
+              this.columnOrder = saved;
+              return;
+            }
+          }
+        } catch (_) {}
+        this.columnOrder = [...DEFAULT_REPORT_COLUMNS];
+      },
+
+      saveColumnOrder: function() {
+        try {
+          localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(this.columnOrder));
+        } catch (_) {}
+      },
+
+      swapColumn: function(index, direction) {
+        const targetIndex = index + direction;
+        if (targetIndex < 0 || targetIndex >= this.columnOrder.length) return;
+        const temp = this.columnOrder[index];
+        this.columnOrder[index] = this.columnOrder[targetIndex];
+        this.columnOrder[targetIndex] = temp;
+        this.saveColumnOrder();
+        this.renderReport();
+      },
+
+      resetColumnOrder: function() {
+        this.columnOrder = [...DEFAULT_REPORT_COLUMNS];
+        this.saveColumnOrder();
+        this.renderReport();
+      },
 
       sanitizeHTML: function(str) {
         if (str === null || str === undefined) return "";
@@ -213,22 +264,6 @@
         return String(raw).trim().replace(/^@+/, "");
       },
 
-      getSessionWindowMs: function(sched) {
-        if (!sched || !sched.startDate) return null;
-        const startMs = Date.parse(`${sched.startDate}T${sched.startHour || "00:00"}:00+07:00`);
-        if (isNaN(startMs)) return null;
-        const durationHours = Math.max(1, parseInt(sched.durationHours, 10) || 1);
-        const endMs = startMs + durationHours * 3600 * 1000;
-        return { startMs, endMs };
-      },
-
-      isTimestampInActiveSession: function(timestampValue, sessionWindow) {
-        if (!sessionWindow || !timestampValue) return true;
-        const ts = Date.parse(timestampValue);
-        if (isNaN(ts)) return true;
-        return ts >= sessionWindow.startMs && ts <= sessionWindow.endMs;
-      },
-
       loadAllData: async function() {
         if (this.isFetching) return;
         this.isFetching = true;
@@ -256,27 +291,19 @@
 
             if (!aucRes.error && Array.isArray(aucRes.data)) {
               this.auctions = aucRes.data;
-              try {
-                localStorage.setItem("nusantara_cached_auctions", JSON.stringify(aucRes.data));
-              } catch (_) {}
+              try { localStorage.setItem("nusantara_cached_auctions", JSON.stringify(aucRes.data)); } catch (_) {}
             }
             if (!assetRepRes.error && Array.isArray(assetRepRes.data)) {
               this.assetReports = assetRepRes.data;
-              try {
-                localStorage.setItem("pibox_asset_bid_reports_v1", JSON.stringify(assetRepRes.data));
-              } catch (_) {}
+              try { localStorage.setItem("pibox_asset_bid_reports_v1", JSON.stringify(assetRepRes.data)); } catch (_) {}
             }
             if (!freqRes.error && Array.isArray(freqRes.data)) {
               this.frequencies = freqRes.data;
-              try {
-                localStorage.setItem("pibox_bidder_frequency_cache_v1", JSON.stringify(freqRes.data));
-              } catch (_) {}
+              try { localStorage.setItem("pibox_bidder_frequency_cache_v1", JSON.stringify(freqRes.data)); } catch (_) {}
             }
             if (!bidsRes.error && Array.isArray(bidsRes.data)) {
               this.bids = bidsRes.data;
-              try {
-                localStorage.setItem("pibox_bid_history_cache_v1", JSON.stringify(bidsRes.data));
-              } catch (_) {}
+              try { localStorage.setItem("pibox_bid_history_cache_v1", JSON.stringify(bidsRes.data)); } catch (_) {}
             }
             if (!schedRes.error && schedRes.data && schedRes.data.value) {
               this.schedule = schedRes.data.value;
@@ -350,12 +377,8 @@
             });
           } else {
             const acc = grouped.get(key);
-            if (bidIncrement > 0) {
-              acc.bidCount += bidIncrement;
-            }
-            if (numericRound > acc.bidCount) {
-              acc.bidCount = numericRound;
-            }
+            if (bidIncrement > 0) acc.bidCount += bidIncrement;
+            if (numericRound > acc.bidCount) acc.bidCount = numericRound;
             if (numericAmount >= acc.lastBid && numericAmount > 0) {
               acc.lastBid = numericAmount;
               if (timestamp) acc.lastTimestamp = timestamp;
@@ -367,7 +390,6 @@
           }
         };
 
-        // 1. Primary aggregated per-asset bidder table (`asset_bid_reports`)
         this.assetReports.forEach((row) => {
           if (!matchesAsset(row)) return;
           upsertBidderRecord({
@@ -378,7 +400,6 @@
           });
         });
 
-        // 2. Granular per-asset bid logs (`auction_bids`)
         const logCountByUser = new Map();
         const logMaxBidByUser = new Map();
         const logFirstTsByUser = new Map();
@@ -412,12 +433,8 @@
             amount: logMaxBidByUser.get(key) || 0,
             timestamp: logFirstTsByUser.get(key) || logLastTsByUser.get(key) || ""
           });
-          if (grouped.has(key) && logLastTsByUser.get(key)) {
-            grouped.get(key).lastTimestamp = logLastTsByUser.get(key);
-          }
         });
 
-        // 3. Embedded JSON bid history on the asset record itself (if present)
         const embeddedList = Array.isArray(asset.bid_history)
           ? asset.bid_history
           : (Array.isArray(asset.bids) ? asset.bids : []);
@@ -446,7 +463,6 @@
           });
         });
 
-        // 4. Asset-scoped frequency table (`auction_bidder_frequencies`)
         this.frequencies.forEach((row) => {
           if (!matchesAsset(row)) return;
           upsertBidderRecord({
@@ -457,7 +473,6 @@
           });
         });
 
-        // 5. Fallback guarantee: highest_bidder recorded on the asset row
         if (asset.highest_bidder) {
           const topUser = this.normalizeUsername(asset.highest_bidder);
           const topAmount = parseFloat(asset.highest_bid || 0) || 0;
@@ -471,13 +486,59 @@
           }
         }
 
-        // Order bidders from earliest participant to latest, breaking ties by highest bid
         return Array.from(grouped.values())
           .filter((b) => b.username && b.lastBid > 0)
           .sort((a, b) => {
             if (a.firstTimeMs !== b.firstTimeMs) return a.firstTimeMs - b.firstTimeMs;
             return b.lastBid - a.lastBid;
           });
+      },
+
+      renderDynamicHeader: function() {
+        const labels = {
+          no: { title: "No", align: "text-center w-16" },
+          username: { title: "Username", align: "text-left" },
+          bidCount: { title: "Bid Frequency", align: "text-center" },
+          lastBid: { title: "Last Bid (π)", align: "text-right" },
+          status: { title: "Posisi Bid", align: "text-center" }
+        };
+
+        return this.columnOrder.map((colKey, idx) => {
+          const meta = labels[colKey] || { title: colKey, align: "text-left" };
+          const leftBtn = idx > 0
+            ? `<button type="button" onclick="AuctionBidReportEngine.swapColumn(${idx}, -1)" class="no-print text-[10px] px-1 py-0.5 rounded bg-slate-200 hover:bg-amber-400 text-slate-800 font-black cursor-pointer" title="Geser ke kiri">◀</button>`
+            : `<span class="no-print inline-block w-4"></span>`;
+          const rightBtn = idx < this.columnOrder.length - 1
+            ? `<button type="button" onclick="AuctionBidReportEngine.swapColumn(${idx}, 1)" class="no-print text-[10px] px-1 py-0.5 rounded bg-slate-200 hover:bg-amber-400 text-slate-800 font-black cursor-pointer" title="Geser ke kanan">▶</button>`
+            : `<span class="no-print inline-block w-4"></span>`;
+
+          return `
+            <th class="border border-slate-400 px-2 py-2 ${meta.align}">
+              <div class="flex items-center justify-between gap-1">
+                ${leftBtn}
+                <span class="flex-1">${meta.title}</span>
+                ${rightBtn}
+              </div>
+            </th>
+          `;
+        }).join("");
+      },
+
+      renderDynamicCells: function(bidder, bIdx, highestBid, highestBidderClean) {
+        const isTop = bidder.username.toLowerCase() === highestBidderClean.toLowerCase();
+        const cellBuilders = {
+          no: `<td class="border border-slate-400 px-3 py-2 text-center font-mono font-bold text-slate-700">${bIdx + 1}</td>`,
+          username: `<td class="border border-slate-400 px-3 py-2 font-mono font-bold text-slate-900">@${this.sanitizeHTML(bidder.username)}</td>`,
+          bidCount: `<td class="border border-slate-400 px-3 py-2 text-center font-mono font-semibold text-indigo-700">${bidder.bidCount}x</td>`,
+          lastBid: `<td class="border border-slate-400 px-3 py-2 text-right font-mono font-extrabold text-emerald-700">${bidder.lastBid > 0 ? `${bidder.lastBid} Pi` : `${highestBid} Pi`}</td>`,
+          status: `<td class="border border-slate-400 px-3 py-2 text-center font-bold text-[10px]">${
+            isTop
+              ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-400">TERTINGGI</span>`
+              : `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-300">PESERTA</span>`
+          }</td>`
+        };
+
+        return this.columnOrder.map(colKey => cellBuilders[colKey] || "").join("");
       },
 
       renderReport: function() {
@@ -490,9 +551,7 @@
           : this.auctions.filter(a => String(a.id) === String(filterVal));
 
         const scheduleInfo = this.formatTimeRange(this.schedule);
-        const sessionWindow = this.getSessionWindowMs(this.schedule);
 
-        // Compute all unique bidders and total bid frequency across all auction assets
         const allAuctionBidders = new Set();
         let totalValidBidFrequency = 0;
 
@@ -502,18 +561,6 @@
             totalValidBidFrequency += b.bidCount;
             allAuctionBidders.add(b.username.toLowerCase());
           });
-        });
-
-        this.assetReports.forEach((row) => {
-          const user = this.normalizeUsername(row.username ?? row.bidder);
-          const amount = parseFloat(row.bid_amount ?? row.last_bid_amount ?? 0) || 0;
-          if (user && amount > 0) allAuctionBidders.add(user.toLowerCase());
-        });
-
-        this.bids.forEach((row) => {
-          const user = this.normalizeUsername(row.bidder ?? row.username ?? row.user);
-          const amount = parseFloat(row.bid_amount ?? row.amount ?? row.price ?? 0) || 0;
-          if (user && amount > 0) allAuctionBidders.add(user.toLowerCase());
         });
 
         document.getElementById("reportDocId").innerText = `DOC-ID: RPT-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, "0")}`;
@@ -529,24 +576,24 @@
           return;
         }
 
+        const dynamicHeaderHtml = this.renderDynamicHeader();
+
         const blocksHtml = targetAssets.map((asset, index) => {
           const title = this.sanitizeHTML(asset.title || `Auction Asset #${index + 1}`);
           const seller = this.sanitizeHTML(this.normalizeUsername(asset.seller) || "-");
           const category = this.sanitizeHTML(asset.category || "general");
           const reservePrice = parseFloat(asset.reserve_price || 0);
           const highestBid = parseFloat(asset.highest_bid || asset.reserve_price || 0);
-          const highestBidder = asset.highest_bidder ? `@${this.sanitizeHTML(this.normalizeUsername(asset.highest_bidder))}` : "No Bidders Yet";
+          const highestBidderClean = this.normalizeUsername(asset.highest_bidder || "");
+          const highestBidder = highestBidderClean ? `@${this.sanitizeHTML(highestBidderClean)}` : "No Bidders Yet";
           const statusLabel = (asset.status || "active").toUpperCase();
           const assetBidders = this.extractAssetBidHistory(asset);
 
           const rowsHtml = assetBidders.length === 0
-            ? `<tr><td colspan="4" class="border border-slate-400 p-3 text-center text-slate-500 italic">No bid history recorded for this asset.</td></tr>`
+            ? `<tr><td colspan="${this.columnOrder.length}" class="border border-slate-400 p-3 text-center text-slate-500 italic">No bid history recorded for this asset.</td></tr>`
             : assetBidders.map((b, bIdx) => `
                 <tr class="${bIdx % 2 === 0 ? "bg-white" : "bg-slate-50"}">
-                  <td class="border border-slate-400 px-3 py-2 text-center font-mono font-bold text-slate-700">${bIdx + 1}</td>
-                  <td class="border border-slate-400 px-3 py-2 font-mono font-bold text-slate-900">@${this.sanitizeHTML(b.username)}</td>
-                  <td class="border border-slate-400 px-3 py-2 text-center font-mono font-semibold text-indigo-700">${b.bidCount}x</td>
-                  <td class="border border-slate-400 px-3 py-2 text-right font-mono font-extrabold text-emerald-700">${b.lastBid > 0 ? `${b.lastBid} Pi` : `${highestBid} Pi`}</td>
+                  ${this.renderDynamicCells(b, bIdx, highestBid, highestBidderClean)}
                 </tr>
               `).join("");
 
@@ -587,18 +634,13 @@
               </table>
 
               <div class="bg-slate-200 border-b border-slate-400 py-1.5 text-center text-xs font-extrabold text-slate-800 uppercase tracking-wider">
-                Detail:
+                Detail Penawaran (Kolom Dapat Ditukar):
               </div>
 
               <div class="overflow-x-auto">
                 <table class="w-full text-xs border-collapse">
                   <thead class="bg-slate-100 text-slate-800 font-bold">
-                    <tr>
-                      <th class="border border-slate-400 px-3 py-2 text-center w-14">No:</th>
-                      <th class="border border-slate-400 px-3 py-2 text-left">Username</th>
-                      <th class="border border-slate-400 px-3 py-2 text-center">Bid Frequency</th>
-                      <th class="border border-slate-400 px-3 py-2 text-right">Last Bid</th>
-                    </tr>
+                    <tr>${dynamicHeaderHtml}</tr>
                   </thead>
                   <tbody>
                     ${rowsHtml}
@@ -652,32 +694,21 @@
       setupRealtimeSync: function() {
         if (!reportSupabase) return;
         if (this.realtimeChannel) {
-          try {
-            reportSupabase.removeChannel(this.realtimeChannel);
-          } catch (_) {}
+          try { reportSupabase.removeChannel(this.realtimeChannel); } catch (_) {}
         }
 
         this.realtimeChannel = reportSupabase
           .channel("auction-bid-report-live")
-          .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => {
-            this.loadAllData();
-          })
-          .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => {
-            this.loadAllData();
-          })
-          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bids" }, () => {
-            this.loadAllData();
-          })
-          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => {
-            this.loadAllData();
-          })
-          .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, () => {
-            this.loadAllData();
-          })
+          .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => this.loadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => this.loadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bids" }, () => this.loadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => this.loadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, () => this.loadAllData())
           .subscribe();
       },
 
       init: async function() {
+        this.loadColumnOrder();
         this.checkAdminVisibility();
         await this.loadAllData();
         this.setupRealtimeSync();
@@ -688,9 +719,7 @@
               try { this.broadcastChannel.close(); } catch (_) {}
             }
             this.broadcastChannel = new BroadcastChannel("pibox_asset_bid_report_sync_v1");
-            this.broadcastChannel.onmessage = () => {
-              this.loadAllData();
-            };
+            this.broadcastChannel.onmessage = () => this.loadAllData();
           }
         } catch (_) {}
 
@@ -698,27 +727,6 @@
         this.refreshTimer = setInterval(() => {
           if (!document.hidden) this.loadAllData();
         }, 4000);
-
-        document.addEventListener("visibilitychange", () => {
-          if (!document.hidden) {
-            this.checkAdminVisibility();
-            this.loadAllData();
-          }
-        });
-
-        window.addEventListener("storage", (event) => {
-          if (
-            event.key === "nusantara_cached_auctions" ||
-            event.key === "pibox_asset_bid_reports_v1" ||
-            event.key === "pibox_bidder_frequency_cache_v1" ||
-            event.key === "pibox_bid_history_cache_v1" ||
-            event.key === "pibox_live_bid_sync_v1" ||
-            event.key === "pibox_active_session_v1"
-          ) {
-            this.checkAdminVisibility();
-            this.loadAllData();
-          }
-        });
       }
     };
 
