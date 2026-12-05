@@ -3352,12 +3352,14 @@
 
       // Submit proposed payment amount to Pi SDK and open Pi payment modal
       triggerPiSdkTopup: async function(username, roleType, amountPi) {
+        const cleanUser = (username || '').toString().trim().replace(/^@+/, '') || 'Ful21';
+        const cleanRole = (roleType || '').toString().trim().toLowerCase() === 'seller' ? 'seller' : 'buyer';
         const cleanAmount = Math.min(
           this.collateralAmount,
           PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(amountPi))
         );
         if (cleanAmount <= 0) {
-          return { txId: 'NO-TOPUP-NEEDED', amount: 0 };
+          return { txId: 'NO-TOPUP-NEEDED', paymentId: '', amount: 0 };
         }
 
         const piInstance = this.resolvePiSdkInstance();
@@ -3365,32 +3367,79 @@
           throw new Error('Pi SDK createPayment unavailable in this environment.');
         }
 
-        if (typeof piInstance.authenticate === 'function' && (!window.authenticatedPiUser || !window.authenticatedPiUser.username || window.authenticatedPiUser.username === 'Ful21')) {
-          try {
-            const authRes = await piInstance.authenticate(['username', 'payments'], () => {});
-            if (authRes && authRes.user && authRes.user.username) {
-              const sdkUser = String(authRes.user.username).trim().replace(/^@/, '');
-              if (sdkUser) {
-                username = sdkUser;
-                finalizeLoginSession(sdkUser);
+        if (typeof piInstance.authenticate === 'function') {
+          const activeUser = (window.authenticatedPiUser && window.authenticatedPiUser.username)
+            ? String(window.authenticatedPiUser.username).trim().replace(/^@+/, '')
+            : '';
+          if (!activeUser || activeUser === 'Ful21') {
+            try {
+              const authRes = await piInstance.authenticate(['username', 'payments'], (incompletePayment) => {
+                if (incompletePayment && incompletePayment.identifier && typeof piInstance.createPayment === 'function') {
+                  try {
+                    piInstance.createPayment(
+                      {
+                        amount: Number(cleanAmount.toFixed(6)),
+                        memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL-${PiPrecisionMath.formatPi(cleanAmount)}PI-@${cleanUser}`,
+                        metadata: {
+                          paymentId: incompletePayment.identifier,
+                          username: cleanUser,
+                          role: cleanRole,
+                          amount: cleanAmount,
+                          targetCollateral: this.collateralAmount,
+                          testnet: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
+                        }
+                      },
+                      {
+                        onReadyForServerApproval: function(paymentId) { return paymentId; },
+                        onReadyForServerCompletion: function() {},
+                        onCancel: function() {},
+                        onError: function() {}
+                      }
+                    );
+                  } catch (_) {}
+                }
+              });
+              if (authRes && authRes.user && authRes.user.username) {
+                const sdkUser = String(authRes.user.username).trim().replace(/^@+/, '');
+                if (sdkUser) {
+                  finalizeLoginSession(sdkUser);
+                }
               }
-            }
-          } catch (_) {}
+            } catch (_) {}
+          }
         }
 
+        const resolvedPayer = (window.authenticatedPiUser && window.authenticatedPiUser.username)
+          ? String(window.authenticatedPiUser.username).trim().replace(/^@+/, '')
+          : cleanUser;
+
         return await new Promise((resolve, reject) => {
+          let settled = false;
+          const finishResolve = (payload) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
+            resolve(payload);
+          };
+          const finishReject = (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
+            reject(err);
+          };
+
           const timeoutId = setTimeout(() => {
-            reject(new Error('Pi SDK payment popup timed out.'));
-          }, 60000);
+            finishReject(new Error('Pi SDK payment popup timed out.'));
+          }, 90000);
 
           try {
             const paymentPromise = piInstance.createPayment(
               {
                 amount: Number(cleanAmount.toFixed(6)),
-                memo: `PIBOX-${roleType.toUpperCase()}-COLLATERAL-${PiPrecisionMath.formatPi(cleanAmount)}PI-@${username}`,
+                memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL-${PiPrecisionMath.formatPi(cleanAmount)}PI-@${resolvedPayer}`,
                 metadata: {
-                  username,
-                  role: roleType,
+                  username: resolvedPayer,
+                  role: cleanRole,
                   amount: cleanAmount,
                   targetCollateral: this.collateralAmount,
                   formula: '35.00 - collateral_balance',
@@ -3398,20 +3447,37 @@
                 }
               },
               {
-                onReadyForServerApproval: function(paymentId) {
-                  return paymentId;
+                onReadyForServerApproval: async function(paymentId) {
+                  if (typeof supabaseClient !== 'undefined' && supabaseClient && paymentId) {
+                    try {
+                      await supabaseClient.from('auction_deposits_log').insert([{
+                        username: resolvedPayer,
+                        amount: cleanAmount,
+                        type: `pi_payment_approval_${cleanRole}`,
+                        memo: `PI_APPROVAL paymentId=${paymentId} role=${cleanRole} amount=${cleanAmount}`
+                      }]);
+                    } catch (_) {}
+                  }
                 },
-                onReadyForServerCompletion: function(paymentId, txid) {
-                  clearTimeout(timeoutId);
-                  resolve({ paymentId, txid: txid || paymentId, amount: cleanAmount });
+                onReadyForServerCompletion: async function(paymentId, txid) {
+                  const finalTx = txid || paymentId || 'PI-SDK-TX';
+                  if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+                    try {
+                      await supabaseClient.from('auction_deposits_log').insert([{
+                        username: resolvedPayer,
+                        amount: cleanAmount,
+                        type: `pi_payment_complete_${cleanRole}`,
+                        memo: `PI_COMPLETE paymentId=${paymentId || ''} txid=${finalTx} role=${cleanRole} amount=${cleanAmount}`
+                      }]);
+                    } catch (_) {}
+                  }
+                  finishResolve({ paymentId: paymentId || finalTx, txid: finalTx, amount: cleanAmount });
                 },
                 onCancel: function(paymentId) {
-                  clearTimeout(timeoutId);
-                  reject(new Error(`Payment cancelled (${paymentId || 'user'})`));
+                  finishReject(new Error(`Payment cancelled (${paymentId || 'user'})`));
                 },
                 onError: function(error, payment) {
-                  clearTimeout(timeoutId);
-                  reject(error || payment || new Error('Pi SDK payment error'));
+                  finishReject(error || payment || new Error('Pi SDK payment error'));
                 }
               }
             );
@@ -3419,21 +3485,18 @@
             if (paymentPromise && typeof paymentPromise.then === 'function') {
               paymentPromise.then((res) => {
                 if (res && (res.txid || res.identifier)) {
-                  clearTimeout(timeoutId);
-                  resolve({
+                  finishResolve({
                     paymentId: res.identifier || res.txid,
                     txid: (res.transaction && res.transaction.txid) || res.txid || res.identifier,
                     amount: cleanAmount
                   });
                 }
               }).catch((promiseErr) => {
-                clearTimeout(timeoutId);
-                reject(promiseErr);
+                finishReject(promiseErr);
               });
             }
           } catch (invokeErr) {
-            clearTimeout(timeoutId);
-            reject(invokeErr);
+            finishReject(invokeErr);
           }
         });
       },
