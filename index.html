@@ -3177,33 +3177,74 @@
         }
       },
 
-      // Masuk ke Pi SDK dan langsung melakukan pembayaran sebesar (35.00 Pi - saldo jaminan masing-masing)
+      // Compute exact payment request (35.00 Pi - current role collateral balance) in background
+      computeRolePaymentProposal: function(username, roleType) {
+        const cleanRole = (roleType || '').toString().trim().toLowerCase();
+        const state = this.getUserCollateralState(username);
+        const currentBalance = cleanRole === 'seller' ? state.sellerBalance : state.buyerBalance;
+        const proposedAmount = AuctionRulesEngine.computeTopupNeeded(currentBalance);
+        return {
+          username,
+          role: cleanRole,
+          targetCollateral: this.collateralAmount,
+          currentBalance,
+          proposedAmount
+        };
+      },
+
+      // Resolve Pi SDK instance reliably across Pi Browser & sandbox environments
+      resolvePiSdkInstance: function() {
+        try {
+          const globalPi = (typeof window !== 'undefined' && window.Pi)
+            ? window.Pi
+            : (typeof Pi !== 'undefined' ? Pi : null);
+          if (!globalPi) return null;
+          if (!window.__piSdkInitialized && typeof globalPi.init === 'function') {
+            globalPi.init({
+              version: '2.0',
+              sandbox: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
+            });
+            window.__piSdkInitialized = true;
+          }
+          return globalPi;
+        } catch (_) {
+          return null;
+        }
+      },
+
+      // Submit proposed payment amount to Pi SDK
       triggerPiSdkTopup: async function(username, roleType, amountPi) {
         const cleanAmount = Math.min(
           this.collateralAmount,
           PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(amountPi))
         );
         if (cleanAmount <= 0) {
-          return { txId: 'NO-TOPUP-NEEDED' };
+          return { txId: 'NO-TOPUP-NEEDED', amount: 0 };
         }
 
-        let piInstance = ensurePiSdkReady();
-        if (!piInstance && typeof Pi !== 'undefined') {
-          piInstance = Pi;
-          if (typeof piInstance.init === 'function') {
-            piInstance.init({ version: "2.0", sandbox: Boolean(IS_TESTNET) });
-          }
+        const piInstance = this.resolvePiSdkInstance();
+        if (!piInstance || typeof piInstance.createPayment !== 'function') {
+          throw new Error('Pi SDK createPayment unavailable in this environment.');
         }
 
-        if (piInstance && typeof piInstance.createPayment === 'function') {
-          if (typeof piInstance.authenticate === 'function') {
-            try {
-              await piInstance.authenticate(['username', 'payments'], () => {});
-            } catch (_) {}
-          }
+        if (typeof piInstance.authenticate === 'function') {
+          try {
+            const authRes = await piInstance.authenticate(['username', 'payments'], () => {});
+            if (authRes && authRes.user && authRes.user.username) {
+              const sdkUser = String(authRes.user.username).trim().replace(/^@/, '');
+              if (sdkUser && sdkUser.toLowerCase() !== String(username || '').toLowerCase()) {
+                finalizeLoginSession(sdkUser);
+              }
+            }
+          } catch (_) {}
+        }
 
-          return await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('Pi SDK payment timeout')), 25000);
+        return await new Promise((resolve, reject) => {
+          const timeoutId = setTimeout(() => {
+            reject(new Error('Pi SDK payment request timed out.'));
+          }, 30000);
+
+          try {
             piInstance.createPayment(
               {
                 amount: Number(cleanAmount.toFixed(6)),
@@ -3212,8 +3253,9 @@
                   username,
                   role: roleType,
                   amount: cleanAmount,
+                  targetCollateral: this.collateralAmount,
                   formula: '35.00 - collateral_balance',
-                  testnet: Boolean(IS_TESTNET)
+                  testnet: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
                 }
               },
               {
@@ -3221,183 +3263,58 @@
                   return paymentId;
                 },
                 onReadyForServerCompletion: function(paymentId, txid) {
-                  clearTimeout(timer);
-                  resolve({ paymentId, txid: txid || paymentId });
+                  clearTimeout(timeoutId);
+                  resolve({ paymentId, txid: txid || paymentId, amount: cleanAmount });
                 },
                 onCancel: function(paymentId) {
-                  clearTimeout(timer);
-                  reject(new Error(`Pembayaran dibatalkan (${paymentId})`));
+                  clearTimeout(timeoutId);
+                  reject(new Error(`Payment cancelled (${paymentId || 'user'})`));
                 },
                 onError: function(error) {
-                  clearTimeout(timer);
+                  clearTimeout(timeoutId);
                   reject(error || new Error('Pi SDK payment error'));
                 }
               }
             );
-          });
-        }
-
-        throw new Error('Pi SDK tidak tersedia di lingkungan ini. Buka di Pi Browser.');
+          } catch (invokeErr) {
+            clearTimeout(timeoutId);
+            reject(invokeErr);
+          }
+        });
       },
 
-      persistSingleCollateralPayment: async function(username, roleType, paymentRef = '', paidAmountPi = null) {
+      // Fetch latest DB collateral balance before proposing payment to Pi SDK
+      refreshUserCollateralFromDb: async function(username) {
         const cleanUser = (username || '').toString().trim().replace(/^@/, '');
-        const cleanRole = (roleType || '').toString().trim().toLowerCase();
-        if (!cleanUser || (cleanRole !== 'seller' && cleanRole !== 'buyer')) {
-          throw new Error("Invalid collateral role type.");
-        }
-
-        const nowIso = new Date().toISOString();
-        const currentState = this.getUserCollateralState(cleanUser);
-        const existingRow = (typeof buyersList !== 'undefined' && Array.isArray(buyersList))
-          ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase()) || {})
-          : {};
-
-        const neededAmount = cleanRole === 'seller' ? currentState.sellerNeededPi : currentState.buyerNeededPi;
-        const effectivePaidPi = paidAmountPi !== null
-          ? Math.min(neededAmount, this.toExact(paidAmountPi))
-          : neededAmount;
-
-        const nextSeller = cleanRole === 'seller'
-          ? Math.min(this.collateralAmount, this.addExact(currentState.sellerBalance, effectivePaidPi))
-          : Math.min(this.collateralAmount, currentState.sellerBalance);
-        const nextBuyer = cleanRole === 'buyer'
-          ? Math.min(this.collateralAmount, this.addExact(currentState.buyerBalance, effectivePaidPi))
-          : Math.min(this.collateralAmount, currentState.buyerBalance);
-        const nextTotal = this.addExact(nextSeller, nextBuyer);
-
-        const nextSellerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextSeller, false, Boolean(IS_TESTNET));
-        const nextBuyerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextBuyer, false, Boolean(IS_TESTNET));
-        const overallStatus = nextBuyerStatus === 'active'
-          ? VerificationStandardCore.APPROVED
-          : VerificationStandardCore.PENDING;
-
-        const roleLabel = (nextSeller > 0 && nextBuyer > 0)
-          ? 'Penjual & Pembeli'
-          : (nextSeller > 0 ? 'Penjual' : 'Pembeli');
-
-        const updatedRecord = {
-          ...existingRow,
-          username: cleanUser,
-          role: roleLabel,
-          seller_deposit_balance: nextSeller,
-          buyer_deposit_balance: nextBuyer,
-          deposit_balance: nextTotal,
-          seller_status: nextSellerStatus,
-          buyer_status: nextBuyerStatus,
-          status: overallStatus,
-          has_requested_withdrawal: false,
-          isReset: false,
-          isRefunded: false,
-          updated_at: nowIso,
-          ts: Date.now()
-        };
-
-        this.writeLedgerRecord(cleanUser, updatedRecord);
+        if (!cleanUser || typeof supabaseClient === 'undefined' || !supabaseClient) return;
         try {
-          localStorage.setItem('pibox_buyers_table_sync_v1', JSON.stringify({
-            username: cleanUser,
-            role: roleLabel,
-            seller_deposit_balance: nextSeller,
-            buyer_deposit_balance: nextBuyer,
-            deposit_balance: nextTotal,
-            seller_status: nextSellerStatus,
-            buyer_status: nextBuyerStatus,
-            status: overallStatus,
-            updated_at: nowIso
-          }));
-        } catch (_) {}
-
-        if (typeof buyersList !== 'undefined' && Array.isArray(buyersList)) {
-          const idx = buyersList.findIndex(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase());
-          if (idx !== -1) buyersList[idx] = { ...buyersList[idx], ...updatedRecord };
-          else buyersList.push(updatedRecord);
-        }
-
-        if (supabaseClient) {
-          const { data: dbRow } = await supabaseClient
+          const { data } = await supabaseClient
             .from('buyers')
-            .select('*')
-            .eq('username', cleanUser)
+            .select('username, role, deposit_balance, buyer_deposit_balance, seller_deposit_balance, status, manual_approved, seller_manual_approved')
+            .ilike('username', cleanUser)
             .maybeSingle();
 
-          const dbPayload = {
-            username: cleanUser,
-            role: roleLabel,
-            seller_deposit_balance: nextSeller,
-            buyer_deposit_balance: nextBuyer,
-            deposit_balance: nextTotal,
-            status: overallStatus,
-            has_requested_withdrawal: false,
-            updated_at: nowIso
-          };
+          if (data) {
+            const parsedBuyer = data.buyer_deposit_balance !== undefined && data.buyer_deposit_balance !== null
+              ? this.toExact(data.buyer_deposit_balance)
+              : VerificationStandardCore.getBuyerDepositAmount(data);
+            const parsedSeller = data.seller_deposit_balance !== undefined && data.seller_deposit_balance !== null
+              ? this.toExact(data.seller_deposit_balance)
+              : VerificationStandardCore.getSellerDepositAmount(data);
+            const parsedTotal = data.deposit_balance !== undefined && data.deposit_balance !== null
+              ? this.toExact(data.deposit_balance)
+              : this.addExact(parsedBuyer, parsedSeller);
 
-          if (dbRow) {
-            const { error: updErr } = await supabaseClient
-              .from('buyers')
-              .update(dbPayload)
-              .eq('username', cleanUser);
-
-            if (updErr && /seller_deposit_balance|buyer_deposit_balance|role|updated_at|column/i.test(updErr.message || '')) {
-              const fbUpd = await supabaseClient
-                .from('buyers')
-                .update({
-                  deposit_balance: nextTotal,
-                  status: overallStatus,
-                  has_requested_withdrawal: false
-                })
-                .eq('username', cleanUser);
-              if (fbUpd.error) throw fbUpd.error;
-            } else if (updErr) {
-              throw updErr;
-            }
-          } else {
-            const { error: insErr } = await supabaseClient
-              .from('buyers')
-              .insert([dbPayload]);
-
-            if (insErr && /seller_deposit_balance|buyer_deposit_balance|role|updated_at|column/i.test(insErr.message || '')) {
-              const fbIns = await supabaseClient
-                .from('buyers')
-                .insert([{
-                  username: cleanUser,
-                  deposit_balance: nextTotal,
-                  status: overallStatus,
-                  win_count: 0,
-                  has_requested_withdrawal: false
-                }]);
-              if (fbIns.error) throw fbIns.error;
-            } else if (insErr) {
-              throw insErr;
-            }
+            this.writeLedgerRecord(cleanUser, {
+              buyer_deposit_balance: parsedBuyer,
+              seller_deposit_balance: parsedSeller,
+              deposit_balance: parsedTotal,
+              status: data.status || VerificationStandardCore.PENDING,
+              manual_approved: Boolean(data.manual_approved),
+              seller_manual_approved: Boolean(data.seller_manual_approved)
+            });
           }
-
-          try {
-            await supabaseClient.from('auction_deposits_log').insert([{
-              username: cleanUser,
-              amount: effectivePaidPi,
-              type: `${cleanRole}_collateral_topup`,
-              memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL: +${effectivePaidPi} Pi (35 - prevBal, Bal=${cleanRole === 'seller' ? nextSeller : nextBuyer}/35 Pi) by @${cleanUser}${paymentRef ? ` (${paymentRef})` : ''}`
-            }]);
-          } catch (_) {}
-        }
-
-        if (typeof updateDetailedDepositDisplay === 'function') {
-          updateDetailedDepositDisplay(nextBuyer, nextSeller);
-        }
-        if (typeof checkBuyerStatusInDatabase === 'function') {
-          await checkBuyerStatusInDatabase(cleanUser);
-        }
-        if (typeof renderBuyersTable === 'function') {
-          renderBuyersTable();
-        }
-        if (typeof renderGallery === 'function') {
-          renderGallery();
-        }
-
-        this.syncHomeButtonsUI();
-        this.broadcastCollateralSync(updatedRecord);
-        return updatedRecord;
+        } catch (_) {}
       },
 
       executePayment: async function(roleType) {
@@ -3406,33 +3323,55 @@
 
         let username = this.resolveActiveUsername();
         if (!username) {
-          username = "Ful21";
+          username = 'Ful21';
           finalizeLoginSession(username);
-        }
-
-        const currentState = this.getUserCollateralState(username);
-        const currentBal = cleanRole === 'seller' ? currentState.sellerBalance : currentState.buyerBalance;
-        const neededPi = AuctionRulesEngine.computeTopupNeeded(currentBal);
-
-        if (neededPi <= 0) {
-          this.syncHomeButtonsUI();
-          return;
         }
 
         const lockKey = `${username.toLowerCase()}|${cleanRole}`;
         if (this.activeLocks.has(lockKey)) return;
         this.activeLocks.add(lockKey);
 
+        const btnEl = document.getElementById(
+          cleanRole === 'seller' ? 'homeSellerCollateralBtn' : 'homeBuyerCollateralBtn'
+        );
+        const prevBtnHtml = btnEl ? btnEl.innerHTML : '';
+
         try {
-          const paymentRes = await this.triggerPiSdkTopup(username, cleanRole, neededPi);
+          if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.innerHTML = 'Memproses...';
+          }
+
+          await this.refreshUserCollateralFromDb(username);
+          const proposal = this.computeRolePaymentProposal(username, cleanRole);
+
+          if (proposal.proposedAmount <= 0) {
+            this.syncHomeButtonsUI();
+            return;
+          }
+
+          const paymentRes = await this.triggerPiSdkTopup(username, cleanRole, proposal.proposedAmount);
           const refCode = (paymentRes && (paymentRes.txid || paymentRes.txId || paymentRes.paymentId))
             ? String(paymentRes.txid || paymentRes.txId || paymentRes.paymentId)
             : 'PI-SDK';
-          await this.persistSingleCollateralPayment(username, cleanRole, refCode, neededPi);
+          const settledAmount = (paymentRes && typeof paymentRes.amount === 'number' && paymentRes.amount > 0)
+            ? paymentRes.amount
+            : proposal.proposedAmount;
+
+          await this.persistSingleCollateralPayment(username, cleanRole, refCode, settledAmount);
         } catch (err) {
-          console.error("Pembayaran Pi SDK gagal/dibatalkan:", err.message);
+          console.error('[CollateralPayment] Failed:', err && err.message ? err.message : err);
         } finally {
           this.activeLocks.delete(lockKey);
+          if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.removeAttribute('disabled');
+            btnEl.style.pointerEvents = 'auto';
+            if (prevBtnHtml && btnEl.innerHTML === 'Memproses...') {
+              btnEl.innerHTML = prevBtnHtml;
+            }
+          }
+          this.syncHomeButtonsUI();
         }
       },
 
