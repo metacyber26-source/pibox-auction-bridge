@@ -3126,30 +3126,58 @@
           }, 90000);
 
           try {
-            const callResult = piInstance.createPayment(paymentPayload, {
-              onReadyForServerApproval: async function(paymentId) {
-                if (typeof onApprovalHook === 'function') {
-                  await onApprovalHook(paymentId);
-                }
-              },
-              onReadyForServerCompletion: async function(paymentId, txid) {
-                const finalTx = txid || paymentId || `PI-TX-${Date.now()}`;
-                if (typeof onCompletionHook === 'function') {
-                  await onCompletionHook(paymentId, finalTx);
-                }
-                settleSuccess({
-                  paymentId: paymentId || finalTx,
-                  txid: finalTx,
-                  amount: paymentPayload.amount
-                });
-              },
-              onCancel: function(paymentId) {
-                settleFailure(new Error(`Payment cancelled (${paymentId || 'user'})`));
-              },
-              onError: function(error, payment) {
-                settleFailure(error || payment || new Error('Pi SDK payment failed'));
-              }
-            });
+            const PiServerSettlementBridge = {
+      approveEndpoint: window.PI_APPROVE_ENDPOINT || '',
+      completeEndpoint: window.PI_COMPLETE_ENDPOINT || '',
+
+      async postToBackend(url, payload) {
+        if (!url || typeof fetch !== 'function') return { ok: false, skipped: true };
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
+        try {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: controller ? controller.signal : undefined
+          });
+          if (timeoutId) clearTimeout(timeoutId);
+          if (!response.ok) {
+            const errText = await response.text().catch(() => '');
+            throw new Error(`Pi server settlement HTTP ${response.status}: ${errText}`);
+          }
+          return await response.json().catch(() => ({ ok: true }));
+        } catch (err) {
+          if (timeoutId) clearTimeout(timeoutId);
+          throw err;
+        }
+      },
+
+      async approvePayment(paymentId, contextMeta = {}) {
+        if (!paymentId) return false;
+        if (typeof window.onPiServerApproval === 'function') {
+          await window.onPiServerApproval(paymentId, contextMeta);
+        }
+        if (this.approveEndpoint) {
+          await this.postToBackend(this.approveEndpoint, { paymentId, ...contextMeta });
+        }
+        return true;
+      },
+
+      async completePayment(paymentId, txid, contextMeta = {}) {
+        if (!paymentId) return false;
+        if (typeof window.onPiServerCompletion === 'function') {
+          await window.onPiServerCompletion(paymentId, txid, contextMeta);
+        }
+        if (this.completeEndpoint) {
+          await this.postToBackend(this.completeEndpoint, { paymentId, txid, ...contextMeta });
+        }
+        return true;
+      }
+    };
+
+    window.PiServerSettlementBridge = PiServerSettlementBridge;
+
 
             if (callResult && typeof callResult.then === 'function') {
               callResult.then((res) => {
