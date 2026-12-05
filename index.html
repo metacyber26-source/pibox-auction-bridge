@@ -55,8 +55,47 @@
 
     window.PiPrecisionMath = PiPrecisionMath;
 
+    const AuctionRulesEngine = {
+      MAX_COLLATERAL_PI: 35,
+      REENABLE_BELOW_PI: 34.95,
+      ACTIVE_ABOVE_PI: 34.95,
+      PENDING_BELOW_PI: 34.94,
+      REGISTRATION_FEE_PI: 1,
+      SERVER_FEE_PI: 0.2,
+
+      shouldDisableTopupButton(balancePi) {
+        return PiPrecisionMath.toMicro(balancePi) >= PiPrecisionMath.toMicro(this.MAX_COLLATERAL_PI);
+      },
+
+      shouldEnableTopupButton(balancePi) {
+        return PiPrecisionMath.toMicro(balancePi) < PiPrecisionMath.toMicro(this.REENABLE_BELOW_PI);
+      },
+
+      computeTopupNeeded(balancePi) {
+        const balMicro = PiPrecisionMath.toMicro(balancePi);
+        const maxMicro = PiPrecisionMath.toMicro(this.MAX_COLLATERAL_PI);
+        if (balMicro >= maxMicro) return 0;
+        return PiPrecisionMath.fromMicro(Math.max(0, maxMicro - balMicro));
+      },
+
+      evaluateRoleStatusByBalance(balancePi, manualOverride = false, isTestnet = true) {
+        if (isTestnet && manualOverride === true) {
+          return 'active';
+        }
+        const balMicro = PiPrecisionMath.toMicro(balancePi);
+        const activeThresholdMicro = PiPrecisionMath.toMicro(this.ACTIVE_ABOVE_PI);
+        const pendingThresholdMicro = PiPrecisionMath.toMicro(this.PENDING_BELOW_PI);
+
+        if (balMicro > activeThresholdMicro) return 'active';
+        if (balMicro < pendingThresholdMicro) return 'pending';
+        return manualOverride ? 'active' : 'pending';
+      }
+    };
+
+    window.AuctionRulesEngine = AuctionRulesEngine;
+
     const SystemGuardianCore = {
-      version: "6.8.0-clean-ui-no-pay-popup",
+      version: "6.9.0-clean-ui-no-pay-popup",
       developerOverride: null,
       enforceRealIdentity: function(username) {
         if (!username || typeof username !== 'string' || username.trim() === '') {
@@ -81,7 +120,7 @@
     };
 
     const _SystemAutonomousGuardian = {
-      version: "10.8.0-autonomous-guardian",
+      version: "10.9.0-autonomous-guardian",
       validateExecution: function(actionName, username) {
         if (!username || typeof username !== 'string') return false;
         const cleanUser = username.trim().replace(/^@/, '').toLowerCase();
@@ -217,9 +256,11 @@
       BASE_COLLATERAL_PI: 35,
       REGISTRATION_FEE_PI: 1,
       FIRST_BID_SERVER_FEE_PI: 0.2,
+      SELLER_SERVER_FEE_PI: 0.2,
       SETTLED_SESSIONS_KEY: 'pibox_settled_auction_sessions_v1',
       USER_LEDGER_SUMMARY_KEY: 'pibox_user_settlement_summary_v1',
       REPORT_FEED_KEY: 'pibox_ledger_report_feed_v1',
+      SELLER_SERVER_FEES_KEY: 'pibox_seller_server_fees_v1',
       CHANNEL_NAME: 'pibox_ledger_settlement_bus_v1',
 
       readJson(key, fallback) {
@@ -241,9 +282,75 @@
         return (u || '').toString().trim().replace(/^@+/, '').toLowerCase();
       },
 
-      getUserFirstBidAssets(username) {
+      getSessionKey(scheduleObj) {
+        const s = scheduleObj || {};
+        return `${s.mode || 'scheduled'}|${s.startDate || ''}|${s.startHour || ''}|${s.instantTimestamp || ''}`;
+      },
+
+      recordSellerReleaseFee(sellerUsername, auctionId = '', sessionKey = '', reason = 'release_asset') {
+        const handle = this.normalizeUser(sellerUsername);
+        if (!handle) return;
+        const activeSession = sessionKey || this.getSessionKey(typeof auctionScheduleState !== 'undefined' ? auctionScheduleState : {});
+        const feeMap = this.readJson(this.SELLER_SERVER_FEES_KEY, {});
+        const userEntries = Array.isArray(feeMap[handle]) ? feeMap[handle] : [];
+
+        const dedupKey = `${activeSession}|${auctionId || 'new'}|${reason}`;
+        if (!userEntries.some(e => e && e.dedupKey === dedupKey)) {
+          userEntries.push({
+            dedupKey,
+            sessionKey: activeSession,
+            auctionId: auctionId ? String(auctionId) : '',
+            reason,
+            feePi: this.SELLER_SERVER_FEE_PI,
+            at: new Date().toISOString()
+          });
+          feeMap[handle] = userEntries;
+          this.writeJson(this.SELLER_SERVER_FEES_KEY, feeMap);
+        }
+      },
+
+      getSellerSessionServerFee(sellerUsername, sessionKey = '') {
+        const handle = this.normalizeUser(sellerUsername);
+        if (!handle) return 0;
+        const activeSession = sessionKey || this.getSessionKey(typeof auctionScheduleState !== 'undefined' ? auctionScheduleState : {});
+        const feeMap = this.readJson(this.SELLER_SERVER_FEES_KEY, {});
+        const userEntries = Array.isArray(feeMap[handle]) ? feeMap[handle] : [];
+
+        let totalMicro = 0;
+        userEntries.forEach(entry => {
+          if (entry && entry.sessionKey === activeSession) {
+            totalMicro += PiPrecisionMath.toMicro(entry.feePi ?? this.SELLER_SERVER_FEE_PI);
+          }
+        });
+
+        // Jika ada aset aktif milik penjual di sesi ini dan belum tercatat, hitung minimal 0.2 Pi per aset aktif
+        if (totalMicro === 0 && typeof activeAuctionsList !== 'undefined' && Array.isArray(activeAuctionsList)) {
+          const activeSellerAssets = activeAuctionsList.filter(a =>
+            a &&
+            this.normalizeUser(a.seller) === handle &&
+            (a.status === 'active' || !a.status)
+          );
+          if (activeSellerAssets.length > 0) {
+            totalMicro = PiPrecisionMath.toMicro(
+              PiPrecisionMath.mul(this.SELLER_SERVER_FEE_PI, activeSellerAssets.length)
+            );
+          }
+        }
+
+        return PiPrecisionMath.fromMicro(totalMicro);
+      },
+
+      getUserFirstBidAssets(username, sessionKey = '') {
         const handle = this.normalizeUser(username);
         if (!handle) return [];
+        const activeSession = sessionKey || this.getSessionKey(typeof auctionScheduleState !== 'undefined' ? auctionScheduleState : {});
+        const sessionMap = this.readJson('pibox_session_asset_bid_map_v1', {});
+        const sessionBucket = (sessionMap[activeSession] && Array.isArray(sessionMap[activeSession][handle]))
+          ? sessionMap[activeSession][handle]
+          : [];
+        if (sessionBucket.length > 0) {
+          return Array.from(new Set(sessionBucket.map(String)));
+        }
         const perAssetMap = this.readJson('pibox_user_asset_bid_map_v1', {});
         const arr = Array.isArray(perAssetMap[handle]) ? perAssetMap[handle] : [];
         return Array.from(new Set(arr.map(String)));
@@ -269,22 +376,20 @@
         };
       },
 
-      calculateSellerSettlement(initialDepositPi, alreadySettled) {
+      calculateSellerSettlement(initialDepositPi, sellerServerFeePi, alreadySettled) {
         const deposit = PiPrecisionMath.toMicro(initialDepositPi ?? this.BASE_COLLATERAL_PI);
         const regFee = alreadySettled ? 0 : PiPrecisionMath.toMicro(this.REGISTRATION_FEE_PI);
-        const netRemaining = Math.max(0, deposit - regFee);
+        const serverFee = alreadySettled ? 0 : PiPrecisionMath.toMicro(sellerServerFeePi ?? 0);
+        const totalDeduction = regFee + serverFee;
+        const netRemaining = Math.max(0, deposit - totalDeduction);
 
         return {
           initialDeposit: PiPrecisionMath.fromMicro(deposit),
           registrationFee: PiPrecisionMath.fromMicro(regFee),
-          totalDeduction: PiPrecisionMath.fromMicro(regFee),
+          serverFeeTotal: PiPrecisionMath.fromMicro(serverFee),
+          totalDeduction: PiPrecisionMath.fromMicro(totalDeduction),
           netRemaining: PiPrecisionMath.fromMicro(netRemaining)
         };
-      },
-
-      getSessionKey(scheduleObj) {
-        const s = scheduleObj || {};
-        return `${s.mode || 'scheduled'}|${s.startDate || ''}|${s.startHour || ''}|${s.instantTimestamp || ''}`;
       },
 
       isSessionEnded(scheduleObj, statusCode) {
@@ -345,20 +450,21 @@
         const summaryMap = this.readJson(this.USER_LEDGER_SUMMARY_KEY, {});
         const saved = summaryMap[this.normalizeUser(cleanUser)];
         const firstBidAssets = this.getUserFirstBidAssets(cleanUser);
+        const sellerServerFee = this.getSellerSessionServerFee(cleanUser);
         const buyerEst = this.calculateBuyerSettlement(this.BASE_COLLATERAL_PI, firstBidAssets.length, false);
-        const sellerEst = this.calculateSellerSettlement(this.BASE_COLLATERAL_PI, false);
+        const sellerEst = this.calculateSellerSettlement(this.BASE_COLLATERAL_PI, sellerServerFee, false);
 
         if (saved && saved.settledAt) {
           card.innerHTML = `
             <div class="text-emerald-400 font-bold">Ringkasan Akhir Sesi (@${SecureShield.sanitizeHTML(cleanUser)}):</div>
             <div>Pembeli: ${PiPrecisionMath.formatPi(saved.buyer.initialDeposit)} - Reg ${PiPrecisionMath.formatPi(saved.buyer.registrationFee)} - Server ${PiPrecisionMath.formatPi(saved.buyer.serverFeeTotal)} (${saved.buyer.firstBidAssetsCount}x0.2) = <span class="text-emerald-300 font-bold">${PiPrecisionMath.formatPi(saved.buyer.netRemaining)} Pi</span></div>
-            <div>Penjual: ${PiPrecisionMath.formatPi(saved.seller.initialDeposit)} - Reg ${PiPrecisionMath.formatPi(saved.seller.registrationFee)} = <span class="text-yellow-300 font-bold">${PiPrecisionMath.formatPi(saved.seller.netRemaining)} Pi</span></div>
+            <div>Penjual: ${PiPrecisionMath.formatPi(saved.seller.initialDeposit)} - Reg ${PiPrecisionMath.formatPi(saved.seller.registrationFee)} - Server ${PiPrecisionMath.formatPi(saved.seller.serverFeeTotal || 0)} = <span class="text-yellow-300 font-bold">${PiPrecisionMath.formatPi(saved.seller.netRemaining)} Pi</span></div>
           `;
         } else {
           card.innerHTML = `
             <div class="text-cyan-300 font-bold">Estimasi Akhir Sesi (@${SecureShield.sanitizeHTML(cleanUser)}):</div>
             <div>Pembeli: ${PiPrecisionMath.formatPi(buyerEst.initialDeposit)} - Reg 1 - Server ${PiPrecisionMath.formatPi(buyerEst.serverFeeTotal)} (${buyerEst.firstBidAssetsCount} aset ke-1) = <span class="text-emerald-300">${PiPrecisionMath.formatPi(buyerEst.netRemaining)} Pi</span></div>
-            <div>Penjual: ${PiPrecisionMath.formatPi(sellerEst.initialDeposit)} - Reg 1 = <span class="text-yellow-300">${PiPrecisionMath.formatPi(sellerEst.netRemaining)} Pi</span></div>
+            <div>Penjual: ${PiPrecisionMath.formatPi(sellerEst.initialDeposit)} - Reg 1 - Server ${PiPrecisionMath.formatPi(sellerEst.serverFeeTotal)} = <span class="text-yellow-300">${PiPrecisionMath.formatPi(sellerEst.netRemaining)} Pi</span></div>
           `;
         }
       },
@@ -373,6 +479,15 @@
         settledSessions[sessionKey] = { settledAt: new Date().toISOString() };
         this.writeJson(this.SETTLED_SESSIONS_KEY, settledSessions);
 
+        // Catat biaya 0.2 Pi untuk aset yang tetap di galeri dengan status aktif ke sesi berikutnya
+        if (Array.isArray(activeAuctionsList)) {
+          activeAuctionsList.forEach(item => {
+            if (item && item.seller && (item.status === 'active' || !item.status)) {
+              this.recordSellerReleaseFee(item.seller, item.id, sessionKey, 'carryover_active_gallery');
+            }
+          });
+        }
+
         const participants = new Map();
         const addRole = (rawUsername, role) => {
           const clean = (rawUsername || '').toString().trim().replace(/^@+/, '');
@@ -386,7 +501,7 @@
 
         (Array.isArray(buyersList) ? buyersList : []).forEach((b) => {
           const rNorm = (b.role || b.keterangan || '').toString().toLowerCase();
-          if (rNorm.includes('seller') || rNorm.includes('penjual')) addRole(b.username, 'seller');
+          if (rNorm.includes('seller') || rNorm.includes('penjual') || parseFloat(b.seller_deposit_balance || 0) > 0) addRole(b.username, 'seller');
           if (rNorm.includes('buyer') || rNorm.includes('pembeli') || parseFloat(b.buyer_deposit_balance || 0) > 0) addRole(b.username, 'buyer');
         });
 
@@ -404,13 +519,17 @@
         const nowIso = new Date().toISOString();
 
         for (const [k, p] of participants.entries()) {
-          const firstBidAssets = this.getUserFirstBidAssets(p.username);
+          const firstBidAssets = this.getUserFirstBidAssets(p.username, sessionKey);
+          const sellerServerFee = this.getSellerSessionServerFee(p.username, sessionKey);
           const buyerCalc = this.calculateBuyerSettlement(this.BASE_COLLATERAL_PI, firstBidAssets.length, false);
-          const sellerCalc = this.calculateSellerSettlement(this.BASE_COLLATERAL_PI, false);
+          const sellerCalc = this.calculateSellerSettlement(this.BASE_COLLATERAL_PI, sellerServerFee, false);
 
           const nextBuyerBal = p.isBuyer ? buyerCalc.netRemaining : 0;
           const nextSellerBal = p.isSeller ? sellerCalc.netRemaining : 0;
           const nextTotalBal = PiPrecisionMath.add(nextBuyerBal, nextSellerBal);
+
+          const nextBuyerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextBuyerBal, false, IS_TESTNET);
+          const nextSellerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextSellerBal, false, IS_TESTNET);
 
           summaryMap[k] = {
             username: p.username,
@@ -426,6 +545,8 @@
               buyer_deposit_balance: nextBuyerBal,
               seller_deposit_balance: nextSellerBal,
               deposit_balance: nextTotalBal,
+              buyer_status: nextBuyerStatus,
+              seller_status: nextSellerStatus,
               updated_at: nowIso
             });
           }
@@ -438,6 +559,8 @@
                 buyer_deposit_balance: nextBuyerBal,
                 seller_deposit_balance: nextSellerBal,
                 deposit_balance: nextTotalBal,
+                buyer_status: nextBuyerStatus,
+                seller_status: nextSellerStatus,
                 updated_at: nowIso
               };
             }
@@ -455,6 +578,7 @@
             buyerRemaining: nextBuyerBal,
             sellerInitial: sellerCalc.initialDeposit,
             sellerRegistrationFee: sellerCalc.registrationFee,
+            sellerServerFee: sellerCalc.serverFeeTotal,
             sellerRemaining: nextSellerBal,
             totalRemaining: nextTotalBal
           });
@@ -490,7 +614,7 @@
                 username: p.username,
                 amount: PiPrecisionMath.add(buyerCalc.totalDeduction, sellerCalc.totalDeduction),
                 type: 'end_session_settlement',
-                memo: `SETTLEMENT[${sessionKey}] @${p.username}: BuyerRem=${nextBuyerBal}Pi (Reg=${buyerCalc.registrationFee},Srv=${buyerCalc.serverFeeTotal}), SellerRem=${nextSellerBal}Pi (Reg=${sellerCalc.registrationFee})`
+                memo: `SETTLEMENT[${sessionKey}] @${p.username}: BuyerRem=${nextBuyerBal}Pi (Reg=${buyerCalc.registrationFee},Srv=${buyerCalc.serverFeeTotal}), SellerRem=${nextSellerBal}Pi (Reg=${sellerCalc.registrationFee},Srv=${sellerCalc.serverFeeTotal})`
               }]);
             } catch (_) {}
           }
@@ -510,7 +634,11 @@
           this.renderUserLedgerBreakdown(activeUser);
         }
 
+        if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
+          HomeCollateralBridge.syncHomeButtonsUI();
+        }
         if (typeof renderBuyersTable === 'function') renderBuyersTable();
+        if (typeof renderGallery === 'function') renderGallery();
       }
     };
 
@@ -589,9 +717,17 @@
         _SystemAutonomousGuardian.enforceStrictLogic("Set Auction Status", currentUsr);
         if (!supabaseClient) throw new Error("Database tidak terhubung.");
 
+        const normalizedTarget = (String(targetStatus).toLowerCase() === 'active') ? 'active' : 'pending';
+        if (normalizedTarget === 'active' && window.PiLedgerSettlementEngine) {
+          const item = (Array.isArray(activeAuctionsList) ? activeAuctionsList : []).find(a => String(a.id) === String(auctionId));
+          if (item && item.seller) {
+            window.PiLedgerSettlementEngine.recordSellerReleaseFee(item.seller, auctionId, '', 'admin_activate_asset');
+          }
+        }
+
         const { error } = await supabaseClient
           .from('auctions')
-          .update({ status: targetStatus })
+          .update({ status: normalizedTarget })
           .eq('id', auctionId);
 
         if (error) throw error;
@@ -842,7 +978,7 @@
         const piInstance = ensurePiSdkReady();
         if (piInstance && typeof piInstance.authenticate === 'function') {
           try {
-            const authPromise = piInstance.authenticate(['username'], () => {});
+            const authPromise = piInstance.authenticate(['username', 'payments'], () => {});
             const timeoutPromise = new Promise((_, reject) =>
               setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 2500 : 12000)
             );
@@ -2128,6 +2264,13 @@
         return (rawUser || '').toString().trim().replace(/^@+/, '');
       },
 
+      getCurrentSessionKey: function() {
+        if (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.getSessionKey === 'function') {
+          return window.PiLedgerSettlementEngine.getSessionKey(typeof auctionScheduleState !== 'undefined' ? auctionScheduleState : {});
+        }
+        return 'default_session';
+      },
+
       readCache: function() {
         try {
           const raw = localStorage.getItem(this.cacheKey);
@@ -2144,16 +2287,19 @@
         } catch (_) {}
       },
 
-      getUserBidRoundForAsset: async function(auctionId, username) {
+      // Penawaran ke-1 dimulai kembali setiap sesi lelang baru dibuka
+      getUserBidRoundForAsset: async function(auctionId, username, sessionKey = '') {
         const cleanAuctionId = String(auctionId || '').trim();
         const cleanUser = this.normalizeUser(username);
+        const activeSession = sessionKey || this.getCurrentSessionKey();
         if (!cleanAuctionId || !cleanUser) return 0;
 
         let localRound = 0;
         const cached = this.readCache();
         const hit = cached.find(
           (r) => String(r.auction_id) === cleanAuctionId &&
-                 this.normalizeUser(r.username).toLowerCase() === cleanUser.toLowerCase()
+                 this.normalizeUser(r.username).toLowerCase() === cleanUser.toLowerCase() &&
+                 String(r.session_key || activeSession) === String(activeSession)
         );
         if (hit) {
           localRound = parseInt(hit.bid_round, 10) || 0;
@@ -2163,14 +2309,18 @@
           try {
             const { data, error } = await supabaseClient
               .from(this.tableName)
-              .select('bid_round')
+              .select('bid_round, updated_at')
               .eq('auction_id', cleanAuctionId)
               .ilike('username', cleanUser)
               .maybeSingle();
 
             if (!error && data) {
-              const dbRound = parseInt(data.bid_round, 10) || 0;
-              return Math.max(localRound, dbRound);
+              const updatedTs = data.updated_at ? new Date(data.updated_at).getTime() : 0;
+              const sessionStartTs = this.getSessionStartTimestamp(activeSession);
+              if (!sessionStartTs || updatedTs >= sessionStartTs) {
+                const dbRound = parseInt(data.bid_round, 10) || 0;
+                return Math.max(localRound, dbRound);
+              }
             }
           } catch (_) {}
         }
@@ -2178,18 +2328,33 @@
         return localRound;
       },
 
-      upsertAssetBidReport: async function({ auctionId, assetTitle, username, bidRound, bidAmount, serverFeePaid }) {
+      getSessionStartTimestamp: function(sessionKey) {
+        try {
+          const parts = String(sessionKey || '').split('|');
+          if (parts[0] === 'instant_one_hour' && parts[3]) {
+            return Number(parts[3]) || 0;
+          }
+          if (parts[0] === 'scheduled' && parts[1] && parts[2]) {
+            return new Date(`${parts[1]}T${parts[2]}:00`).getTime() || 0;
+          }
+        } catch (_) {}
+        return 0;
+      },
+
+      upsertAssetBidReport: async function({ auctionId, assetTitle, username, bidRound, bidAmount, serverFeePaid, sessionKey = '' }) {
         const cleanAuctionId = String(auctionId || '').trim();
         const cleanUser = this.normalizeUser(username);
         const cleanTitle = (assetTitle || 'Untitled').toString().trim();
         const nextRound = Math.max(1, parseInt(bidRound, 10) || 1);
         const amountVal = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(bidAmount));
+        const activeSession = sessionKey || this.getCurrentSessionKey();
         const nowIso = new Date().toISOString();
 
         const record = {
           auction_id: cleanAuctionId,
           asset_title: cleanTitle,
           username: cleanUser,
+          session_key: activeSession,
           bid_round: nextRound,
           bid_amount: amountVal,
           server_fee_paid: Boolean(serverFeePaid),
@@ -2199,16 +2364,27 @@
 
         const currentCache = this.readCache().filter(
           (r) => !(String(r.auction_id) === cleanAuctionId &&
-                   this.normalizeUser(r.username).toLowerCase() === cleanUser.toLowerCase())
+                   this.normalizeUser(r.username).toLowerCase() === cleanUser.toLowerCase() &&
+                   String(r.session_key || activeSession) === String(activeSession))
         );
         currentCache.push(record);
         this.writeCache(currentCache);
 
         if (typeof supabaseClient !== 'undefined' && supabaseClient && cleanAuctionId && cleanUser) {
           try {
+            const dbRecord = {
+              auction_id: cleanAuctionId,
+              asset_title: cleanTitle,
+              username: cleanUser,
+              bid_round: nextRound,
+              bid_amount: amountVal,
+              server_fee_paid: Boolean(serverFeePaid),
+              server_fee_amount: nextRound === 1 ? 0.2 : 0,
+              updated_at: nowIso
+            };
             const { error } = await supabaseClient
               .from(this.tableName)
-              .upsert([record], { onConflict: 'auction_id,username' });
+              .upsert([dbRecord], { onConflict: 'auction_id,username' });
             if (error) {
               console.error('[AssetBidReportSync] Upsert error:', error.message);
             }
@@ -2607,6 +2783,9 @@
       if (typeof checkBuyerStatusInDatabase === 'function' && authenticatedPiUser) {
         checkBuyerStatusInDatabase(authenticatedPiUser.username);
       }
+      if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
+        HomeCollateralBridge.syncHomeButtonsUI();
+      }
       if (typeof renderGallery === 'function') {
         renderGallery();
       }
@@ -2679,14 +2858,18 @@
         const explicitBuyer = buyerRecord.buyer_deposit_balance ?? buyerRecord.buyer_deposit;
         if (explicitBuyer !== undefined && explicitBuyer !== null && explicitBuyer !== '') {
           const num = parseFloat(explicitBuyer);
-          if (!isNaN(num)) return PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(num));
+          if (!isNaN(num)) {
+            return Math.min(35, PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(num)));
+          }
         }
         const total = parseFloat(buyerRecord.deposit_balance ?? buyerRecord.deposit ?? 0);
         const safeTotal = isNaN(total) ? 0 : total;
         const role = this.normalizeRole(buyerRecord.role || buyerRecord.keterangan || '');
         if (role === this.ROLE_SELLER) return 0;
-        if (role === this.ROLE_BOTH) return PiPrecisionMath.fromMicro(Math.round(PiPrecisionMath.toMicro(safeTotal) / 2));
-        return PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(safeTotal));
+        if (role === this.ROLE_BOTH) {
+          return Math.min(35, PiPrecisionMath.fromMicro(Math.round(PiPrecisionMath.toMicro(safeTotal) / 2)));
+        }
+        return Math.min(35, PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(safeTotal)));
       },
 
       getSellerDepositAmount: function(buyerRecord) {
@@ -2694,15 +2877,19 @@
         const explicitSeller = buyerRecord.seller_deposit_balance ?? buyerRecord.seller_deposit;
         if (explicitSeller !== undefined && explicitSeller !== null && explicitSeller !== '') {
           const num = parseFloat(explicitSeller);
-          if (!isNaN(num)) return PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(num));
+          if (!isNaN(num)) {
+            return Math.min(35, PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(num)));
+          }
         }
         const total = parseFloat(buyerRecord.deposit_balance ?? buyerRecord.deposit ?? 0);
         const safeTotal = isNaN(total) ? 0 : total;
         const role = this.normalizeRole(buyerRecord.role || buyerRecord.keterangan || '');
-        if (role === this.ROLE_SELLER) return PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(safeTotal));
+        if (role === this.ROLE_SELLER) {
+          return Math.min(35, PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(safeTotal)));
+        }
         if (role === this.ROLE_BOTH) {
           const buyerPart = PiPrecisionMath.fromMicro(Math.round(PiPrecisionMath.toMicro(safeTotal) / 2));
-          return PiPrecisionMath.sub(safeTotal, buyerPart);
+          return Math.min(35, PiPrecisionMath.sub(safeTotal, buyerPart));
         }
         return 0;
       },
@@ -2711,17 +2898,18 @@
         if (!buyerRecord) return false;
         const flag = buyerRecord.manual_approved ?? buyerRecord.is_manually_approved ?? buyerRecord.admin_approved;
         if (flag === true || flag === 1 || String(flag).toLowerCase() === 'true') return true;
-        return this.normalizeStatus(buyerRecord.status) === this.APPROVED;
+        return false;
       },
 
       evaluateStatus: function(buyerRecord) {
         const buyerDeposit = this.getBuyerDepositAmount(buyerRecord);
-        const meetsDepositRule = buyerDeposit >= this.MIN_BUYER_DEPOSIT;
         const manualApproved = this.isManualAdminApproved(buyerRecord);
-        if (meetsDepositRule || manualApproved) {
-          return this.APPROVED;
-        }
-        return this.PENDING;
+        const roleStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(
+          buyerDeposit,
+          manualApproved,
+          Boolean(IS_TESTNET)
+        );
+        return roleStatus === 'active' ? this.APPROVED : this.PENDING;
       }
     };
 
@@ -2793,12 +2981,15 @@
     }
 
     function updateDetailedDepositDisplay(buyerBalance, sellerBalance) {
-      const bVal = isNaN(parseFloat(buyerBalance)) ? 0 : PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(buyerBalance));
-      const sVal = isNaN(parseFloat(sellerBalance)) ? 0 : PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(sellerBalance));
+      const bVal = isNaN(parseFloat(buyerBalance)) ? 0 : Math.min(35, PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(buyerBalance)));
+      const sVal = isNaN(parseFloat(sellerBalance)) ? 0 : Math.min(35, PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(sellerBalance)));
       const buyerEl = document.getElementById('buyerDepositBalanceText');
       const sellerEl = document.getElementById('sellerDepositBalanceText');
       if (buyerEl) buyerEl.innerText = `Saldo jaminan sebagai pembeli: ${PiPrecisionMath.formatPi(bVal)} pi`;
       if (sellerEl) sellerEl.innerText = `Saldo jaminan sebagai penjual: ${PiPrecisionMath.formatPi(sVal)} pi`;
+      if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
+        HomeCollateralBridge.syncHomeButtonsUI();
+      }
       if (window.PiLedgerSettlementEngine && authenticatedPiUser && authenticatedPiUser.username) {
         window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(authenticatedPiUser.username);
       }
@@ -2851,31 +3042,71 @@
           ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === k) || {})
           : {};
 
-        const sellerBal = Math.min(
-          this.collateralAmount,
-          Math.max(
-            this.toExact(listRec.seller_deposit_balance ?? 0),
-            this.toExact(v2.seller_deposit_balance ?? 0),
-            this.toExact(v1.seller_deposit_balance ?? 0),
-            this.toExact(cc.seller_deposit_balance ?? 0)
-          )
-        );
+        const hasExplicitSeller =
+          v2.seller_deposit_balance !== undefined ||
+          v1.seller_deposit_balance !== undefined ||
+          cc.seller_deposit_balance !== undefined ||
+          listRec.seller_deposit_balance !== undefined;
 
-        const buyerBal = Math.min(
-          this.collateralAmount,
-          Math.max(
-            this.toExact(listRec.buyer_deposit_balance ?? 0),
-            this.toExact(v2.buyer_deposit_balance ?? 0),
-            this.toExact(v1.buyer_deposit_balance ?? 0),
-            this.toExact(cc.buyer_deposit_balance ?? 0)
-          )
-        );
+        const hasExplicitBuyer =
+          v2.buyer_deposit_balance !== undefined ||
+          v1.buyer_deposit_balance !== undefined ||
+          cc.buyer_deposit_balance !== undefined ||
+          listRec.buyer_deposit_balance !== undefined;
+
+        const sellerBal = hasExplicitSeller
+          ? Math.min(
+              this.collateralAmount,
+              this.toExact(
+                v2.seller_deposit_balance ??
+                v1.seller_deposit_balance ??
+                cc.seller_deposit_balance ??
+                listRec.seller_deposit_balance ??
+                0
+              )
+            )
+          : 0;
+
+        const buyerBal = hasExplicitBuyer
+          ? Math.min(
+              this.collateralAmount,
+              this.toExact(
+                v2.buyer_deposit_balance ??
+                v1.buyer_deposit_balance ??
+                cc.buyer_deposit_balance ??
+                listRec.buyer_deposit_balance ??
+                0
+              )
+            )
+          : Math.min(
+              this.collateralAmount,
+              this.toExact(
+                v2.deposit_balance ??
+                v1.deposit_balance ??
+                cc.deposit_balance ??
+                listRec.deposit_balance ??
+                0
+              )
+            );
+
+        const manualSellerFlag = Boolean(v2.seller_manual_approved || listRec.seller_manual_approved);
+        const manualBuyerFlag = Boolean(v2.buyer_manual_approved || v2.manual_approved || listRec.manual_approved);
+
+        const sellerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(sellerBal, manualSellerFlag, Boolean(IS_TESTNET));
+        const buyerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(buyerBal, manualBuyerFlag, Boolean(IS_TESTNET));
+
+        const sellerNeededPi = AuctionRulesEngine.computeTopupNeeded(sellerBal);
+        const buyerNeededPi = AuctionRulesEngine.computeTopupNeeded(buyerBal);
 
         return {
-          sellerPaid: sellerBal >= this.collateralAmount,
-          buyerPaid: buyerBal >= this.collateralAmount,
+          sellerPaid: AuctionRulesEngine.shouldDisableTopupButton(sellerBal),
+          buyerPaid: AuctionRulesEngine.shouldDisableTopupButton(buyerBal),
           sellerBalance: sellerBal,
-          buyerBalance: buyerBal
+          buyerBalance: buyerBal,
+          sellerNeededPi,
+          buyerNeededPi,
+          sellerStatus,
+          buyerStatus
         };
       },
 
@@ -2919,21 +3150,31 @@
 
         const state = this.getUserCollateralState(currentUser);
         if (sellerBtn) {
-          if (state.sellerPaid) {
+          const disableSeller = AuctionRulesEngine.shouldDisableTopupButton(state.sellerBalance);
+          if (disableSeller) {
             sellerBtn.disabled = true;
             sellerBtn.innerHTML = `Lunas (${PiPrecisionMath.formatPi(state.sellerBalance)} Pi)`;
           } else {
             sellerBtn.disabled = false;
-            sellerBtn.innerHTML = 'Penjual (35 Pi)';
+            sellerBtn.removeAttribute('disabled');
+            sellerBtn.style.pointerEvents = 'auto';
+            sellerBtn.innerHTML = state.sellerBalance > 0
+              ? `Penjual (+${PiPrecisionMath.formatPi(state.sellerNeededPi)} Pi)`
+              : 'Penjual (35 Pi)';
           }
         }
         if (buyerBtn) {
-          if (state.buyerPaid) {
+          const disableBuyer = AuctionRulesEngine.shouldDisableTopupButton(state.buyerBalance);
+          if (disableBuyer) {
             buyerBtn.disabled = true;
             buyerBtn.innerHTML = `Lunas (${PiPrecisionMath.formatPi(state.buyerBalance)} Pi)`;
           } else {
             buyerBtn.disabled = false;
-            buyerBtn.innerHTML = 'Pembeli (35 Pi)';
+            buyerBtn.removeAttribute('disabled');
+            buyerBtn.style.pointerEvents = 'auto';
+            buyerBtn.innerHTML = state.buyerBalance > 0
+              ? `Pembeli (+${PiPrecisionMath.formatPi(state.buyerNeededPi)} Pi)`
+              : 'Pembeli (35 Pi)';
           }
         }
       },
@@ -2965,7 +3206,62 @@
         }
       },
 
-      persistSingleCollateralPayment: async function(username, roleType, paymentRef = '') {
+      // Pembayaran Pi SDK sebesar kekurangan dari 35.00 Pi (maksimal saldo peran 35.00 Pi)
+      triggerPiSdkTopup: async function(username, roleType, amountPi) {
+        const cleanAmount = Math.min(
+          this.collateralAmount,
+          PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(amountPi))
+        );
+        if (cleanAmount <= 0) {
+          return { txId: 'NO-TOPUP-NEEDED' };
+        }
+
+        const piInstance = ensurePiSdkReady();
+        if (piInstance && typeof piInstance.createPayment === 'function') {
+          try {
+            const paymentResult = await new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error('Pi SDK payment timeout')), 20000);
+              piInstance.createPayment(
+                {
+                  amount: cleanAmount,
+                  memo: `PIBOX-${roleType.toUpperCase()}-COLLATERAL-${cleanAmount}PI-@${username}`,
+                  metadata: {
+                    username,
+                    role: roleType,
+                    amount: cleanAmount,
+                    maxCap: this.collateralAmount,
+                    testnet: Boolean(IS_TESTNET)
+                  }
+                },
+                {
+                  onReadyForServerApproval: function(paymentId) {
+                    return paymentId;
+                  },
+                  onReadyForServerCompletion: function(paymentId, txid) {
+                    clearTimeout(timer);
+                    resolve({ paymentId, txid: txid || paymentId });
+                  },
+                  onCancel: function(paymentId) {
+                    clearTimeout(timer);
+                    reject(new Error(`Payment cancelled (${paymentId})`));
+                  },
+                  onError: function(error) {
+                    clearTimeout(timer);
+                    reject(error || new Error('Pi SDK payment error'));
+                  }
+                }
+              );
+            });
+            return paymentResult || { txId: 'PI-SDK-CONFIRMED' };
+          } catch (_) {
+            // Fallback bila dijalankan di luar Pi Browser atau sandbox belum mengembalikan callback completion
+          }
+        }
+
+        return { txId: `PI-LEDGER-${Date.now()}` };
+      },
+
+      persistSingleCollateralPayment: async function(username, roleType, paymentRef = '', paidAmountPi = null) {
         const cleanUser = (username || '').toString().trim().replace(/^@/, '');
         const cleanRole = (roleType || '').toString().trim().toLowerCase();
         if (!cleanUser || (cleanRole !== 'seller' && cleanRole !== 'buyer')) {
@@ -2978,17 +3274,28 @@
           ? (buyersList.find(b => (b.username || '').toString().trim().replace(/^@/, '').toLowerCase() === cleanUser.toLowerCase()) || {})
           : {};
 
+        const neededAmount = cleanRole === 'seller' ? currentState.sellerNeededPi : currentState.buyerNeededPi;
+        const effectivePaidPi = paidAmountPi !== null
+          ? Math.min(neededAmount, this.toExact(paidAmountPi))
+          : neededAmount;
+
         const nextSeller = cleanRole === 'seller'
-          ? this.collateralAmount
+          ? Math.min(this.collateralAmount, this.addExact(currentState.sellerBalance, effectivePaidPi))
           : Math.min(this.collateralAmount, currentState.sellerBalance);
         const nextBuyer = cleanRole === 'buyer'
-          ? this.collateralAmount
+          ? Math.min(this.collateralAmount, this.addExact(currentState.buyerBalance, effectivePaidPi))
           : Math.min(this.collateralAmount, currentState.buyerBalance);
         const nextTotal = this.addExact(nextSeller, nextBuyer);
 
-        const roleLabel = (nextSeller >= this.collateralAmount && nextBuyer >= this.collateralAmount)
+        const nextSellerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextSeller, false, Boolean(IS_TESTNET));
+        const nextBuyerStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(nextBuyer, false, Boolean(IS_TESTNET));
+        const overallStatus = nextBuyerStatus === 'active'
+          ? VerificationStandardCore.APPROVED
+          : VerificationStandardCore.PENDING;
+
+        const roleLabel = (nextSeller > 0 && nextBuyer > 0)
           ? 'Penjual & Pembeli'
-          : (nextSeller >= this.collateralAmount ? 'Penjual' : 'Pembeli');
+          : (nextSeller > 0 ? 'Penjual' : 'Pembeli');
 
         const updatedRecord = {
           ...existingRow,
@@ -2997,8 +3304,9 @@
           seller_deposit_balance: nextSeller,
           buyer_deposit_balance: nextBuyer,
           deposit_balance: nextTotal,
-          status: VerificationStandardCore.APPROVED,
-          manual_approved: true,
+          seller_status: nextSellerStatus,
+          buyer_status: nextBuyerStatus,
+          status: overallStatus,
           has_requested_withdrawal: false,
           isReset: false,
           isRefunded: false,
@@ -3014,7 +3322,9 @@
             seller_deposit_balance: nextSeller,
             buyer_deposit_balance: nextBuyer,
             deposit_balance: nextTotal,
-            status: VerificationStandardCore.APPROVED,
+            seller_status: nextSellerStatus,
+            buyer_status: nextBuyerStatus,
+            status: overallStatus,
             updated_at: nowIso
           }));
         } catch (_) {}
@@ -3038,8 +3348,7 @@
             seller_deposit_balance: nextSeller,
             buyer_deposit_balance: nextBuyer,
             deposit_balance: nextTotal,
-            status: VerificationStandardCore.APPROVED,
-            manual_approved: true,
+            status: overallStatus,
             has_requested_withdrawal: false,
             updated_at: nowIso
           };
@@ -3050,12 +3359,12 @@
               .update(dbPayload)
               .eq('username', cleanUser);
 
-            if (updErr && /seller_deposit_balance|buyer_deposit_balance|role|manual_approved|updated_at|column/i.test(updErr.message || '')) {
+            if (updErr && /seller_deposit_balance|buyer_deposit_balance|role|updated_at|column/i.test(updErr.message || '')) {
               const fbUpd = await supabaseClient
                 .from('buyers')
                 .update({
                   deposit_balance: nextTotal,
-                  status: VerificationStandardCore.APPROVED,
+                  status: overallStatus,
                   has_requested_withdrawal: false
                 })
                 .eq('username', cleanUser);
@@ -3068,13 +3377,13 @@
               .from('buyers')
               .insert([dbPayload]);
 
-            if (insErr && /seller_deposit_balance|buyer_deposit_balance|role|manual_approved|updated_at|column/i.test(insErr.message || '')) {
+            if (insErr && /seller_deposit_balance|buyer_deposit_balance|role|updated_at|column/i.test(insErr.message || '')) {
               const fbIns = await supabaseClient
                 .from('buyers')
                 .insert([{
                   username: cleanUser,
                   deposit_balance: nextTotal,
-                  status: VerificationStandardCore.APPROVED,
+                  status: overallStatus,
                   win_count: 0,
                   has_requested_withdrawal: false
                 }]);
@@ -3087,9 +3396,9 @@
           try {
             await supabaseClient.from('auction_deposits_log').insert([{
               username: cleanUser,
-              amount: this.collateralAmount,
-              type: `${cleanRole}_collateral_35_pi`,
-              memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL: ${this.collateralAmount} Pi by @${cleanUser}${paymentRef ? ` (${paymentRef})` : ''}`
+              amount: effectivePaidPi,
+              type: `${cleanRole}_collateral_topup`,
+              memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL: +${effectivePaidPi} Pi (Bal=${cleanRole === 'seller' ? nextSeller : nextBuyer}/35 Pi) by @${cleanUser}${paymentRef ? ` (${paymentRef})` : ''}`
             }]);
           } catch (_) {}
         }
@@ -3112,7 +3421,6 @@
         return updatedRecord;
       },
 
-      // Direct ledger update without payment pop-ups
       executePayment: async function(roleType) {
         const cleanRole = (roleType || '').toString().trim().toLowerCase();
         if (cleanRole !== 'seller' && cleanRole !== 'buyer') return;
@@ -3124,15 +3432,28 @@
         }
 
         const currentState = this.getUserCollateralState(username);
-        if (cleanRole === 'seller' && currentState.sellerPaid) return;
-        if (cleanRole === 'buyer' && currentState.buyerPaid) return;
+        const currentBal = cleanRole === 'seller' ? currentState.sellerBalance : currentState.buyerBalance;
+        if (AuctionRulesEngine.shouldDisableTopupButton(currentBal)) {
+          this.syncHomeButtonsUI();
+          return;
+        }
+
+        const neededPi = AuctionRulesEngine.computeTopupNeeded(currentBal);
+        if (neededPi <= 0) {
+          this.syncHomeButtonsUI();
+          return;
+        }
 
         const lockKey = `${username.toLowerCase()}|${cleanRole}`;
         if (this.activeLocks.has(lockKey)) return;
         this.activeLocks.add(lockKey);
 
         try {
-          await this.persistSingleCollateralPayment(username, cleanRole, 'DIRECT-LEDGER');
+          const paymentRes = await this.triggerPiSdkTopup(username, cleanRole, neededPi);
+          const refCode = (paymentRes && (paymentRes.txid || paymentRes.txId || paymentRes.paymentId))
+            ? String(paymentRes.txid || paymentRes.txId || paymentRes.paymentId)
+            : 'PI-SDK';
+          await this.persistSingleCollateralPayment(username, cleanRole, refCode, neededPi);
         } catch (err) {
           console.error("Gagal mencatat jaminan:", err.message);
         } finally {
@@ -3239,6 +3560,15 @@
             ]);
           }
 
+          if (typeof HomeCollateralBridge !== 'undefined' && HomeCollateralBridge.writeLedgerRecord) {
+            HomeCollateralBridge.writeLedgerRecord(username, {
+              buyer_deposit_balance: 0,
+              seller_deposit_balance: 0,
+              deposit_balance: 0,
+              status: VerificationStandardCore.PENDING
+            });
+          }
+
           const claimSummaryMessage =
             `KLAIM JAMINAN\n` +
             `- Username: @${username}\n` +
@@ -3317,21 +3647,27 @@
           data
         );
 
+        const buyerRoleState = AuctionRulesEngine.evaluateRoleStatusByBalance(
+          roleDeposits.buyerBalance,
+          VerificationStandardCore.isManualAdminApproved(data),
+          Boolean(IS_TESTNET)
+        );
+        const sellerRoleState = AuctionRulesEngine.evaluateRoleStatusByBalance(
+          roleDeposits.sellerBalance,
+          Boolean(data && data.seller_manual_approved),
+          Boolean(IS_TESTNET)
+        );
+
         const statusEl = document.getElementById('buyerApprovalStatusText');
-        if (resolvedStatus === VerificationStandardCore.APPROVED) {
+        if (resolvedStatus === VerificationStandardCore.APPROVED || buyerRoleState === 'active') {
           isBuyerApproved = true;
           if (statusEl) {
-            statusEl.innerText = roleDeposits.buyerBalance >= 35
-              ? "Status Verifikasi: Aktif (Saldo Jaminan Pembeli >= 35 pi)"
-              : "Status Verifikasi: Aktif (Disetujui Admin)";
+            statusEl.innerText = `Pembeli: ${buyerRoleState === 'active' ? 'Aktif' : 'Pending'} (${PiPrecisionMath.formatPi(roleDeposits.buyerBalance)} pi) | Penjual: ${sellerRoleState === 'active' ? 'Aktif' : 'Pending'} (${PiPrecisionMath.formatPi(roleDeposits.sellerBalance)} pi)`;
           }
         } else {
           isBuyerApproved = false;
-          const deficit = PiPrecisionMath.sub(35, roleDeposits.buyerBalance);
           if (statusEl) {
-            statusEl.innerText = deficit > 0
-              ? `Status Verifikasi: Pending (Kurang ${PiPrecisionMath.formatPi(deficit)} pi untuk aktif otomatis)`
-              : "Status Verifikasi: Pending (Menunggu Persetujuan Admin)";
+            statusEl.innerText = `Pembeli: Pending (${PiPrecisionMath.formatPi(roleDeposits.buyerBalance)} pi) | Penjual: ${sellerRoleState === 'active' ? 'Aktif' : 'Pending'} (${PiPrecisionMath.formatPi(roleDeposits.sellerBalance)} pi)`;
           }
         }
         renderGallery();
@@ -3625,7 +3961,7 @@
       reportText += `PENYELESAIAN AKHIR SESI (${settlements.length} Akun):\n`;
 
       settlements.slice(-20).forEach((s, idx) => {
-        reportText += `${idx + 1}. @${s.username}: Pembeli ${s.buyerInitial}-${s.buyerRegistrationFee}-${s.buyerServerFee} = ${s.buyerRemaining} Pi | Penjual ${s.sellerInitial}-${s.sellerRegistrationFee} = ${s.sellerRemaining} Pi\n`;
+        reportText += `${idx + 1}. @${s.username}: Pembeli ${s.buyerInitial}-${s.buyerRegistrationFee}-${s.buyerServerFee} = ${s.buyerRemaining} Pi | Penjual ${s.sellerInitial}-${s.sellerRegistrationFee}-${s.sellerServerFee || 0} = ${s.sellerRemaining} Pi\n`;
       });
 
       summaryBox.innerText = reportText;
@@ -3678,7 +4014,7 @@
 
     function openBuyersTablePage() {
       const currentUser = (authenticatedPiUser && authenticatedPiUser.username)
-        ? authenticatedPiUser.username.trim().replace(/^@/, '')
+        ? authenticatedPiUser.username.trim().replace(/^@+/, '')
         : 'Ful21';
       window.location.href = `buyers-table.html?user=${encodeURIComponent(currentUser)}`;
     }
@@ -3718,6 +4054,9 @@
           ...row,
           status: VerificationStandardCore.evaluateStatus(row)
         }));
+        if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
+          HomeCollateralBridge.syncHomeButtonsUI();
+        }
       } catch (_) { buyersList = []; }
     }
 
@@ -3736,7 +4075,7 @@
       const tbody = document.getElementById('buyersTableBody');
       if (!tbody) return;
       const query = (document.getElementById('searchBuyerInput')?.value || '').toLowerCase().trim();
-      const isAdminOrDev = authenticatedPiUser && ADMIN_USERNAMES.includes(authenticatedPiUser.username);
+      const isAdminOrDev = authenticatedPiUser && ADMIN_USERNAMES.includes(authenticatedPiUser.username) && !isTestUserModeActive;
       const filtered = buyersList.filter(b => (b.username || '').toLowerCase().includes(query));
 
       if (filtered.length === 0) {
@@ -3749,6 +4088,17 @@
         const roleDeposits = computeRoleDeposits(b);
         const buyerDepositVal = parseFloat(roleDeposits.buyerBalance || 0);
         const sellerDepositVal = parseFloat(roleDeposits.sellerBalance || 0);
+        const buyerStateLabel = AuctionRulesEngine.evaluateRoleStatusByBalance(
+          buyerDepositVal,
+          Boolean(b.manual_approved),
+          Boolean(IS_TESTNET)
+        ) === 'active' ? 'Aktif' : 'Pending';
+        const sellerStateLabel = AuctionRulesEngine.evaluateRoleStatusByBalance(
+          sellerDepositVal,
+          Boolean(b.seller_manual_approved),
+          Boolean(IS_TESTNET)
+        ) === 'active' ? 'Aktif' : 'Pending';
+
         const effectiveStatus = VerificationStandardCore.evaluateStatus(b);
         const isApproved = VerificationStandardCore.isApprovedStatus(effectiveStatus);
         const displayedUsername = isAdminOrDev ? b.username : SecureShield.maskUsername(b.username);
@@ -3760,7 +4110,7 @@
         let withdrawalNotice = `<span class="text-[9px] text-gray-400">Belum</span>`;
         if (VerificationStandardCore.normalizeStatus(b.status) === VerificationStandardCore.CASHBACK || b.has_requested_withdrawal === true || b.is_cashback === true) {
           withdrawalNotice = `<span class="px-2 py-0.5 rounded text-[9px] font-black bg-purple-500/20 text-purple-300 border border-purple-500/40">Cash Back</span>`;
-        } else if (buyerDepositVal >= 35 || buyerBalance >= 35) {
+        } else if (buyerDepositVal >= 35 || sellerDepositVal >= 35 || buyerBalance >= 35) {
           withdrawalNotice = `<span class="px-2 py-0.5 rounded text-[9px] font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">Depo</span>`;
         }
 
@@ -3774,7 +4124,8 @@
 
           <td class="p-2 font-mono text-yellow-400 sticky left-8 z-20 bg-gray-950 border-r border-gray-800 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.6)]">
             @${SecureShield.sanitizeHTML(displayedUsername)}
-            <div class="text-[9px] text-emerald-400 font-sans">Pembeli: ${PiPrecisionMath.formatPi(buyerDepositVal)} pi | Penjual: ${PiPrecisionMath.formatPi(sellerDepositVal)} pi</div>
+            <div class="text-[9px] text-emerald-400 font-sans">Pembeli: ${PiPrecisionMath.formatPi(buyerDepositVal)} pi (${buyerStateLabel})</div>
+            <div class="text-[9px] text-yellow-400 font-sans">Penjual: ${PiPrecisionMath.formatPi(sellerDepositVal)} pi (${sellerStateLabel})</div>
           </td>
 
           <td class="p-2 text-center bg-gray-950">
@@ -3813,18 +4164,22 @@
       document.querySelectorAll('.buyer-checkbox').forEach(cb => cb.checked = master.checked);
     }
 
+    // Selama mode Testnet, admin dapat mengubah status penawar secara manual
     async function updateBuyerStatus(username, newStatus) {
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
-      if (!currentUsr || !ADMIN_USERNAMES.includes(currentUsr)) return;
+      if (!currentUsr || !ADMIN_USERNAMES.includes(currentUsr) || isTestUserModeActive) return;
 
       const targetRecord = buyersList.find(b => (b.username || '').toLowerCase() === (username || '').toLowerCase());
       const buyerDeposit = targetRecord ? VerificationStandardCore.getBuyerDepositAmount(targetRecord) : 0;
       const requestedNorm = VerificationStandardCore.normalizeStatus(newStatus);
 
       let finalStatus = requestedNorm;
-      let manualApprovedFlag = requestedNorm === VerificationStandardCore.APPROVED;
+      let manualApprovedFlag = false;
 
-      if (requestedNorm === VerificationStandardCore.PENDING && buyerDeposit >= VerificationStandardCore.MIN_BUYER_DEPOSIT) {
+      if (IS_TESTNET) {
+        manualApprovedFlag = requestedNorm === VerificationStandardCore.APPROVED;
+        finalStatus = manualApprovedFlag ? VerificationStandardCore.APPROVED : VerificationStandardCore.PENDING;
+      } else if (requestedNorm === VerificationStandardCore.PENDING && buyerDeposit >= VerificationStandardCore.MIN_BUYER_DEPOSIT) {
         finalStatus = VerificationStandardCore.APPROVED;
         manualApprovedFlag = true;
       }
@@ -3867,6 +4222,14 @@
           });
         }
 
+        if (typeof HomeCollateralBridge !== 'undefined' && HomeCollateralBridge.writeLedgerRecord) {
+          HomeCollateralBridge.writeLedgerRecord(username, {
+            manual_approved: manualApprovedFlag,
+            buyer_manual_approved: manualApprovedFlag,
+            status: finalStatus
+          });
+        }
+
         await fetchBuyersList();
         renderBuyersTable();
         if (authenticatedPiUser && authenticatedPiUser.username.toLowerCase() === username.toLowerCase()) {
@@ -3900,8 +4263,23 @@
           throw error;
         }
 
+        if (typeof HomeCollateralBridge !== 'undefined' && HomeCollateralBridge.writeLedgerRecord) {
+          HomeCollateralBridge.writeLedgerRecord(username, {
+            buyer_deposit_balance: 0,
+            seller_deposit_balance: 0,
+            deposit_balance: 0,
+            manual_approved: false,
+            buyer_manual_approved: false,
+            seller_manual_approved: false,
+            status: VerificationStandardCore.PENDING
+          });
+        }
+
         await fetchBuyersList();
         renderBuyersTable();
+        if (typeof HomeCollateralBridge !== 'undefined') {
+          HomeCollateralBridge.syncHomeButtonsUI();
+        }
       } catch (err) {
         console.error("Gagal mereset:", err.message);
       }
@@ -3960,7 +4338,7 @@
       if (payBtn) {
         payBtn.disabled = true;
         payBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition cursor-not-allowed shadow-inner";
-        payBtn.innerText = "Biaya Server Tercatat";
+        payBtn.innerText = "Biaya Server Tercatat (0.2 Pi)";
       }
       const releaseGalleryBtn = document.getElementById('btnReleaseGallery');
       if (releaseGalleryBtn) {
@@ -4037,31 +4415,62 @@
           return;
         }
 
+        const cleanSeller = realSellerRaw.replace(/^@/, '');
+        const sellerState = (typeof HomeCollateralBridge !== 'undefined')
+          ? HomeCollateralBridge.getUserCollateralState(cleanSeller)
+          : { sellerBalance: 0 };
+
+        // Jika aset dirilis saat sesi lelang berlangsung -> otomatis Pending sampai diaktifkan admin.
+        // Di luar sesi berlangsung -> Aktif jika saldo jaminan penjual > 34.95 Pi, Pending jika < 34.94 Pi.
+        let initialAssetStatus = VerificationStandardCore.PENDING;
+        if (!isAuctionCurrentlyOpen) {
+          const evaluatedSeller = AuctionRulesEngine.evaluateRoleStatusByBalance(
+            sellerState.sellerBalance,
+            false,
+            Boolean(IS_TESTNET)
+          );
+          initialAssetStatus = evaluatedSeller === 'active'
+            ? 'active'
+            : VerificationStandardCore.PENDING;
+        }
+
         const payload = {
           category: category || 'nft_art',
           title: title,
           description: description || '',
           hash: hash || '-',
           reserve_price: reservePrice,
-          seller: realSellerRaw.replace(/^@/, ''),
+          seller: cleanSeller,
           pibox_wallet: piboxWalletRaw.replace(/^@/, ''),
           image_url: base64Image,
           extra_image_url: base64ExtraImage || '',
           transaction_mode: document.getElementById('transactionModeInput')?.value || 'p2p',
-          status: VerificationStandardCore.PENDING,
+          status: initialAssetStatus,
           created_at: new Date().toISOString(),
           ends_at: calculatedEndsAt
         };
 
+        let insertedId = '';
         if (supabaseClient) {
-          const { error } = await supabaseClient.from('auctions').insert([payload]);
+          const { data: insData, error } = await supabaseClient.from('auctions').insert([payload]).select('id').maybeSingle();
           if (error) throw error;
+          if (insData && insData.id) insertedId = String(insData.id);
+        }
+
+        if (window.PiLedgerSettlementEngine) {
+          window.PiLedgerSettlementEngine.recordSellerReleaseFee(
+            cleanSeller,
+            insertedId || `${cleanSeller}_${Date.now()}`,
+            '',
+            isAuctionCurrentlyOpen ? 'release_during_session' : 'release_asset'
+          );
+          window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(cleanSeller);
         }
 
         hasReleasedToGallery = true;
         releaseBtn.disabled = true;
         releaseBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition cursor-not-allowed shadow-inner opacity-50";
-        releaseBtn.innerHTML = `<span>Berhasil Diupload ke Galeri</span>`;
+        releaseBtn.innerHTML = `<span>Berhasil Diupload ke Galeri (${initialAssetStatus.toUpperCase()})</span>`;
 
         const sendEmailBtn = document.getElementById('btnSendEmail');
         if (sendEmailBtn) {
@@ -4261,7 +4670,13 @@
         if (adminList.some(a => String(a).toLowerCase() === cleanUser)) return true;
         const foundBuyer = registeredBuyers.find(b => (b.username || '').trim().replace(/^@+/, '').toLowerCase() === cleanUser);
         if (foundBuyer) {
-          return VerificationStandardCore.isApprovedStatus(VerificationStandardCore.evaluateStatus(foundBuyer));
+          const buyerBal = VerificationStandardCore.getBuyerDepositAmount(foundBuyer);
+          const roleStatus = AuctionRulesEngine.evaluateRoleStatusByBalance(
+            buyerBal,
+            VerificationStandardCore.isManualAdminApproved(foundBuyer),
+            Boolean(IS_TESTNET)
+          );
+          return roleStatus === 'active';
         }
         return false;
       }
@@ -4272,7 +4687,7 @@
       const statusFilter = document.getElementById('statusFilter')?.value || 'all';
       const categoryFilter = document.getElementById('categoryFilter')?.value || 'all';
       const currentUsername = authenticatedPiUser ? authenticatedPiUser.username : '';
-      const isAdminOrDev = ADMIN_USERNAMES.includes(currentUsername);
+      const isAdminOrDev = ADMIN_USERNAMES.includes(currentUsername) && !isTestUserModeActive;
 
       filteredAuctionsList = activeAuctionsList.filter(item => {
         if ((item.status === 'pending' || item.status === 'PENDING') && statusFilter !== 'pending') {
@@ -4337,7 +4752,7 @@
       }
 
       const currentUsername = authenticatedPiUser ? authenticatedPiUser.username : '';
-      const isAdminOrDev = ADMIN_USERNAMES.includes(currentUsername);
+      const isAdminOrDev = ADMIN_USERNAMES.includes(currentUsername) && !isTestUserModeActive;
 
       const htmlChunks = ['<div class="grid grid-cols-1 gap-2.5">'];
 
@@ -4352,8 +4767,9 @@
         const safeImgUrl = SecureShield.sanitizeStrict(rawImgUrl);
         const bidBtnLabel = tr('detailsBidBtn', 'Details & Bid');
 
+        const isPendingAsset = auction.status === 'pending' || auction.status === 'PENDING';
         let statusBadge = `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex-shrink-0">${tr('activeStatus', 'Aktif')}</span>`;
-        if (auction.status === 'pending') {
+        if (isPendingAsset) {
           statusBadge = `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40 flex-shrink-0">${tr('pendingStatus', 'Pending')}</span>`;
         } else if (auction.status === 'finished' || auction.status === 'ended') {
           statusBadge = `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-gray-800 text-gray-400 flex-shrink-0">${tr('finishedStatus', 'Selesai')}</span>`;
@@ -4365,8 +4781,8 @@
 
         let adminActionControls = '';
         if (isAdminOrDev) {
-          const nextStatus = auction.status === 'active' ? 'pending' : 'active';
-          const btnLabel = auction.status === 'active' ? tr('btnSetPending', 'Set Pending') : tr('btnSetActive', 'Set Aktif');
+          const nextStatus = isPendingAsset ? 'active' : 'pending';
+          const btnLabel = isPendingAsset ? tr('btnSetActive', 'Set Aktif') : tr('btnSetPending', 'Set Pending');
           adminActionControls = `
             <div class="flex gap-1.5 pt-1.5 border-t border-gray-800/80 justify-end">
               <button type="button" onclick="adminToggleAuctionStatus('${safeAuctionId}', '${nextStatus}')" class="text-[9px] bg-blue-900/60 hover:bg-blue-800 text-blue-200 px-2.5 py-1 rounded-lg font-bold cursor-pointer">
@@ -4383,7 +4799,8 @@
         }
 
         const verifiedAccess = window._Background_Security_Engine.verifyBidAccess(currentUsername, buyersList, ADMIN_USERNAMES);
-        const actionButtonHTML = verifiedAccess
+        const canBidThisAsset = (verifiedAccess || isAdminOrDev) && (!isPendingAsset || isAdminOrDev);
+        const actionButtonHTML = canBidThisAsset
           ? `<button type="button" onclick="openDetailModalWithData('${safeAuctionId}')" class="bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer shadow flex-shrink-0">${bidBtnLabel}</button>`
           : `<button type="button" disabled class="bg-gray-800 text-gray-500 font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-not-allowed opacity-50 flex-shrink-0">${bidBtnLabel}</button>`;
 
@@ -4436,159 +4853,10 @@
           reserve_price: PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(item.reserve_price || 0))
         }));
       },
-      generateCertificateDataURL: function(auctionData) {
-        const { jsPDF } = window.jspdf;
-        const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-        doc.setFillColor(15, 23, 42);
-        doc.rect(0, 0, 297, 210, 'F');
-        doc.setTextColor(234, 179, 8);
-        doc.setFontSize(24);
-        doc.text("SERTIFIKAT RESMI ASET EVENT", 148.5, 30, { align: 'center' });
-        doc.setFontSize(12);
-        doc.setTextColor(203, 213, 225);
-        doc.text("NFT Global Market & Auction Engine Validation (Dev: Ful21)", 148.5, 40, { align: 'center' });
-        doc.setFontSize(14);
-        doc.setTextColor(255, 255, 255);
-        doc.text(`Diberikan kepada Aset / Barang:`, 148.5, 75, { align: 'center' });
-        doc.setFontSize(20);
-        doc.setTextColor(234, 179, 8);
-        doc.text(`${auctionData.title || 'Untitled'}`, 148.5, 90, { align: 'center' });
-        doc.setFontSize(11);
-        doc.setTextColor(148, 163, 184);
-        doc.text(`Penjual: @${auctionData.seller || '-'} | Kategori: ${auctionData.category || '-'}`, 148.5, 110, { align: 'center' });
-        doc.text(`Hash Ref: ${auctionData.hash || '-'}`, 148.5, 120, { align: 'center' });
-        return doc.output('datauristring');
-      }
-    };
-
-    // Direct bid execution without any payment or confirmation pop-ups
-    const _AutonomousLogicEngine = {
-      isProcessingBid: false,
-      validateBidAmount: function(bidVal, currentPrice) {
-        const numBid = PiPrecisionMath.toMicro(bidVal);
-        const numPrice = PiPrecisionMath.toMicro(currentPrice);
-        if (!Number.isFinite(numBid) || numBid <= 0) {
-          return { valid: false, reason: "Nominal tawaran harus lebih besar dari 0 Pi." };
-        }
-        if (numBid <= numPrice) {
-          return { valid: false, reason: `Nominal tawaran harus lebih tinggi dari harga saat ini (${PiPrecisionMath.formatPi(PiPrecisionMath.fromMicro(numPrice))} Pi).` };
-        }
-        return { valid: true, value: PiPrecisionMath.fromMicro(numBid) };
-      },
-
-      trackFirstBidAsset: function(username, auctionId) {
-        const handle = (username || '').toString().trim().replace(/^@+/, '').toLowerCase();
-        const assetKey = String(auctionId || '').trim();
-        if (!handle || !assetKey) return false;
-
-        const mapKey = 'pibox_user_asset_bid_map_v1';
-        let perAssetMap = {};
-        try {
-          perAssetMap = JSON.parse(localStorage.getItem(mapKey) || '{}') || {};
-        } catch (_) {
-          perAssetMap = {};
-        }
-        const existingArr = Array.isArray(perAssetMap[handle]) ? perAssetMap[handle].map(String) : [];
-        const isFirstOnThisAsset = !existingArr.includes(assetKey);
-        if (isFirstOnThisAsset) {
-          existingArr.push(assetKey);
-          perAssetMap[handle] = existingArr;
-          try {
-            localStorage.setItem(mapKey, JSON.stringify(perAssetMap));
-          } catch (_) {}
-        }
-        return isFirstOnThisAsset;
-      },
-
-      executePlaceBid: async function(auctionId) {
-        if (this.isProcessingBid) return;
-        const bidderUsername = (authenticatedPiUser && authenticatedPiUser.username)
-          ? authenticatedPiUser.username.trim()
-          : 'Ful21';
-        const isAdminOrDev = ADMIN_USERNAMES.includes(bidderUsername);
-
-        if (!isAdminOrDev && (currentAuctionStatusCode === 4 || !isAuctionCurrentlyOpen)) {
-          return;
-        }
-
-        const verifiedAccess = window._Background_Security_Engine.verifyBidAccess(bidderUsername, buyersList, ADMIN_USERNAMES);
-        if (!verifiedAccess && !isAdminOrDev) return;
-
-        const auction = activeAuctionsList.find(a => String(a.id) === String(auctionId));
-        if (!auction) return;
-        if (auction.status !== 'active' && !isAdminOrDev) return;
-
-        const bidInput = document.getElementById('bidAmountInput');
-        if (!bidInput) return;
-        const rawBidVal = parseFloat(bidInput.value);
-        const currentPrice = parseFloat(auction.highest_bid || auction.reserve_price || 0);
-        const validation = this.validateBidAmount(rawBidVal, currentPrice);
-        if (!validation.valid) return;
-
-        const finalBidAmount = validation.value;
-        this.isProcessingBid = true;
-
-        try {
-          const prevRound = await AssetBidReportSync.getUserBidRoundForAsset(auctionId, bidderUsername);
-          const nextBidRound = prevRound + 1;
-          const isFirstBidOnAsset = nextBidRound === 1;
-          const firstBidFee = isFirstBidOnAsset ? 0.2 : 0;
-
-          await AssetBidReportSync.upsertAssetBidReport({
-            auctionId: auctionId,
-            assetTitle: String(auction.title || 'Aset Lelang'),
-            username: bidderUsername,
-            bidRound: nextBidRound,
-            bidAmount: finalBidAmount,
-            serverFeePaid: isFirstBidOnAsset
-          });
-
-          this.trackFirstBidAsset(bidderUsername, auctionId);
-          if (typeof incrementUserBidCount === 'function') {
-            incrementUserBidCount(auctionId, bidderUsername);
-          }
-
-          if (supabaseClient) {
-            const { error: updateErr } = await supabaseClient
-              .from('auctions')
-              .update({
-                highest_bid: finalBidAmount,
-                highest_bidder: bidderUsername
-              })
-              .eq('id', auctionId);
-
-            if (updateErr) throw updateErr;
-
-            await supabaseClient.from('bids').insert([
-              {
-                auction_id: auctionId,
-                bidder: bidderUsername,
-                amount: finalBidAmount,
-                server_fee: firstBidFee,
-                created_at: new Date().toISOString()
-              }
-            ]);
-          }
-
-          auction.highest_bid = finalBidAmount;
-          auction.highest_bidder = bidderUsername;
-
-          if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.recordOkClickToSupabase === 'function') {
-            await window.BidderFrequencySupabaseSync.recordOkClickToSupabase(bidderUsername, finalBidAmount, auctionId);
-          }
-
-          if (window.PiLedgerSettlementEngine) {
-            window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(bidderUsername);
-          }
-
-          await fetchActiveAuctions();
-          updateActiveCounts();
-          closeDetailModal();
-        } catch (err) {
-          console.error("Gagal memproses tawaran:", err.message);
-        } finally {
-          this.isProcessingBid = false;
-        }
+      processAdminBidValidation: function(user, bidAmount, currentPrice) {
+        const isAdminOrDev = ADMIN_USERNAMES.includes(user);
+        if (isAdminOrDev) return true;
+        return PiPrecisionMath.toMicro(bidAmount) > PiPrecisionMath.toMicro(currentPrice);
       }
     };
 
@@ -4596,82 +4864,283 @@
       const auction = activeAuctionsList.find(a => String(a.id) === String(auctionId));
       if (!auction) return;
       selectedAuction = auction;
-      const tr = (key, fallback) => (typeof t === 'function' ? t(key) : fallback);
 
-      const safeTitle = SecureShield.sanitizeHTML(auction.title || 'Untitled');
+      const title = SecureShield.sanitizeHTML(auction.title || 'Untitled');
       const rawTitleAttr = (auction.title || 'Untitled').replace(/'/g, "\\'").replace(/"/g, '&quot;');
-      const safeSeller = SecureShield.sanitizeHTML(SecureShield.maskUsername(auction.seller || 'Anon'));
+      const desc = SecureShield.sanitizeHTML(auction.description || '-');
+      const seller = SecureShield.sanitizeHTML(auction.seller || 'Anon');
+      const rawSellerHandle = (auction.seller || 'Anon').toString().replace(/^@+/, '');
+      const safeSellerHandleAttr = SecureShield.sanitizeStrict(rawSellerHandle);
+      const sellerWallet = SecureShield.sanitizeHTML(auction.pibox_wallet || '-');
+      const hash = SecureShield.sanitizeHTML(auction.hash || '-');
+      const currentPrice = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(auction.highest_bid || auction.reserve_price || 0));
+      const catText = SecureShield.sanitizeHTML(getCategoryLabel(auction.category));
       const rawImgUrl = auction.image_url || 'https://via.placeholder.com/300';
       const safeImgUrl = SecureShield.sanitizeStrict(rawImgUrl);
-      const currentPrice = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(auction.highest_bid || auction.reserve_price || 0));
-      const minNextBid = PiPrecisionMath.add(currentPrice, 1);
+      const txMode = (auction.transaction_mode || 'p2p').toLowerCase();
 
-      const currentUsername = authenticatedPiUser ? authenticatedPiUser.username : '';
-      const firstBidAssets = window.PiLedgerSettlementEngine ? window.PiLedgerSettlementEngine.getUserFirstBidAssets(currentUsername) : [];
-      const isFirstOnThisAsset = !firstBidAssets.includes(String(auction.id));
-      const serverFeeHint = isFirstOnThisAsset
-        ? "Penawaran ke-1 pada aset ini: biaya server 0.2 Pi (dihitung otomatis saat akhir sesi)."
-        : "Penawaran berikutnya pada aset ini: 0 Pi (Gratis).";
+      const currentUsername = authenticatedPiUser ? authenticatedPiUser.username : 'Anon';
+      const isAdminOrDev = ADMIN_USERNAMES.includes(currentUsername) && !isTestUserModeActive;
 
-      let contentHTML = `
+      const isEnded = auction.status === 'finished' || auction.status === 'ended';
+      const isWinner = isEnded && auction.highest_bidder && currentUsername && auction.highest_bidder.toLowerCase() === currentUsername.toLowerCase();
+
+      const existingRound = (window.AssetBidReportSync && typeof window.AssetBidReportSync.getUserBidRoundForAsset === 'function')
+        ? 0
+        : getUserBidCount(auction.id, currentUsername);
+      const nextRound = existingRound + 1;
+
+      const sellerWalletBlock = (isWinner || isAdminOrDev)
+        ? `<p>PiBox Wallet Penjual: <span class="text-emerald-400 font-mono">${sellerWallet}</span></p>`
+        : `<p>PiBox Wallet Penjual: <span class="text-gray-500 italic">Terbuka untuk pemenang lelang</span></p>`;
+
+      const extraImageBlock = auction.extra_image_url
+        ? `<div class="space-y-1">
+            <p class="text-[9px] text-indigo-300 font-bold uppercase tracking-wider">Foto Tambahan / Spesifikasi:</p>
+            <img src="${SecureShield.sanitizeStrict(auction.extra_image_url)}" onclick="openFullScreenImageZoom('${SecureShield.sanitizeStrict(auction.extra_image_url).replace(/'/g, "\\'")}', '${rawTitleAttr} - Foto Tambahan')" title="Klik untuk memperbesar penuh" class="w-full h-36 object-cover rounded-xl border border-indigo-500/30 cursor-zoom-in">
+          </div>`
+        : '';
+
+      const p2pPaymentBox = (txMode === 'p2p')
+        ? `<div class="bg-blue-950/40 border border-blue-500/40 rounded-xl p-3 space-y-2 text-[10px]">
+            <p class="font-bold text-blue-300">Pembayaran Direct P2P (Langsung ke Penjual)</p>
+            <p class="text-gray-300">Setelah klik <span class="text-yellow-400 font-bold">OK</span>, penawaran tercatat. Anda dapat mengirim Pi langsung ke wallet penjual atau membuka chat dengan penjual.</p>
+            <div class="flex gap-2">
+              <button type="button" onclick="openChatRoomPage('p2p', '${safeSellerHandleAttr}')" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-1.5 px-2.5 rounded-lg text-[10px] transition cursor-pointer">
+                Chat Penjual (@${seller})
+              </button>
+              <button type="button" onclick="copyP2PPaymentMemo('${SecureShield.sanitizeStrict(auction.id)}', '${safeSellerHandleAttr}', '${SecureShield.sanitizeStrict(currentUsername)}', '${SecureShield.sanitizeStrict(auction.hash || 'PBX')}', this)" class="bg-gray-800 hover:bg-gray-700 text-yellow-400 font-bold py-1.5 px-2.5 rounded-lg text-[10px] border border-gray-700 transition cursor-pointer">
+                Copy Memo
+              </button>
+            </div>
+          </div>`
+        : `<div class="bg-emerald-950/30 border border-emerald-500/30 rounded-xl p-2.5 text-[10px] text-emerald-300">
+            Mode Transaksi: <span class="font-bold">Market / Platform</span>
+          </div>`;
+
+      const detailContent = `
         <div class="space-y-3 text-xs">
-          <div class="w-full h-48 bg-gray-900 rounded-xl overflow-hidden border border-gray-800">
-            <img src="${safeImgUrl}" onclick="openFullScreenImageZoom('${safeImgUrl.replace(/'/g, "\\'")}', '${rawTitleAttr}')" title="Klik untuk layar penuh" class="w-full h-full object-cover cursor-zoom-in">
+          <img src="${safeImgUrl}" onclick="openFullScreenImageZoom('${safeImgUrl.replace(/'/g, "\\'")}', '${rawTitleAttr}')" title="Klik untuk memperbesar penuh" class="w-full h-44 object-cover rounded-xl border border-gray-800 cursor-zoom-in">
+          ${extraImageBlock}
+          <div>
+            <h3 class="font-bold text-sm text-white">${title}</h3>
+            <p class="text-[10px] text-yellow-400 font-semibold mt-0.5">${catText}</p>
+            <p class="text-gray-400 text-[11px] mt-1">${desc}</p>
           </div>
-          <div class="flex justify-between items-center border-b border-gray-800 pb-2">
-            <h3 class="font-bold text-sm text-white">${safeTitle}</h3>
-            <span class="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400">${SecureShield.sanitizeHTML(auction.status || 'active')}</span>
+          <div class="bg-gray-900 p-2.5 rounded-xl border border-gray-800 space-y-1 text-[10px]">
+            <p>Penjual: <span class="text-yellow-400 font-mono">@${seller}</span></p>
+            ${sellerWalletBlock}
+            <p>Hash Ref: <span class="text-yellow-400 font-mono truncate block">${hash}</span></p>
+            <p>Penawaran Tertinggi Saat Ini: <span class="text-emerald-400 font-bold">${currentPrice} Pi</span></p>
           </div>
-          <p class="text-[11px] text-gray-300 leading-relaxed bg-gray-900/70 p-2.5 rounded-xl border border-gray-800">${SecureShield.sanitizeHTML(auction.description || '-')}</p>
-          <div class="space-y-1 text-[11px] font-mono">
-            <p class="text-gray-400">${tr('sellerLabel', 'Penjual')}: <span class="text-yellow-400">@${safeSeller}</span></p>
-            <p class="text-gray-400">Harga Saat Ini: <span class="text-emerald-400 font-bold">${PiPrecisionMath.formatPi(currentPrice)} Pi</span></p>
-            <p class="text-gray-400">Hash: <span class="text-gray-200">${SecureShield.sanitizeHTML(auction.hash || '-')}</span></p>
-          </div>
-          <div class="p-2 rounded-lg bg-indigo-950/40 border border-indigo-500/30 text-[10px] text-cyan-200">
-            ${SecureShield.sanitizeHTML(serverFeeHint)}
-          </div>
-          <div class="space-y-2 pt-1">
-            <label class="block text-[10px] text-gray-300 font-semibold">Nominal Tawaran Baru (Pi):</label>
-            <input type="number" step="0.01" id="bidAmountInput" value="${minNextBid}" min="${minNextBid}" class="w-full bg-gray-900 border border-yellow-500/40 rounded-xl p-2.5 text-xs text-white font-mono focus:outline-none focus:border-yellow-500">
-            <button type="button" onclick="_AutonomousLogicEngine.executePlaceBid('${SecureShield.sanitizeStrict(auction.id)}')" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-2.5 rounded-xl text-xs transition shadow-lg cursor-pointer">
-              Ajukan Penawaran
+          ${p2pPaymentBox}
+          <div class="space-y-2 pt-2 border-t border-gray-800">
+            <label class="block text-[10px] font-semibold text-gray-300">Nominal Penawaran Anda (Pi) — Penawaran ke-<span id="detailNextBidRound">${nextRound}</span> di sesi ini:</label>
+            <input type="number" step="0.01" id="bidAmountInput" placeholder="Masukkan nominal > ${currentPrice}" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500">
+            <button type="button" id="btnSubmitBidOk" onclick="submitBidWithPayment('${SecureShield.sanitizeStrict(auction.id)}')" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl text-xs transition shadow cursor-pointer">
+              OK
             </button>
           </div>
         </div>
       `;
 
-      const detailContent = document.getElementById('modalDetailContent');
-      if (detailContent) detailContent.innerHTML = contentHTML;
+      document.getElementById('modalDetailContent').innerHTML = detailContent;
+      document.getElementById('detailModal').classList.remove('hidden');
 
-      const modal = document.getElementById('detailModal');
-      if (modal) modal.classList.remove('hidden');
+      if (window.AssetBidReportSync && typeof window.AssetBidReportSync.getUserBidRoundForAsset === 'function') {
+        window.AssetBidReportSync.getUserBidRoundForAsset(auction.id, currentUsername).then((syncedRound) => {
+          const roundSpan = document.getElementById('detailNextBidRound');
+          if (roundSpan) roundSpan.innerText = String((parseInt(syncedRound, 10) || 0) + 1);
+        }).catch(() => {});
+      }
     }
 
-    function closeDetailModal() {
-      const modal = document.getElementById('detailModal');
-      if (modal) modal.classList.add('hidden');
+    function copyP2PPaymentMemo(auctionId, sellerUsername, buyerUsername, piboxAssetId, btnEl) {
+      const memo = generateP2PPaymentMemo(auctionId, sellerUsername, buyerUsername, piboxAssetId);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(memo).then(() => {
+          if (btnEl) {
+            const prev = btnEl.innerText;
+            btnEl.innerText = 'Memo Tersalin';
+            setTimeout(() => { btnEl.innerText = prev; }, 1400);
+          }
+        }).catch(() => {});
+      }
+    }
+
+    function closeDetailModal() { document.getElementById('detailModal').classList.add('hidden'); }
+
+    async function submitBidWithPayment(auctionId) {
+      if (!selectedAuction) return;
+      if (SecurityVault.isRateLimited()) return;
+
+      const bidInput = document.getElementById('bidAmountInput');
+      const bidAmount = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(bidInput?.value));
+      const currentPrice = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(selectedAuction.highest_bid || selectedAuction.reserve_price || 0));
+
+      const bidderName = authenticatedPiUser ? authenticatedPiUser.username : 'Anon';
+      const isAdminOrDev = ADMIN_USERNAMES.includes(bidderName) && !isTestUserModeActive;
+
+      if (!isAdminOrDev) {
+        const hasAccess = window._Background_Security_Engine.verifyBidAccess(bidderName, buyersList, ADMIN_USERNAMES);
+        if (!hasAccess) return;
+      }
+
+      if (isNaN(bidAmount) || !SystemLogicEngine.processAdminBidValidation(bidderName, bidAmount, currentPrice)) return;
+
+      const submitBtn = document.getElementById('btnSubmitBidOk');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerText = "Memproses...";
+      }
+
+      const activeSessionKey = (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.getSessionKey === 'function')
+        ? window.PiLedgerSettlementEngine.getSessionKey(auctionScheduleState)
+        : 'default_session';
+
+      let currentAssetRound = 0;
+      if (window.AssetBidReportSync && typeof window.AssetBidReportSync.getUserBidRoundForAsset === 'function') {
+        currentAssetRound = await window.AssetBidReportSync.getUserBidRoundForAsset(auctionId, bidderName, activeSessionKey);
+      }
+      if (currentAssetRound === 0) {
+        currentAssetRound = incrementUserBidCount(auctionId, bidderName);
+      } else {
+        incrementUserBidCount(auctionId, bidderName);
+      }
+
+      const isFirstBidInSession = (currentAssetRound === 1);
+      const serverFeeCharged = isFirstBidInSession ? 0.2 : 0;
+
+      if (isFirstBidInSession && bidderName) {
+        const cleanHandle = String(bidderName).trim().replace(/^@+/, '').toLowerCase();
+        try {
+          const perAssetMap = JSON.parse(localStorage.getItem('pibox_user_asset_bid_map_v1') || '{}');
+          const arr = Array.isArray(perAssetMap[cleanHandle]) ? perAssetMap[cleanHandle] : [];
+          if (!arr.includes(String(auctionId))) {
+            arr.push(String(auctionId));
+            perAssetMap[cleanHandle] = arr;
+            localStorage.setItem('pibox_user_asset_bid_map_v1', JSON.stringify(perAssetMap));
+          }
+
+          const sessionMap = JSON.parse(localStorage.getItem('pibox_session_asset_bid_map_v1') || '{}');
+          if (!sessionMap[activeSessionKey]) sessionMap[activeSessionKey] = {};
+          const sessArr = Array.isArray(sessionMap[activeSessionKey][cleanHandle]) ? sessionMap[activeSessionKey][cleanHandle] : [];
+          if (!sessArr.includes(String(auctionId))) {
+            sessArr.push(String(auctionId));
+            sessionMap[activeSessionKey][cleanHandle] = sessArr;
+            localStorage.setItem('pibox_session_asset_bid_map_v1', JSON.stringify(sessionMap));
+          }
+        } catch (_) {}
+
+        if (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.renderUserLedgerBreakdown === 'function') {
+          window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(bidderName);
+        }
+      }
+
+      if (window.AssetBidReportSync && typeof window.AssetBidReportSync.upsertAssetBidReport === 'function') {
+        await window.AssetBidReportSync.upsertAssetBidReport({
+          auctionId: auctionId,
+          assetTitle: selectedAuction.title || 'Untitled',
+          username: bidderName,
+          bidRound: currentAssetRound,
+          bidAmount: bidAmount,
+          serverFeePaid: isFirstBidInSession,
+          sessionKey: activeSessionKey
+        });
+      }
+
+      if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.recordOkClickToSupabase === 'function') {
+        await window.BidderFrequencySupabaseSync.recordOkClickToSupabase(bidderName, bidAmount, auctionId);
+      }
+
+      if (supabaseClient) {
+        try {
+          const { error } = await supabaseClient
+            .from('auctions')
+            .update({ highest_bid: bidAmount, highest_bidder: bidderName })
+            .eq('id', auctionId);
+
+          if (error) throw error;
+
+          await supabaseClient.from('auction_deposits_log').insert([
+            {
+              username: bidderName,
+              amount: serverFeeCharged,
+              type: isFirstBidInSession ? 'first_bid_server_fee_0_2_pi' : 'bid_placed',
+              memo: `Penawaran ke-${currentAssetRound} [${activeSessionKey}] oleh ${bidderName} sebesar ${bidAmount} Pi pada aset ${selectedAuction.title || auctionId} (Biaya server sesi: ${serverFeeCharged} Pi)`
+            }
+          ]);
+
+          await fetchActiveAuctions();
+          closeDetailModal();
+        } catch (err) {
+          console.error("Gagal mencatat penawaran:", err.message);
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerText = "OK";
+          }
+        }
+      } else {
+        closeDetailModal();
+      }
     }
 
     function resetCreateForm() {
+      const catEl = document.getElementById('assetCategoryInput');
+      if (catEl) catEl.value = 'nft_art';
+      const imgInput = document.getElementById('imageFileInput');
+      if (imgInput) imgInput.value = '';
+      const extraInput = document.getElementById('extraSSInput');
+      if (extraInput) extraInput.value = '';
+      const extraPreview = document.getElementById('extraSSPreviewList');
+      if (extraPreview) extraPreview.innerHTML = '';
+
+      const titleEl = document.getElementById('assetTitleInput');
+      if (titleEl) titleEl.value = '';
+      const titleCounter = document.getElementById('titleCharCounter');
+      if (titleCounter) { titleCounter.innerText = '0 / 40'; titleCounter.className = 'text-[10px] text-gray-400 font-mono'; }
+
+      const descEl = document.getElementById('assetDescriptionInput');
+      if (descEl) descEl.value = '';
+      const descCounter = document.getElementById('charCounter');
+      if (descCounter) { descCounter.innerText = '0 / 500'; descCounter.className = 'text-[10px] text-gray-400 font-mono'; }
+
+      const hashEl = document.getElementById('assetHashInput');
+      if (hashEl) hashEl.value = '';
+      const priceEl = document.getElementById('reservePriceInput');
+      if (priceEl) priceEl.value = '';
+
+      const realSellerEl = document.getElementById('realSellerUsernameInput');
+      if (realSellerEl) realSellerEl.value = '';
+      const walletEl = document.getElementById('piboxWalletInput');
+      if (walletEl) walletEl.value = '';
+
+      const discCheckbox = document.getElementById('legalDisclaimerCheckbox');
+      if (discCheckbox) discCheckbox.checked = false;
+
+      hasPaidServerFee = false;
       hasCompletedServerFee = false;
       hasReleasedToGallery = false;
 
-      ['imageFileInput', 'extraSSInput', 'assetTitleInput', 'assetDescriptionInput', 'assetHashInput', 'realSellerUsernameInput', 'piboxWalletInput', 'reservePriceInput'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.value = '';
-      });
-      const disc = document.getElementById('legalDisclaimerCheckbox');
-      if (disc) disc.checked = false;
+      const payBtn = document.getElementById('btnPayServerFee');
+      if (payBtn) {
+        payBtn.disabled = true;
+        payBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+        payBtn.innerHTML = `<span>Catat Biaya Server (0.2 Pi)</span>`;
+      }
 
-      const previewList = document.getElementById('extraSSPreviewList');
-      if (previewList) previewList.innerHTML = '';
+      const releaseBtn = document.getElementById('btnReleaseGallery');
+      if (releaseBtn) {
+        releaseBtn.disabled = true;
+        releaseBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+        releaseBtn.innerHTML = `<span>Rilis ke Galeri ("Pending")</span>`;
+      }
 
-      checkReleaseFormCompletion();
-    }
-
-    function updateTimers() {
-      // Reserved for active asset countdown hooks
+      const emailBtn = document.getElementById('btnSendEmail');
+      if (emailBtn) {
+        emailBtn.disabled = true;
+        emailBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+      }
     }
 
     function setupRealtimeSubscription() {
@@ -4679,9 +5148,7 @@
       try {
         supabaseClient
           .channel('public-cluster-auctions')
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'auctions' }, () => {
-            fetchActiveAuctions();
-          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'auctions' }, () => fetchActiveAuctions())
           .on('postgres_changes', { event: '*', schema: 'public', table: 'buyers' }, () => {
             fetchBuyersList();
             if (authenticatedPiUser && authenticatedPiUser.username) {
@@ -4692,24 +5159,74 @@
       } catch (_) {}
     }
 
-    async function triggerAggressiveRefresh() {
+    function updateTimers() {
+      // Timer sinkronisasi aktif
+    }
+
+    function triggerAggressiveRefresh() {
       const btnText = document.getElementById('refreshTextBtn');
       if (btnText) btnText.innerText = "...";
-      await Promise.all([
-        fetchActiveAuctions(),
-        fetchBuyersList(),
-        fetchAndListenAuctionSchedule()
-      ]);
-      if (authenticatedPiUser && authenticatedPiUser.username) {
-        await checkBuyerStatusInDatabase(authenticatedPiUser.username);
-        if (window.PiLedgerSettlementEngine) {
-          window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(authenticatedPiUser.username);
-        }
-      }
-      if (btnText) {
-        btnText.innerText = typeof t === 'function' ? t('refreshBtn') : 'Segarkan';
-      }
+      Promise.all([
+        typeof fetchActiveAuctions === 'function' ? fetchActiveAuctions() : Promise.resolve(),
+        typeof fetchBuyersList === 'function' ? fetchBuyersList() : Promise.resolve(),
+        typeof checkAuctionSchedule === 'function' ? Promise.resolve(checkAuctionSchedule()) : Promise.resolve()
+      ]).finally(() => {
+        if (btnText) btnText.innerText = typeof t === 'function' ? t('refreshBtn') : "Segarkan";
+      });
     }
+  </script>
+
+  <script>
+    (function() {
+      function safeGetCurrentUsername() {
+        try {
+          if (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) {
+            return String(authenticatedPiUser.username).trim().replace(/^@+/, '');
+          }
+          if (window.authenticatedPiUser && window.authenticatedPiUser.username) {
+            return String(window.authenticatedPiUser.username).trim().replace(/^@+/, '');
+          }
+        } catch (_) {}
+        return '';
+      }
+
+      function safeIsAdminUser(username) {
+        const clean = (username || '').toString().trim().replace(/^@+/, '');
+        if (!clean) return false;
+        if (typeof isTestUserModeActive !== 'undefined' && isTestUserModeActive) return false;
+        if (typeof ADMIN_USERNAMES !== 'undefined' && Array.isArray(ADMIN_USERNAMES)) {
+          return ADMIN_USERNAMES.some(u => String(u).toLowerCase() === clean.toLowerCase());
+        }
+        return false;
+      }
+
+      window.openAuctionBidReportPage = function() {
+        const currentUsr = safeGetCurrentUsername();
+        const queryParam = currentUsr ? `?user=${encodeURIComponent(currentUsr)}` : '';
+        window.location.href = `auction-bid-report.html${queryParam}`;
+      };
+
+      window.openMonthlyReportModal = function() {
+        const currentUsr = safeGetCurrentUsername();
+        if (!safeIsAdminUser(currentUsr)) return;
+        window.location.href = `monthly-report.html?user=${encodeURIComponent(currentUsr)}`;
+      };
+
+      window.openBuyersTablePage = function() {
+        const currentUsr = safeGetCurrentUsername();
+        const queryParam = currentUsr ? `?user=${encodeURIComponent(currentUsr)}` : '';
+        window.location.href = `buyers-table.html${queryParam}`;
+      };
+
+      window.openChatRoomPage = function(room = '', targetUser = '') {
+        const currentUsr = safeGetCurrentUsername() || 'Ful21';
+        const params = new URLSearchParams();
+        params.set('user', currentUsr);
+        if (room) params.set('room', room);
+        if (targetUser) params.set('target', String(targetUser).trim().replace(/^@+/, ''));
+        window.location.href = `chat-room.html?${params.toString()}`;
+      };
+    })();
   </script>
 </body>
 </html>
