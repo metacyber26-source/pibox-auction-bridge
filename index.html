@@ -1571,32 +1571,124 @@
     const CertificateSystemGuardian = {
       verifyAdminCertificateAccess: function(username, adminList) {
         if (!username || !Array.isArray(adminList)) return false;
-        return adminList.includes(username.trim().replace(/^@/, ''));
+        const cleanUser = String(username).trim().replace(/^@+/, '').toLowerCase();
+        return adminList.some((admin) => String(admin).trim().replace(/^@+/, '').toLowerCase() === cleanUser);
       },
-      generateCertificatePDF: function(auctionData) {
-        const { jsPDF } = window.jspdf;
-        const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-        doc.setFillColor(15, 23, 42);
-        doc.rect(0, 0, 297, 210, 'F');
-        doc.setTextColor(234, 179, 8);
-        doc.setFontSize(24);
-        doc.text("SERTIFIKAT RESMI ASET EVENT", 148.5, 30, { align: 'center' });
-        doc.setFontSize(12);
-        doc.setTextColor(203, 213, 225);
-        doc.text("NFT Global Market & Auction Engine Validation (Dev: Ful21)", 148.5, 40, { align: 'center' });
-        doc.setFontSize(14);
-        doc.setTextColor(255, 255, 255);
-        doc.text(`Diberikan kepada Aset / Barang:`, 148.5, 75, { align: 'center' });
-        doc.setFontSize(20);
-        doc.setTextColor(234, 179, 8);
-        doc.text(`${auctionData.title || 'Untitled'}`, 148.5, 90, { align: 'center' });
-        doc.setFontSize(11);
-        doc.setTextColor(148, 163, 184);
-        doc.text(`Penjual: @${auctionData.seller || '-'} | Kategori: ${auctionData.category || '-'}`, 148.5, 110, { align: 'center' });
-        doc.text(`Hash Ref: ${auctionData.hash || '-'}`, 148.5, 120, { align: 'center' });
-        doc.save(`Sertifikat-Event-${auctionData.id || 'Asset'}.pdf`);
+
+      resolveJsPdfConstructor: function() {
+        if (window.jspdf && typeof window.jspdf.jsPDF === 'function') {
+          return window.jspdf.jsPDF;
+        }
+        if (typeof window.jsPDF === 'function') {
+          return window.jsPDF;
+        }
+        return null;
+      },
+
+      loadJsPdfFallback: function() {
+        return new Promise((resolve, reject) => {
+          const existingPdf = this.resolveJsPdfConstructor();
+          if (existingPdf) {
+            resolve(existingPdf);
+            return;
+          }
+
+          const existingScript = document.querySelector('script[data-jspdf-loader="true"]');
+          if (existingScript) {
+            existingScript.addEventListener('load', () => {
+              const loadedPdf = this.resolveJsPdfConstructor();
+              loadedPdf ? resolve(loadedPdf) : reject(new Error('jsPDF constructor unavailable after load.'));
+            }, { once: true });
+            existingScript.addEventListener('error', () => reject(new Error('Failed to load jsPDF script.')), { once: true });
+            return;
+          }
+
+          const scriptEl = document.createElement('script');
+          scriptEl.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+          scriptEl.async = true;
+          scriptEl.dataset.jspdfLoader = 'true';
+          scriptEl.onload = () => {
+            const loadedPdf = this.resolveJsPdfConstructor();
+            loadedPdf ? resolve(loadedPdf) : reject(new Error('jsPDF unavailable after CDN fallback.'));
+          };
+          scriptEl.onerror = () => reject(new Error('Network error loading jsPDF.'));
+          document.head.appendChild(scriptEl);
+        });
+      },
+
+      generateCertificatePDF: async function(auctionData, triggerBtn = null) {
+        const currentUsr = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
+          ? authenticatedPiUser.username
+          : (window.authenticatedPiUser && window.authenticatedPiUser.username ? window.authenticatedPiUser.username : '');
+
+        if (!this.verifyAdminCertificateAccess(currentUsr, typeof ADMIN_USERNAMES !== 'undefined' ? ADMIN_USERNAMES : [])) {
+          alert('Akses ditolak: Sertifikat hanya dapat diterbitkan oleh Admin terverifikasi.');
+          return false;
+        }
+
+        const data = auctionData || {};
+        const originalBtnText = triggerBtn ? triggerBtn.innerText : '';
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.innerText = 'Memproses...';
+        }
+
+        try {
+          let JsPdfClass = this.resolveJsPdfConstructor();
+          if (!JsPdfClass) {
+            JsPdfClass = await this.loadJsPdfFallback();
+          }
+
+          const doc = new JsPdfClass({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+          doc.setFillColor(15, 23, 42);
+          doc.rect(0, 0, 297, 210, 'F');
+
+          doc.setDrawColor(234, 179, 8);
+          doc.setLineWidth(1.2);
+          doc.rect(10, 10, 277, 190, 'S');
+
+          doc.setTextColor(234, 179, 8);
+          doc.setFontSize(24);
+          doc.text('SERTIFIKAT RESMI ASET EVENT', 148.5, 34, { align: 'center' });
+
+          doc.setFontSize(12);
+          doc.setTextColor(203, 213, 225);
+          doc.text('NFT Global Market & Auction Engine Validation (Dev: Ful21)', 148.5, 45, { align: 'center' });
+
+          doc.setFontSize(14);
+          doc.setTextColor(255, 255, 255);
+          doc.text('Diberikan kepada Aset / Barang:', 148.5, 78, { align: 'center' });
+
+          doc.setFontSize(20);
+          doc.setTextColor(234, 179, 8);
+          doc.text(String(data.title || 'Untitled'), 148.5, 94, { align: 'center' });
+
+          doc.setFontSize(11);
+          doc.setTextColor(148, 163, 184);
+          doc.text(`Penjual: @${String(data.seller || '-').replace(/^@+/, '')} | Kategori: ${String(data.category || '-')}`, 148.5, 114, { align: 'center' });
+          doc.text(`Hash Ref: ${String(data.hash || '-')}`, 148.5, 126, { align: 'center' });
+
+          const issuedAt = new Date().toISOString().slice(0, 10);
+          doc.setFontSize(10);
+          doc.setTextColor(100, 116, 139);
+          doc.text(`ID Aset: ${String(data.id || 'Asset')} | Tanggal Terbit: ${issuedAt}`, 148.5, 146, { align: 'center' });
+
+          const safeFileName = String(data.id || 'Asset').replace(/[^a-zA-Z0-9_-]/g, '_');
+          doc.save(`Sertifikat-Event-${safeFileName}.pdf`);
+          return true;
+        } catch (err) {
+          console.error('[Certificate] PDF generation failed:', err && err.message ? err.message : err);
+          alert('Gagal membuat file sertifikat PDF. Periksa koneksi atau muat ulang halaman.');
+          return false;
+        } finally {
+          if (triggerBtn) {
+            triggerBtn.disabled = false;
+            triggerBtn.innerText = originalBtnText || 'Sertifikat';
+          }
+        }
       }
     };
+t 
   </script>
 
   <style>
