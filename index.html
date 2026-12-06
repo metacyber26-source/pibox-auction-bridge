@@ -416,6 +416,70 @@
         } catch (_) {}
       },
 
+      getParticipantLedgerFromTable(username) {
+        const cleanUser = normalizeIdentityHandle(username);
+        if (!cleanUser) return null;
+        const k = cleanUser.toLowerCase();
+
+        const fromList = Array.isArray(buyersList)
+          ? buyersList.find(b => normalizeIdentityHandle(b.username).toLowerCase() === k)
+          : null;
+
+        let fromLocal = null;
+        try {
+          const v2 = JSON.parse(localStorage.getItem('pibox_collateral_ledger_v2') || '{}')[k];
+          const v1 = JSON.parse(localStorage.getItem('pibox_collateral_ledger_v1') || '{}')[k];
+          const cc = JSON.parse(localStorage.getItem('pibox_collateral_cache_v1') || '{}')[k];
+          fromLocal = (v2 || v1 || cc) ? { ...(v1 || {}), ...(cc || {}), ...(v2 || {}) } : null;
+        } catch (_) {}
+
+        const rec = fromList || fromLocal;
+        if (!rec) return null;
+
+        const sellerInitial = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(
+          rec.seller_initial_balance ?? rec.seller_deposit_balance ?? 0
+        ));
+        const sellerDeduction = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(
+          rec.seller_deduction_fee ?? 0
+        ));
+        const sellerFinal = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(
+          rec.seller_deposit_balance ?? Math.max(0, sellerInitial - sellerDeduction)
+        ));
+
+        const buyerInitial = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(
+          rec.buyer_initial_balance ?? rec.buyer_deposit_balance ?? rec.deposit_balance ?? 0
+        ));
+        const buyerDeduction = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(
+          rec.buyer_deduction_fee ?? 0
+        ));
+        const buyerFinal = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(
+          rec.buyer_deposit_balance ?? Math.max(0, buyerInitial - buyerDeduction)
+        ));
+
+        const normStatus = String(rec.status || 'pending').toLowerCase().trim();
+        const isManualPending = rec.manual_approved === false && normStatus === 'pending';
+        const isActiveInTable = !isManualPending && (
+          normStatus === 'approved' ||
+          normStatus === 'aktif' ||
+          normStatus === 'active' ||
+          PiPrecisionMath.toMicro(buyerInitial) >= PiPrecisionMath.toMicro(35)
+        );
+
+        return {
+          username: cleanUser,
+          role: rec.role || 'Belum Ditentukan',
+          sellerInitial,
+          sellerDeduction,
+          sellerFinal,
+          buyerInitial,
+          buyerDeduction,
+          buyerFinal,
+          totalRefundable: PiPrecisionMath.add(sellerFinal, buyerFinal),
+          status: isActiveInTable ? 'aktif' : 'pending',
+          isActiveInTable
+        };
+      },
+
       renderUserLedgerBreakdown(username) {
         const boxId = 'userPiLedgerBreakdownCard';
         const anchorParent = document.getElementById('userLedgerSlot');
@@ -429,39 +493,36 @@
           anchorParent.appendChild(card);
         }
 
-        const cleanUser = (username || '').toString().trim().replace(/^@+/, '');
+        const cleanUser = normalizeIdentityHandle(username);
         if (!cleanUser) {
-          card.innerHTML = '<span class="text-gray-400">Rincian Pi: Login untuk melihat kalkulasi jaminan &amp; potongan akhir sesi.</span>';
+          card.innerHTML = '<span class="text-gray-400">Rincian Pi: Login untuk melihat data tabel peserta.</span>';
           return;
         }
 
-        const collateralState = (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.getUserCollateralState === 'function')
-          ? HomeCollateralBridge.getUserCollateralState(cleanUser)
-          : { buyerBalance: 0, sellerBalance: 0 };
-
-        const summaryMap = this.readJson(this.USER_LEDGER_SUMMARY_KEY, {});
-        const saved = summaryMap[this.normalizeUser(cleanUser)];
-        const firstBidAssets = this.getUserFirstBidAssets(cleanUser);
-        const sellerServerFee = this.getSellerSessionServerFee(cleanUser);
-        const buyerBase = collateralState.buyerBalance > 0 ? collateralState.buyerBalance : this.BASE_COLLATERAL_PI;
-        const sellerBase = collateralState.sellerBalance > 0 ? collateralState.sellerBalance : this.BASE_COLLATERAL_PI;
-        const buyerEst = this.calculateBuyerSettlement(buyerBase, firstBidAssets.length, false);
-        const sellerEst = this.calculateSellerSettlement(sellerBase, sellerServerFee, false);
-
-        if (saved && saved.settledAt) {
+        const tableRow = this.getParticipantLedgerFromTable(cleanUser);
+        if (!tableRow) {
           card.innerHTML = `
-            <div class="text-emerald-400 font-bold">Ringkasan Akhir Sesi (@${SecureShield.sanitizeHTML(cleanUser)}):</div>
-            <div>Pembeli: ${PiPrecisionMath.formatPi(saved.buyer.initialDeposit)} - Reg ${PiPrecisionMath.formatPi(saved.buyer.registrationFee)} - Server ${PiPrecisionMath.formatPi(saved.buyer.serverFeeTotal)} (${saved.buyer.firstBidAssetsCount}x0.2) = <span class="text-emerald-300 font-bold">${PiPrecisionMath.formatPi(saved.buyer.netRemaining)} Pi</span></div>
-            <div>Penjual: ${PiPrecisionMath.formatPi(saved.seller.initialDeposit)} - Reg ${PiPrecisionMath.formatPi(saved.seller.registrationFee)} - Server ${PiPrecisionMath.formatPi(saved.seller.serverFeeTotal || 0)} = <span class="text-yellow-300 font-bold">${PiPrecisionMath.formatPi(saved.seller.netRemaining)} Pi</span></div>
+            <div class="text-amber-300 font-bold">Ringkasan Akhir Sesi (@${SecureShield.sanitizeHTML(cleanUser)}):</div>
+            <div class="text-gray-400">Belum ada data pada Tabel Daftar Peserta (Status: Pending).</div>
           `;
-        } else {
-          card.innerHTML = `
-            <div class="text-cyan-300 font-bold">Estimasi Akhir Sesi (@${SecureShield.sanitizeHTML(cleanUser)}):</div>
-            <div>Pembeli: ${PiPrecisionMath.formatPi(buyerEst.initialDeposit)} - Reg 1 - Server ${PiPrecisionMath.formatPi(buyerEst.serverFeeTotal)} (${buyerEst.firstBidAssetsCount} aset ke-1) = <span class="text-emerald-300">${PiPrecisionMath.formatPi(buyerEst.netRemaining)} Pi</span></div>
-            <div>Penjual: ${PiPrecisionMath.formatPi(sellerEst.initialDeposit)} - Reg 1 - Server ${PiPrecisionMath.formatPi(sellerEst.serverFeeTotal)} = <span class="text-yellow-300">${PiPrecisionMath.formatPi(sellerEst.netRemaining)} Pi</span></div>
-          `;
+          return;
         }
+
+        const statusLabel = tableRow.isActiveInTable
+          ? '<span class="text-emerald-400 font-bold">AKTIF</span>'
+          : '<span class="text-amber-400 font-bold">PENDING</span>';
+
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-emerald-400 font-bold">Ringkasan Akhir Sesi (@${SecureShield.sanitizeHTML(cleanUser)}):</span>
+            <span>${statusLabel}</span>
+          </div>
+          <div>Pembeli: ${PiPrecisionMath.formatPi(tableRow.buyerInitial)} - Pot ${PiPrecisionMath.formatPi(tableRow.buyerDeduction)} = <span class="text-emerald-300 font-bold">${PiPrecisionMath.formatPi(tableRow.buyerFinal)} Pi</span></div>
+          <div>Penjual: ${PiPrecisionMath.formatPi(tableRow.sellerInitial)} - Pot ${PiPrecisionMath.formatPi(tableRow.sellerDeduction)} = <span class="text-yellow-300 font-bold">${PiPrecisionMath.formatPi(tableRow.sellerFinal)} Pi</span></div>
+          <div>Pengembalian Jaminan: <span class="text-purple-300 font-bold">${PiPrecisionMath.formatPi(tableRow.totalRefundable)} Pi</span></div>
+        `;
       },
+
 
       async runEndOfSessionSettlement() {
         const sessionKey = this.getSessionKey(auctionScheduleState);
