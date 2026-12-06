@@ -5059,20 +5059,47 @@
       bindDirectReleaseAssetButtons();
     }
 
+    function isParticipantActiveInBuyersTable(username) {
+      const cleanUser = normalizeIdentityHandle(username);
+      if (!cleanUser) return false;
+
+      if (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.getParticipantLedgerFromTable === 'function') {
+        const row = window.PiLedgerSettlementEngine.getParticipantLedgerFromTable(cleanUser);
+        if (row) return Boolean(row.isActiveInTable);
+      }
+
+      const matched = Array.isArray(buyersList)
+        ? buyersList.find(b => normalizeIdentityHandle(b.username).toLowerCase() === cleanUser.toLowerCase())
+        : null;
+
+      if (!matched) return false;
+      const normStatus = String(matched.status || 'pending').toLowerCase().trim();
+      const buyerInitial = PiPrecisionMath.toMicro(matched.buyer_initial_balance ?? matched.buyer_deposit_balance ?? matched.deposit_balance ?? 0);
+      const isManualPending = matched.manual_approved === false && normStatus === 'pending';
+
+      return !isManualPending && (
+        normStatus === 'approved' ||
+        normStatus === 'aktif' ||
+        normStatus === 'active' ||
+        buyerInitial >= PiPrecisionMath.toMicro(35)
+      );
+    }
+
     function openDetailModal(auctionId) {
       const item = activeAuctionsList.find(a => String(a.id) === String(auctionId));
       if (!item) return;
       selectedAuction = item;
 
       const content = document.getElementById('modalDetailContent');
-      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : '';
-      const isAdminOrDev = currentUsr && ADMIN_USERNAMES.includes(currentUsr) && !isTestUserModeActive;
-      const isBidderVerified = isBuyerApproved || isAdminOrDev;
+      const currentUsr = normalizeIdentityHandle(authenticatedPiUser ? authenticatedPiUser.username : '');
+      const isAdminOrDev = Boolean(currentUsr) && ADMIN_USERNAMES.includes(currentUsr) && !isTestUserModeActive;
+      const isTableActive = isParticipantActiveInBuyersTable(currentUsr);
+      const canBidByStatus = isTableActive || isAdminOrDev;
 
       const currentHighest = parseFloat(item.highest_bid || item.reserve_price || 0);
       const minNextBid = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(currentHighest) + PiPrecisionMath.toMicro(0.1));
       const isAssetActive = (item.status || 'pending') === 'active';
-      const canBid = Boolean(currentUsr) && isBidderVerified && isAssetActive && isAuctionCurrentlyOpen;
+      const canBid = Boolean(currentUsr) && canBidByStatus && isAssetActive && isAuctionCurrentlyOpen;
 
       const safeTitle = SecureShield.sanitizeHTML(item.title || 'Untitled');
       const safeTitleAttr = SecureShield.sanitizeStrict(item.title || 'Untitled');
@@ -5086,8 +5113,8 @@
       let bidNoticeText = '';
       if (!currentUsr) {
         bidNoticeText = '<p class="text-[10px] text-amber-400 font-semibold">Silakan login terlebih dahulu untuk mengajukan penawaran.</p>';
-      } else if (!isBidderVerified) {
-        bidNoticeText = '<p class="text-[10px] text-amber-400 font-semibold">Jaminan pembeli belum aktif (minimal saldo pembeli 35 Pi atau status aktif).</p>';
+      } else if (!canBidByStatus) {
+        bidNoticeText = '<p class="text-[10px] text-red-400 font-semibold">Status di Tabel Daftar Peserta masih Pending. Penawaran tertutup.</p>';
       } else if (!isAssetActive || !isAuctionCurrentlyOpen) {
         bidNoticeText = '<p class="text-[10px] text-red-400 font-semibold">Aset atau sesi lelang sedang tidak aktif untuk penawaran.</p>';
       }
@@ -5134,6 +5161,7 @@
 
       document.getElementById('detailModal').classList.remove('hidden');
     }
+
 
     function closeDetailModal() {
       document.getElementById('detailModal').classList.add('hidden');
