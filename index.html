@@ -3824,37 +3824,14 @@
           throw new Error('Pi SDK tidak tersedia. Buka aplikasi melalui Pi Browser.');
         }
 
-        let resolvedPayer = normalizeIdentityHandle(
-          (window.authenticatedPiUser && window.authenticatedPiUser.username) || cleanUser
+        const authState = await ensurePiPaymentsScope(
+          piInstance,
+          cleanUser,
+          cleanRole,
+          cleanAmount,
+          !window.__piPaymentScopeGranted
         );
-
-        const hasSession = Boolean(
-          (window.authenticatedPiUser && window.authenticatedPiUser.username) ||
-          (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' && window.SessionGuard.readSession())
-        );
-
-        if (!hasSession && typeof piInstance.authenticate === 'function') {
-          try {
-            const authRes = await Promise.race([
-              piInstance.authenticate(['username', 'payments'], (incompletePayment) => {
-                handleIncompletePiPayment(incompletePayment, resolvedPayer, cleanRole, cleanAmount);
-              }),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('Pi SDK auth timeout')), 3500))
-            ]);
-
-            if (authRes && authRes.user && authRes.user.username) {
-              const sdkUser = normalizeIdentityHandle(authRes.user.username);
-              if (sdkUser) {
-                resolvedPayer = sdkUser;
-                SessionGuard.applySessionState(sdkUser, false);
-              }
-            }
-          } catch (_) {
-            if (!resolvedPayer) {
-              throw new Error('Autentikasi Pi SDK gagal sebelum memulai pembayaran');
-            }
-          }
-        }
+        const resolvedPayer = normalizeIdentityHandle(authState && authState.username ? authState.username : cleanUser);
 
         const paymentPayload = {
           amount: cleanAmount,
@@ -3918,7 +3895,17 @@
           }
         );
 
-        return await runDirectPayment();
+        try {
+          return await runDirectPayment();
+        } catch (paymentErr) {
+          const errText = String(paymentErr && paymentErr.message ? paymentErr.message : paymentErr || '');
+          if (/without\s+["']?payments["']?\s+scope/i.test(errText)) {
+            window.__piPaymentScopeGranted = false;
+            await ensurePiPaymentsScope(piInstance, resolvedPayer, cleanRole, cleanAmount, true);
+            return await runDirectPayment();
+          }
+          throw paymentErr;
+        }
       },
 
       refreshUserCollateralFromDb: async function(username) {
