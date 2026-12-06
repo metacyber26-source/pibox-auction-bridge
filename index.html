@@ -88,7 +88,7 @@
     window.AuctionRulesEngine = AuctionRulesEngine;
 
     const SystemGuardianCore = {
-      version: "7.0.0-fast-pi-payment-hardened",
+      version: "7.2.0-fast-pi-payment-hardened",
       developerOverride: null,
       enforceRealIdentity: function(username) {
         if (!username || typeof username !== 'string' || username.trim() === '') {
@@ -113,7 +113,7 @@
     };
 
     const _SystemAutonomousGuardian = {
-      version: "11.0.0-autonomous-guardian",
+      version: "11.2.0-autonomous-guardian",
       validateExecution: function(actionName, username) {
         if (!username || typeof username !== 'string') return false;
         const cleanUser = username.trim().replace(/^@/, '').toLowerCase();
@@ -121,7 +121,7 @@
       },
       enforceStrictLogic: function(actionName, username) {
         if (!this.validateExecution(actionName, username)) {
-          throw new Error("Akses ditolak: Fungsi ini dikontrol oleh sistem otomatis.");
+          throw new Error("Akses ditolak: Fungsi ini dikontrol oleh sistem.");
         }
         return true;
       },
@@ -1071,11 +1071,94 @@
       }
     }
 
+    async function fastApprovePiPayment(paymentId, contextMeta = {}) {
+      if (!paymentId) return true;
+      const approvalKey = `pibox_pi_approved_${String(paymentId)}`;
+      if (sessionStorage.getItem(approvalKey) === '1') {
+        return true;
+      }
+      try {
+        sessionStorage.setItem(approvalKey, '1');
+      } catch (_) {}
+
+      const tasks = [];
+      if (typeof window.onPiServerApproval === 'function') {
+        tasks.push(Promise.resolve().then(() => window.onPiServerApproval(paymentId, contextMeta)).catch(() => {}));
+      }
+      if (window.PiServerSettlementBridge && typeof window.PiServerSettlementBridge.approvePayment === 'function') {
+        tasks.push(window.PiServerSettlementBridge.approvePayment(paymentId, contextMeta).catch(() => {}));
+      }
+      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+        const payer = normalizeIdentityHandle(contextMeta.username || (window.authenticatedPiUser && window.authenticatedPiUser.username) || '');
+        const amt = Number(contextMeta.amount || 35);
+        const role = contextMeta.role || 'buyer';
+        tasks.push(
+          Promise.resolve(
+            supabaseClient.from('auction_deposits_log').insert([{
+              username: payer || 'pioneer',
+              amount: amt,
+              type: `pi_payment_approval_${role}`,
+              memo: `PI_APPROVAL paymentId=${paymentId} role=${role} amount=${amt}`
+            }])
+          ).catch(() => {})
+        );
+      }
+
+      if (tasks.length === 0) return true;
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise((resolve) => setTimeout(resolve, 1500))
+      ]);
+      return true;
+    }
+
+    async function fastCompletePiPayment(paymentId, txid, contextMeta = {}) {
+      const finalPaymentId = paymentId || '';
+      const finalTxId = txid || finalPaymentId || 'PI-SDK-TX';
+      const completeKey = `pibox_pi_completed_${finalPaymentId}_${finalTxId}`;
+      if (sessionStorage.getItem(completeKey) === '1') {
+        return true;
+      }
+      try {
+        sessionStorage.setItem(completeKey, '1');
+      } catch (_) {}
+
+      const tasks = [];
+      if (typeof window.onPiServerCompletion === 'function') {
+        tasks.push(Promise.resolve().then(() => window.onPiServerCompletion(finalPaymentId, finalTxId, contextMeta)).catch(() => {}));
+      }
+      if (window.PiServerSettlementBridge && typeof window.PiServerSettlementBridge.completePayment === 'function') {
+        tasks.push(window.PiServerSettlementBridge.completePayment(finalPaymentId, finalTxId, contextMeta).catch(() => {}));
+      }
+      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+        const payer = normalizeIdentityHandle(contextMeta.username || (window.authenticatedPiUser && window.authenticatedPiUser.username) || '');
+        const amt = Number(contextMeta.amount || 35);
+        const role = contextMeta.role || 'buyer';
+        tasks.push(
+          Promise.resolve(
+            supabaseClient.from('auction_deposits_log').insert([{
+              username: payer || 'pioneer',
+              amount: amt,
+              type: `pi_payment_complete_${role}`,
+              memo: `PI_COMPLETE paymentId=${finalPaymentId} txid=${finalTxId} role=${role} amount=${amt}`
+            }])
+          ).catch(() => {})
+        );
+      }
+
+      if (tasks.length === 0) return true;
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise((resolve) => setTimeout(resolve, 2500))
+      ]);
+      return true;
+    }
+
     function handleIncompletePiPayment(incompletePayment, fallbackUser = '', fallbackRole = 'buyer', fallbackAmount = 35) {
       if (!incompletePayment || !incompletePayment.identifier) return;
-      const piInstance = ensurePiSdkReady();
       const activeHandle = normalizeIdentityHandle(
         fallbackUser ||
+        (incompletePayment.metadata && incompletePayment.metadata.username) ||
         (window.authenticatedPiUser && window.authenticatedPiUser.username) ||
         (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' ? window.SessionGuard.readSession() : '') ||
         ''
@@ -1084,59 +1167,25 @@
       const amtHint = Number(incompletePayment.amount) || Number(fallbackAmount) || 35;
 
       const recoverPayment = async () => {
-        if (window.PiServerSettlementBridge && typeof window.PiServerSettlementBridge.approvePayment === 'function') {
-          await window.PiServerSettlementBridge.approvePayment(incompletePayment.identifier, {
-            username: activeHandle,
-            role: roleHint,
-            amount: amtHint,
-            recovery: true
-          }).catch(() => {});
-        }
-        if (piInstance && typeof piInstance.createPayment === 'function' && activeHandle && amtHint > 0) {
-          await BackgroundPaymentWorker.runPiPayment(
-            piInstance,
-            {
-              amount: amtHint,
-              memo: incompletePayment.memo || `PIBOX-${roleHint.toUpperCase()}-RECOVERY-${activeHandle}`,
-              metadata: {
-                ...(incompletePayment.metadata || {}),
-                paymentId: incompletePayment.identifier,
-                username: activeHandle,
-                role: roleHint,
-                amount: amtHint,
-                recovery: true
-              }
-            },
-            async (paymentId) => {
-              if (window.PiServerSettlementBridge) {
-                await window.PiServerSettlementBridge.approvePayment(paymentId, {
-                  username: activeHandle,
-                  role: roleHint,
-                  amount: amtHint,
-                  recovery: true
-                }).catch(() => {});
-              }
-            },
-            async (paymentId, txid) => {
-              if (window.PiServerSettlementBridge) {
-                await window.PiServerSettlementBridge.completePayment(paymentId, txid, {
-                  username: activeHandle,
-                  role: roleHint,
-                  amount: amtHint,
-                  recovery: true
-                }).catch(() => {});
-              }
-              if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.persistSingleCollateralPayment === 'function') {
-                await HomeCollateralBridge.persistSingleCollateralPayment(
-                  activeHandle,
-                  roleHint,
-                  txid || paymentId,
-                  amtHint,
-                  { openWithdrawalModal: false }
-                );
-              }
-            }
-          ).catch(() => {});
+        const meta = {
+          ...(incompletePayment.metadata || {}),
+          username: activeHandle,
+          role: roleHint,
+          amount: amtHint,
+          recovery: true
+        };
+        await fastApprovePiPayment(incompletePayment.identifier, meta);
+        const txRef = (incompletePayment.transaction && incompletePayment.transaction.txid) || incompletePayment.identifier;
+        await fastCompletePiPayment(incompletePayment.identifier, txRef, meta);
+
+        if (activeHandle && typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.persistSingleCollateralPayment === 'function') {
+          await HomeCollateralBridge.persistSingleCollateralPayment(
+            activeHandle,
+            roleHint,
+            txRef,
+            amtHint,
+            { openWithdrawalModal: false }
+          );
         }
       };
 
@@ -1152,21 +1201,21 @@
       }
 
       if (window.__piPaymentScopeGranted && !forceAuth) {
-        return {
-          username: normalizeIdentityHandle(
-            fallbackUser ||
-            (window.authenticatedPiUser && window.authenticatedPiUser.username) ||
-            (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' ? window.SessionGuard.readSession() : '')
-          ),
-          scopeGranted: true
-        };
+        const existingUser = normalizeIdentityHandle(
+          fallbackUser ||
+          (window.authenticatedPiUser && window.authenticatedPiUser.username) ||
+          (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' ? window.SessionGuard.readSession() : '')
+        );
+        if (existingUser) {
+          return { username: existingUser, scopeGranted: true };
+        }
       }
 
       const authPromise = sdk.authenticate(['username', 'payments'], (incompletePayment) => {
         handleIncompletePiPayment(incompletePayment, fallbackUser, fallbackRole, fallbackAmount);
       });
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Waktu otorisasi Pi SDK habis. Silakan coba lagi.')), 12000)
+        setTimeout(() => reject(new Error('Waktu otorisasi Pi SDK habis. Silakan coba lagi.')), 15000)
       );
 
       const authRes = await Promise.race([authPromise, timeoutPromise]);
@@ -1227,7 +1276,6 @@
         isAuthenticating = false;
       }
     }
-
 
     document.addEventListener('DOMContentLoaded', () => {
       const persistedUser = SessionGuard.readSession();
@@ -3276,7 +3324,7 @@
       async postToBackend(url, payload) {
         if (!url || typeof fetch !== 'function') return { ok: false, skipped: true };
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timeoutId = controller ? setTimeout(() => controller.abort(), 6000) : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), 3500) : null;
         try {
           const response = await fetch(url, {
             method: 'POST',
@@ -3323,7 +3371,7 @@
 
     const BackgroundPaymentWorker = {
       queue: Promise.resolve(),
-      maxRetries: 2,
+      maxRetries: 1,
 
       enqueue(taskFn) {
         const nextTask = this.queue.then(async () => {
@@ -3349,7 +3397,7 @@
               if (isPermanentStop || attempt === this.maxRetries) {
                 throw lastError;
               }
-              await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+              await new Promise((resolve) => setTimeout(resolve, 180 * (attempt + 1)));
             }
           }
           throw lastError;
@@ -3385,23 +3433,20 @@
               return;
             }
             settleFailure(new Error('Waktu persetujuan pembayaran habis. Silakan coba lagi.'));
-          }, 90000);
+          }, 120000);
 
           try {
             const sdkPaymentCallbacks = {
               onReadyForServerApproval: function(paymentId) {
                 approvedPaymentId = paymentId || approvedPaymentId;
-                const runApprove = async () => {
-                  if (typeof onApprovalHook === 'function') {
-                    await onApprovalHook(paymentId);
-                  }
-                  if (window.PiServerSettlementBridge) {
-                    await window.PiServerSettlementBridge.approvePayment(paymentId, paymentPayload.metadata || {});
-                  }
-                };
-                runApprove().catch((err) => {
-                  console.warn('[PiPayment] Approval hook warning:', err && err.message ? err.message : err);
-                });
+                fastApprovePiPayment(paymentId, paymentPayload.metadata || {}).catch(() => {});
+                if (typeof onApprovalHook === 'function') {
+                  Promise.resolve()
+                    .then(() => onApprovalHook(paymentId))
+                    .catch((err) => {
+                      console.warn('[PiPayment] Approval hook warning:', err && err.message ? err.message : err);
+                    });
+                }
               },
               onReadyForServerCompletion: function(paymentId, txid) {
                 const finalPaymentId = paymentId || approvedPaymentId || '';
@@ -3413,15 +3458,9 @@
                 };
 
                 const runComplete = async () => {
+                  await fastCompletePiPayment(finalPaymentId, finalTxId, paymentPayload.metadata || {});
                   if (typeof onCompletionHook === 'function') {
                     await onCompletionHook(finalPaymentId, finalTxId);
-                  }
-                  if (window.PiServerSettlementBridge) {
-                    await window.PiServerSettlementBridge.completePayment(
-                      finalPaymentId,
-                      finalTxId,
-                      paymentPayload.metadata || {}
-                    ).catch(() => {});
                   }
                   settleSuccess(completedResult);
                 };
@@ -3452,6 +3491,7 @@
                   };
                   completedResult = payloadOut;
                   Promise.resolve()
+                    .then(() => fastCompletePiPayment(payCode, txCode, paymentPayload.metadata || {}))
                     .then(() => typeof onCompletionHook === 'function' ? onCompletionHook(payCode, txCode) : null)
                     .finally(() => settleSuccess(payloadOut));
                 }
@@ -3850,48 +3890,12 @@
           paymentPayload,
           async function(paymentId) {
             if (!paymentId) return;
-            const approveTasks = [];
-            if (window.PiServerSettlementBridge && typeof window.PiServerSettlementBridge.approvePayment === 'function') {
-              approveTasks.push(
-                window.PiServerSettlementBridge.approvePayment(paymentId, paymentPayload.metadata).catch(() => {})
-              );
-            }
-            if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-              approveTasks.push(
-                Promise.resolve(
-                  supabaseClient.from('auction_deposits_log').insert([{
-                    username: resolvedPayer,
-                    amount: cleanAmount,
-                    type: `pi_payment_approval_${cleanRole}`,
-                    memo: `PI_APPROVAL paymentId=${paymentId} role=${cleanRole} amount=${cleanAmount}`
-                  }])
-                ).catch(() => {})
-              );
-            }
-            await Promise.allSettled(approveTasks);
+            await fastApprovePiPayment(paymentId, paymentPayload.metadata);
           },
           async function(paymentId, txid) {
             const finalPaymentId = paymentId || '';
             const finalTxId = txid || finalPaymentId || 'PI-SDK-TX';
-            const completeTasks = [];
-            if (window.PiServerSettlementBridge && typeof window.PiServerSettlementBridge.completePayment === 'function') {
-              completeTasks.push(
-                window.PiServerSettlementBridge.completePayment(finalPaymentId, finalTxId, paymentPayload.metadata).catch(() => {})
-              );
-            }
-            if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-              completeTasks.push(
-                Promise.resolve(
-                  supabaseClient.from('auction_deposits_log').insert([{
-                    username: resolvedPayer,
-                    amount: cleanAmount,
-                    type: `pi_payment_complete_${cleanRole}`,
-                    memo: `PI_COMPLETE paymentId=${finalPaymentId} txid=${finalTxId} role=${cleanRole} amount=${cleanAmount}`
-                  }])
-                ).catch(() => {})
-              );
-            }
-            await Promise.allSettled(completeTasks);
+            await fastCompletePiPayment(finalPaymentId, finalTxId, paymentPayload.metadata);
           }
         );
 
@@ -3978,8 +3982,6 @@
           if (AuctionRulesEngine.shouldDisableTopupButton(currentRoleBal)) {
             return;
           }
-
-          this.refreshUserCollateralFromDb(username).catch(() => {});
 
           const paymentRes = await this.triggerPiSdkTopup(username, cleanRole, 35);
           const refCode = (paymentRes && (paymentRes.txid || paymentRes.txId || paymentRes.paymentId))
@@ -5039,82 +5041,74 @@
         const sendEmailBtn = document.getElementById('btnSendEmail');
         if (sendEmailBtn) {
           sendEmailBtn.disabled = false;
-          sendEmailBtn.className = "w-full bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-lg";
+          sendEmailBtn.className = "w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold py-2.5 px-4 rounded-xl text-xs transition shadow flex items-center justify-center gap-1.5 cursor-pointer";
         }
 
-        fetchActiveAuctions();
-      } catch (err) {
+        await fetchActiveAuctions();
+      } catch (e) {
+        console.error("Gagal merilis aset:", e.message);
         releaseBtn.disabled = false;
         releaseBtn.innerHTML = originalText;
-        console.error("Gagal merilis aset:", err.message);
       }
     }
 
-    async function sendEmailToAdminFast() {
-      const mainImageFile = document.getElementById('imageFileInput')?.files[0];
-      const title = document.getElementById('assetTitleInput')?.value.trim();
-      const description = document.getElementById('assetDescriptionInput')?.value.trim();
-      const hash = document.getElementById('assetHashInput')?.value.trim() || '-';
-
-      const y = document.getElementById('ocYear')?.value || '2026';
-      const m = document.getElementById('ocMonth')?.value || '01';
-      const d = document.getElementById('ocDay')?.value || '01';
-      const h = document.getElementById('ocHour')?.value || '00';
-      const min = document.getElementById('ocMinute')?.value || '00';
-      const s = document.getElementById('ocSecond')?.value || '00';
-      const onChainTime = `${y}-${m}-${d} ${h}:${min}:${s}`;
-
-      const realSeller = document.getElementById('realSellerUsernameInput')?.value.trim();
-      const piboxWallet = document.getElementById('piboxWalletInput')?.value.trim();
-      const reservePrice = document.getElementById('reservePriceInput')?.value.trim();
-      const transactionMode = document.getElementById('transactionModeInput')?.value || 'p2p';
-
-      if (!title || !realSeller || !piboxWallet || !reservePrice) return;
+    function sendEmailToAdminFast() {
+      const title = document.getElementById('assetTitleInput').value.trim();
+      const category = document.getElementById('assetCategoryInput').value;
+      const hash = document.getElementById('assetHashInput').value.trim();
+      const price = document.getElementById('reservePriceInput').value;
+      const seller = (document.getElementById('realSellerUsernameInput')?.value || (authenticatedPiUser && authenticatedPiUser.username) || '-').replace(/^@/, '');
+      const txMode = document.getElementById('transactionModeInput').value;
+      const description = document.getElementById('assetDescriptionInput').value.trim();
 
       const emailBodyData =
-        `=== PERMINTAAN RILIS ASET KE GALERI ===\n\n` +
-        `1. Foto Utama: ${mainImageFile ? mainImageFile.name : 'Tercatat'}\n` +
-        `2. Judul Aset: ${title}\n` +
-        `3. Deskripsi: ${description}\n` +
-        `4. Hash / Ref: ${hash}\n` +
-        `5. On-chain Time: ${onChainTime}\n` +
-        `6. Penjual Asli: @${realSeller}\n` +
-        `7. PiBox Wallet Penjual: ${piboxWallet}\n` +
-        `8. Reserve Price: ${reservePrice} Pi\n` +
-        `9. Mode Transaksi: ${transactionMode.toUpperCase()}\n` +
-        `10. Status: ${hasReleasedToGallery ? 'Sudah Rilis di Galeri (Pending)' : 'Menunggu Rilis'}`;
+        `Aset: ${title}\n` +
+        `Kategori: ${category}\n` +
+        `Harga Awal: ${price} Pi\n` +
+        `Penjual: @${seller}\n` +
+        `Mode Transaksi: ${txMode}\n` +
+        `Kode Ref/Hash: ${hash || '-'}\n` +
+        `Deskripsi: ${description || '-'}\n` +
+        `Status: Pending`;
 
-      const timestamp = Date.now();
-      localStorage.setItem(`admin_email_latest_${timestamp}`, JSON.stringify({
-        title, seller: realSeller, data: emailBodyData, time: timestamp
-      }));
+      try {
+        const prevCount = parseInt(localStorage.getItem('admin_email_notif_count') || '0', 10) || 0;
+        const newCount = prevCount + 1;
+        localStorage.setItem('admin_email_notif_count', String(newCount));
+        localStorage.setItem(`admin_email_latest_${Date.now()}`, JSON.stringify({
+          title,
+          seller,
+          data: emailBodyData,
+          time: new Date().toISOString()
+        }));
+      } catch (_) {}
 
-      adminEmailNotificationsCount++;
-      localStorage.setItem('admin_email_notif_count', String(adminEmailNotificationsCount));
       updateAdminEmailNotificationBadge();
 
-      const emailBtn = document.getElementById('btnSendEmail');
-      if (emailBtn) {
-        emailBtn.disabled = true;
-        emailBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition cursor-not-allowed shadow-inner opacity-50";
-        emailBtn.innerHTML = `<span>Email Terkirim ke Admin</span>`;
-      }
+      const subjectText = encodeURIComponent(`[Verifikasi Aset] ${title} (@${seller})`);
+      const bodyText = encodeURIComponent(emailBodyData);
+      const mailtoLink = `mailto:admin@pibox.app?subject=${subjectText}&body=${bodyText}`;
+
+      const tempLink = document.createElement('a');
+      tempLink.href = mailtoLink;
+      tempLink.target = '_blank';
+      tempLink.rel = 'noopener noreferrer';
+      tempLink.style.display = 'none';
+      document.body.appendChild(tempLink);
+      tempLink.click();
+      document.body.removeChild(tempLink);
     }
 
     function resetCreateForm() {
-      const ids = ['imageFileInput', 'extraSSInput', 'assetTitleInput', 'assetDescriptionInput', 'assetHashInput', 'reservePriceInput', 'realSellerUsernameInput', 'piboxWalletInput'];
-      ids.forEach(id => {
+      ['imageFileInput', 'extraSSInput', 'assetTitleInput', 'assetDescriptionInput', 'assetHashInput', 'reservePriceInput', 'realSellerUsernameInput', 'piboxWalletInput'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = '';
       });
       const disclaimer = document.getElementById('legalDisclaimerCheckbox');
       if (disclaimer) disclaimer.checked = false;
-      const preview = document.getElementById('extraSSPreviewList');
-      if (preview) preview.innerHTML = '';
 
       hasCompletedServerFee = false;
       hasReleasedToGallery = false;
-      hasPaidServerFee = false;
 
       const payBtn = document.getElementById('btnPayServerFee');
       if (payBtn) {
@@ -5122,109 +5116,124 @@
         payBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
         payBtn.innerHTML = `<span data-i18n="payServerFeeBtn">Catat Biaya Server (0.2 Pi)</span>`;
       }
-      const relBtn = document.getElementById('btnReleaseGallery');
-      if (relBtn) {
-        relBtn.disabled = true;
-        relBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
-        relBtn.innerHTML = `<span data-i18n="releaseGalleryBtn">Rilis ke Galeri ("Pending")</span>`;
-      }
-      const emailBtn = document.getElementById('btnSendEmail');
-      if (emailBtn) {
-        emailBtn.disabled = true;
-        emailBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
-        emailBtn.innerHTML = `<span data-i18n="sendEmailBtn">Kirim Email Verifikasi ke Admin</span>`;
-      }
-    }
 
-    function handleExtraSSUpload(input) {
-      const previewList = document.getElementById('extraSSPreviewList');
-      if (!previewList || !input.files[0]) return;
-      const reader = new FileReader();
-      reader.onload = function(e) {
-        previewList.innerHTML = `<div class="relative w-12 h-12 rounded-lg overflow-hidden border border-purple-500/40 flex-shrink-0"><img src="${e.target.result}" class="w-full h-full object-cover"></div>`;
-      };
-      reader.readAsDataURL(input.files[0]);
+      const releaseGalleryBtn = document.getElementById('btnReleaseGallery');
+      if (releaseGalleryBtn) {
+        releaseGalleryBtn.disabled = true;
+        releaseGalleryBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+        releaseGalleryBtn.innerHTML = `<span data-i18n="releaseGalleryBtn">Rilis ke Galeri ("Pending")</span>`;
+      }
+
+      const sendEmailBtn = document.getElementById('btnSendEmail');
+      if (sendEmailBtn) {
+        sendEmailBtn.disabled = true;
+        sendEmailBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 cursor-not-allowed shadow-inner";
+      }
+
+      const counterEl = document.getElementById('charCounter');
+      if (counterEl) counterEl.innerText = '0 / 500';
+      const titleCounterEl = document.getElementById('titleCharCounter');
+      if (titleCounterEl) titleCounterEl.innerText = '0 / 40';
+      const previewEl = document.getElementById('extraSSPreviewList');
+      if (previewEl) previewEl.innerHTML = '';
     }
 
     async function fetchActiveAuctions() {
       const mainContent = document.getElementById('mainContent');
-      if (!supabaseClient) {
-        renderGallery();
-        return;
-      }
+      if (!supabaseClient) return;
 
       try {
-        const { data, error } = await supabaseClient
-          .from('auctions')
-          .select('*')
-          .order('created_at', { ascending: false });
-
+        const { data, error } = await supabaseClient.from('auctions').select('*').order('created_at', { ascending: false });
         if (error) throw error;
         activeAuctionsList = data || [];
         _SystemAutonomousGuardian.normalizeAuctionPrices(activeAuctionsList);
-        updateActiveUsersMetrics();
+        updateRealUserCounts();
         filterGallery();
-      } catch (err) {
-        console.error("Gagal mengambil galeri lelang:", err.message);
-        if (mainContent) mainContent.innerHTML = `<div class="text-center py-6 text-red-400 text-xs">Gagal memuat data galeri.</div>`;
+      } catch (e) {
+        if (mainContent) mainContent.innerHTML = `<div class="text-center py-8 text-red-400 text-xs">Gagal memuat data.</div>`;
       }
     }
 
-    function updateActiveUsersMetrics() {
-      const sellerSet = new Set();
-      activeAuctionsList.forEach(a => {
-        if (a && a.seller) {
-          sellerSet.add(String(a.seller).trim().replace(/^@/, '').toLowerCase());
-        }
+    function updateRealUserCounts() {
+      const activeSellers = new Set();
+      activeAuctionsList.forEach(item => {
+        if (item.seller && (item.status === 'active' || item.status === 'pending')) activeSellers.add(item.seller);
       });
-      const sellersCountEl = document.getElementById('activeSellersCount');
-      if (sellersCountEl) sellersCountEl.innerText = `${sellerSet.size} User`;
+      const sellersEl = document.getElementById('activeSellersCount');
+      if (sellersEl) sellersEl.innerText = `${activeSellers.size} User`;
 
       if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.renderSummaryAndModal === 'function') {
         window.BidderFrequencySupabaseSync.renderSummaryAndModal();
       }
     }
 
+    function setupRealtimeSubscription() {
+      if (!supabaseClient) return;
+      try {
+        supabaseClient.channel('public-cluster-auctions')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'auctions' }, () => fetchActiveAuctions())
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'buyers' }, () => {
+            fetchBuyersList();
+            if (authenticatedPiUser) checkBuyerStatusInDatabase(authenticatedPiUser.username);
+          })
+          .subscribe();
+      } catch (_) {}
+    }
+
+    async function triggerAggressiveRefresh() {
+      const textBtn = document.getElementById('refreshTextBtn');
+      if (textBtn) textBtn.innerText = "Menyegarkan...";
+      await Promise.all([
+        fetchActiveAuctions(),
+        fetchBuyersList(),
+        fetchAndListenAuctionSchedule(),
+        window.BidderFrequencySupabaseSync ? window.BidderFrequencySupabaseSync.fetchFromSupabase() : Promise.resolve()
+      ]);
+      if (authenticatedPiUser) await checkBuyerStatusInDatabase(authenticatedPiUser.username);
+      if (typeof HomeCollateralBridge !== 'undefined') HomeCollateralBridge.syncHomeButtonsUI();
+      if (textBtn) textBtn.innerText = "Segarkan";
+    }
+
     function filterGallery() {
       const searchQuery = (document.getElementById('searchInput')?.value || '').toLowerCase().trim();
       const statusFilter = document.getElementById('statusFilter')?.value || 'all';
       const categoryFilter = document.getElementById('categoryFilter')?.value || 'all';
-
-      const myHandle = authenticatedPiUser ? authenticatedPiUser.username.toLowerCase().trim() : '';
+      const currentUsername = authenticatedPiUser ? authenticatedPiUser.username.toLowerCase() : '';
 
       filteredAuctionsList = activeAuctionsList.filter(item => {
-        if (categoryFilter && categoryFilter !== 'all') {
-          if ((item.category || 'nft_art') !== categoryFilter) return false;
+        const matchesSearch = (item.title || '').toLowerCase().includes(searchQuery) ||
+                              (item.seller || '').toLowerCase().includes(searchQuery) ||
+                              (item.description || '').toLowerCase().includes(searchQuery);
+        if (!matchesSearch) return false;
+
+        if (categoryFilter !== 'all' && (item.category || 'nft_art') !== categoryFilter) {
+          return false;
         }
 
-        if (statusFilter === 'active') {
-          if ((item.status || '').toLowerCase() !== 'active') return false;
-        } else if (statusFilter === 'pending') {
-          if ((item.status || '').toLowerCase() !== 'pending') return false;
-        } else if (statusFilter === 'my_listings') {
-          if (!myHandle || (item.seller || '').toLowerCase().trim() !== myHandle) return false;
-        } else if (statusFilter === 'my_bids') {
-          const isHighestBidder = myHandle && (item.highest_bidder || '').toLowerCase().trim() === myHandle;
-          const hasBiddedInHistory = userBiddedAssets[item.id] === true || (myHandle && getUserBidCount(item.id, authenticatedPiUser.username) > 0);
-          if (!isHighestBidder && !hasBiddedInHistory) return false;
-        } else if (statusFilter === 'ended') {
-          if (item.status !== 'finished') return false;
-        } else if (statusFilter === 'cancelled') {
-          if (item.status !== 'cancelled') return false;
+        if (statusFilter === 'all') return true;
+        if (statusFilter === 'my_listings') return item.seller && item.seller.toLowerCase() === currentUsername;
+        if (statusFilter === 'my_bids') {
+          if (!currentUsername) return false;
+          const isHighest = item.highest_bidder && item.highest_bidder.toLowerCase() === currentUsername;
+          const hasBidded = Boolean(userBiddedAssets && userBiddedAssets[item.id]);
+          return isHighest || hasBidded;
         }
-
-        if (searchQuery) {
-          const title = (item.title || '').toLowerCase();
-          const desc = (item.description || '').toLowerCase();
-          const seller = (item.seller || '').toLowerCase();
-          const cat = (item.category || '').toLowerCase();
-          const hash = (item.hash || '').toLowerCase();
-          return title.includes(searchQuery) || desc.includes(searchQuery) || seller.includes(searchQuery) || cat.includes(searchQuery) || hash.includes(searchQuery);
-        }
-        return true;
+        return item.status === statusFilter;
       });
 
       renderGallery();
+    }
+
+    function getCategoryBadgeLabel(category) {
+      const cat = (category || 'nft_art').toLowerCase();
+      if (cat === 'luxury_items') return 'MEWAH';
+      if (cat === 'electronics') return 'ELEKTRONIK';
+      if (cat === 'collectibles') return 'KOLEKSI';
+      if (cat === 'fashion_craft') return 'FASHION';
+      if (cat === 'automotive') return 'OTOMOTIF';
+      if (cat === 'property_land') return 'PROPERTI';
+      if (cat === 'services_tech') return 'JASA';
+      return 'NFT';
     }
 
     function renderGallery() {
@@ -5232,329 +5241,317 @@
       if (!mainContent) return;
 
       if (filteredAuctionsList.length === 0) {
-        mainContent.innerHTML = `<div class="text-center py-8 text-gray-500 text-xs">Tidak ada aset/barang ditemukan.</div>`;
-        bindDirectReleaseAssetButtons();
+        mainContent.innerHTML = `<div class="text-center py-8 space-y-2"><p class="text-gray-500 text-xs">Tidak ada aset/barang ditemukan.</p><button type="button" onclick="handleOpenCreateModal()" class="bg-yellow-500 text-gray-950 font-bold text-xs px-4 py-1.5 rounded-lg cursor-pointer">+ Rilis Aset Pertama</button></div>`;
         return;
       }
 
-      const isAdminOrDev = authenticatedPiUser && ADMIN_USERNAMES.includes(authenticatedPiUser.username) && !isTestUserModeActive;
-
-      let gridHTML = '<div class="grid grid-cols-2 gap-1.5">';
+      let html = `<div class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2">`;
       filteredAuctionsList.forEach(item => {
-        const displayImg = item.image_url || 'data:image/svg+xml;charset=UTF-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22100%22%20height%3D%22100%22%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20fill%3D%22%23111827%22%2F%3E%3C%2Fsvg%3E';
-        const priceDisplay = item.highest_bid ? `${PiPrecisionMath.formatPi(item.highest_bid)} Pi` : `${PiPrecisionMath.formatPi(item.reserve_price || 0)} Pi`;
-        const sellerName = isAdminOrDev ? item.seller : SecureShield.maskUsername(item.seller);
+        const isSeller = authenticatedPiUser && item.seller && item.seller.toLowerCase() === authenticatedPiUser.username.toLowerCase();
+        const isAdminOrDev = authenticatedPiUser && ADMIN_USERNAMES.includes(authenticatedPiUser.username) && !isTestUserModeActive;
+        const canAdminControl = Boolean(isAdminOrDev);
 
-        const normStatus = (item.status || 'pending').toLowerCase();
-        const isItemActive = normStatus === 'active';
-        const badgeText = isItemActive ? 'AKTIF' : normStatus.toUpperCase();
-        const badgeClass = isItemActive ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' : 'bg-amber-500/20 text-amber-400 border-amber-500/40';
+        const sellerRec = Array.isArray(buyersList)
+          ? buyersList.find(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === (item.seller || '').toString().trim().replace(/^@+/, '').toLowerCase())
+          : null;
+        const sellerDeposits = computeRoleDeposits(sellerRec);
+        const sellerColState = (typeof HomeCollateralBridge !== 'undefined')
+          ? HomeCollateralBridge.getUserCollateralState(item.seller)
+          : { sellerBalance: 0, sellerManualApproved: false };
+        const sellerActiveBalance = Math.max(sellerDeposits.sellerBalance, sellerColState.sellerBalance);
+        const isSellerDepositActive = AuctionRulesEngine.evaluateRoleStatusByBalance(
+          sellerActiveBalance,
+          Boolean((sellerRec && sellerRec.seller_manual_approved) || sellerColState.sellerManualApproved),
+          Boolean(IS_TESTNET)
+        ) === 'active';
 
-        const isEventAsset = Boolean(item.is_event);
-        const eventBadgeHTML = isEventAsset
-          ? `<span class="px-1.5 py-0.5 rounded text-[8px] font-black bg-purple-600/30 text-purple-300 border border-purple-400/50">EVENT</span>`
-          : '';
+        let effectiveItemStatus = item.status || 'pending';
+        if (effectiveItemStatus === 'pending' && isSellerDepositActive && !isAuctionCurrentlyOpen) {
+          effectiveItemStatus = 'active';
+        }
 
-        const statusToggleLabel = isItemActive ? 'Set Pending' : 'Set Aktif';
-        const nextStatusTarget = isItemActive ? 'pending' : 'active';
-        const statusBtnClass = isItemActive
-          ? 'bg-amber-600 hover:bg-amber-500 text-white'
-          : 'bg-emerald-600 hover:bg-emerald-500 text-white';
+        const highestBid = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(item.highest_bid || item.reserve_price || 0));
+        const bidCount = parseInt(item.bid_count || 0, 10) || 0;
+        const statusColor = effectiveItemStatus === 'active'
+          ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+          : (effectiveItemStatus === 'pending' ? 'bg-amber-500/20 text-amber-400 border-amber-500/40' : 'bg-gray-800 text-gray-400 border-gray-700');
+        const safeSeller = isAdminOrDev ? item.seller : SecureShield.maskUsername(item.seller);
+        const safeBidder = item.highest_bidder ? (isAdminOrDev ? item.highest_bidder : SecureShield.maskUsername(item.highest_bidder)) : '-';
+        const catBadge = getCategoryBadgeLabel(item.category);
+        const isEventBadge = Boolean(item.is_event);
 
-        const adminControlsHTML = isAdminOrDev ? `
-          <div class="pt-1.5 mt-1.5 border-t border-gray-800/80 flex flex-col gap-1" onclick="event.stopPropagation()">
-            <button type="button" onclick="adminToggleAuctionStatus('${SecureShield.sanitizeStrict(item.id)}', '${nextStatusTarget}')" class="w-full py-1 px-1.5 rounded text-[9px] font-bold transition cursor-pointer ${statusBtnClass}">
-              ${statusToggleLabel}
-            </button>
-            <div class="flex gap-1">
-              <button type="button" onclick="adminToggleEventBadge('${SecureShield.sanitizeStrict(item.id)}', ${isEventAsset})" class="flex-1 py-1 px-1 rounded text-[9px] font-bold transition cursor-pointer ${isEventAsset ? 'bg-purple-700 hover:bg-purple-600 text-white' : 'bg-gray-800 hover:bg-gray-700 text-purple-300 border border-purple-500/30'}">
-                ${isEventAsset ? 'Hapus Event' : 'Set Event'}
-              </button>
-              <button type="button" onclick="adminDeleteAuction('${SecureShield.sanitizeStrict(item.id)}')" class="flex-1 py-1 px-1 rounded text-[9px] font-bold transition cursor-pointer bg-red-700 hover:bg-red-600 text-white">
-                Hapus
-              </button>
-            </div>
+        html += `<div class="bg-gray-900 border border-gray-800 rounded-xl p-1.5 flex flex-col justify-between gap-1.5 hover:border-yellow-500/50 transition shadow-lg group relative overflow-hidden">
+          <div class="relative bg-gray-950 rounded-lg h-20 flex items-center justify-center overflow-hidden">
+            <img src="${item.image_url}" alt="${SecureShield.sanitizeStrict(item.title)}" onclick="openFullScreenImageZoom('${item.image_url.replace(/'/g, "\\'")}', '${SecureShield.sanitizeStrict(item.title).replace(/'/g, "\\'")}')" class="w-full h-full object-cover cursor-zoom-in">
+            <span class="absolute top-1 left-1 text-[8px] font-bold px-1.5 py-0.5 rounded border ${statusColor} backdrop-blur-sm">${effectiveItemStatus.toUpperCase()}</span>
+            <span class="absolute top-1 right-1 text-[8px] font-bold px-1.5 py-0.5 rounded bg-indigo-950/90 text-indigo-300 border border-indigo-500/30">${catBadge}</span>
+            ${isEventBadge ? `<span class="absolute bottom-1 left-1 text-[8px] font-black px-1.5 py-0.5 rounded bg-amber-500 text-gray-950 border border-yellow-300 shadow">EVENT</span>` : ''}
           </div>
-        ` : '';
-
-        gridHTML += `
-          <div onclick="openDetailModal('${SecureShield.sanitizeStrict(item.id)}')" class="bg-gray-950 border ${isEventAsset ? 'border-purple-500/50' : 'border-gray-800'} hover:border-yellow-500/50 rounded-xl p-1.5 flex flex-col justify-between transition cursor-pointer group shadow-md">
-            <div>
-              <div class="relative h-20 rounded-lg overflow-hidden bg-gray-900 mb-1.5">
-                <img src="${displayImg}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy">
-                <div class="absolute top-1 left-1 flex items-center gap-1">
-                  <span class="px-1.5 py-0.5 rounded text-[8px] font-black border ${badgeClass}">${badgeText}</span>
-                  ${eventBadgeHTML}
-                </div>
-              </div>
-              <h3 class="font-bold text-[10px] text-white truncate leading-tight">${SecureShield.sanitizeHTML(item.title)}</h3>
-              <p class="text-[8px] text-gray-400 truncate mt-0.5">Penjual: @${SecureShield.sanitizeHTML(sellerName)}</p>
+          <div class="space-y-0.5">
+            <h3 class="font-bold text-[10px] text-white truncate" title="${SecureShield.sanitizeStrict(item.title)}">${SecureShield.sanitizeHTML(item.title)}</h3>
+            <p class="text-[8px] text-gray-400 truncate">Penjual: <span class="text-gray-300 font-semibold">@${SecureShield.sanitizeHTML(safeSeller)}</span></p>
+            <div class="flex justify-between items-baseline pt-0.5">
+              <span class="text-[8px] text-gray-500">Tawaran (${bidCount})</span>
+              <span class="text-[10px] font-bold text-yellow-400 font-mono">${PiPrecisionMath.formatPi(highestBid)} Pi</span>
             </div>
-            <div class="pt-1.5 mt-1.5 border-t border-gray-800/60">
-              <div class="flex justify-between items-center">
-                <span class="text-[8px] text-gray-500">${item.highest_bid ? 'Bid:' : 'Awal:'}</span>
-                <span class="text-[10px] font-black text-yellow-400">${priceDisplay}</span>
-              </div>
-              ${adminControlsHTML}
-            </div>
+            <p class="text-[8px] text-emerald-400 truncate">Tertinggi: @${SecureShield.sanitizeHTML(safeBidder)}</p>
           </div>
-        `;
+          <div class="flex flex-col gap-1 pt-0.5 border-t border-gray-800/80">
+            <button type="button" onclick="openDetailModal('${item.id}')" class="w-full bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-400 text-[9px] font-bold py-1 rounded-lg border border-yellow-500/30 transition cursor-pointer">Detail &amp; Tawar</button>
+            ${canAdminControl ? `
+              <div class="grid grid-cols-3 gap-1">
+                <button type="button" onclick="adminToggleAuctionStatus('${item.id}', '${effectiveItemStatus === 'active' ? 'pending' : 'active'}')" class="bg-blue-600 hover:bg-blue-500 text-white text-[8px] font-bold py-1 rounded cursor-pointer truncate">${effectiveItemStatus === 'active' ? 'Pending' : 'Aktif'}</button>
+                <button type="button" onclick="adminToggleEventBadge('${item.id}', ${isEventBadge})" class="bg-amber-600 hover:bg-amber-500 text-white text-[8px] font-bold py-1 rounded cursor-pointer truncate">${isEventBadge ? 'Un-Event' : 'Event'}</button>
+                <button type="button" onclick="adminDeleteAuction('${item.id}')" class="bg-red-600 hover:bg-red-500 text-white text-[8px] font-bold py-1 rounded cursor-pointer truncate">Hapus</button>
+              </div>
+            ` : ''}
+            ${isSeller ? `<button type="button" onclick="cancelListingBySeller('${item.id}')" class="w-full bg-red-600/10 hover:bg-red-600/20 text-red-400 text-[8px] font-bold py-1 rounded-lg border border-red-500/20 transition cursor-pointer">Batalkan</button>` : ''}
+          </div>
+        </div>`;
       });
-      gridHTML += '</div>';
-
-      mainContent.innerHTML = gridHTML;
+      html += `</div>`;
+      mainContent.innerHTML = html;
       bindDirectReleaseAssetButtons();
     }
 
-    function openDetailModal(auctionId) {
-      const item = activeAuctionsList.find(a => String(a.id) === String(auctionId));
+    async function cancelListingBySeller(id) {
+      if (!authenticatedPiUser) return;
+      if (!confirm("Batalkan lelang ini?")) return;
+      if (!supabaseClient) return;
+      try {
+        const { error } = await supabaseClient.from('auctions').update({ status: 'cancelled' }).eq('id', id).eq('seller', authenticatedPiUser.username);
+        if (error) throw error;
+        fetchActiveAuctions();
+      } catch (e) { console.error("Gagal membatalkan:", e.message); }
+    }
+
+    function openDetailModal(id) {
+      const item = activeAuctionsList.find(a => String(a.id) === String(id));
       if (!item) return;
       selectedAuction = item;
 
-      const isAdminOrDev = authenticatedPiUser && ADMIN_USERNAMES.includes(authenticatedPiUser.username) && !isTestUserModeActive;
-      const sellerDisplay = isAdminOrDev ? item.seller : SecureShield.maskUsername(item.seller);
+      const isAdminOrDev = authenticatedPiUser && ADMIN_USERNAMES.includes(authenticatedPiUser.username);
+      const sellerRec = Array.isArray(buyersList)
+        ? buyersList.find(b => (b.username || '').toString().trim().replace(/^@+/, '').toLowerCase() === (item.seller || '').toString().trim().replace(/^@+/, '').toLowerCase())
+        : null;
+      const sellerDeposits = computeRoleDeposits(sellerRec);
+      const sellerColState = (typeof HomeCollateralBridge !== 'undefined')
+        ? HomeCollateralBridge.getUserCollateralState(item.seller)
+        : { sellerBalance: 0, sellerManualApproved: false };
+      const sellerActiveBalance = Math.max(sellerDeposits.sellerBalance, sellerColState.sellerBalance);
+      const isSellerDepositActive = AuctionRulesEngine.evaluateRoleStatusByBalance(
+        sellerActiveBalance,
+        Boolean((sellerRec && sellerRec.seller_manual_approved) || sellerColState.sellerManualApproved),
+        Boolean(IS_TESTNET)
+      ) === 'active';
 
-      let extraImagesHTML = '';
-      if (item.extra_image_url) {
-        extraImagesHTML += `<div class="mt-2 bg-gray-900/70 p-2 rounded-xl border border-indigo-500/20">
-          <p class="text-[9px] text-indigo-300 font-bold mb-1">Foto Tambahan / Spesifikasi:</p>
-          <div class="relative rounded-lg overflow-hidden border border-gray-800 cursor-pointer group" onclick="openFullScreenImageZoom('${item.extra_image_url}', '${SecureShield.sanitizeStrict(item.title)}')">
-            <img src="${item.extra_image_url}" class="w-full h-24 object-cover group-hover:scale-105 transition">
-          </div>
-        </div>`;
+      let effectiveStatus = item.status || 'pending';
+      if (effectiveStatus === 'pending' && isSellerDepositActive && !isAuctionCurrentlyOpen) {
+        effectiveStatus = 'active';
       }
 
-      const certBtnHTML = item.is_event
-        ? `<button type="button" onclick="CertificateSystemGuardian.generateCertificatePDF(selectedAuction)" class="w-full bg-purple-600 hover:bg-purple-500 text-white font-bold py-2 px-3 rounded-xl text-xs transition shadow flex items-center justify-center gap-1.5 cursor-pointer">
-            Unduh Sertifikat Event (PDF)
-          </button>`
-        : '';
+      const currentHighest = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(item.highest_bid || item.reserve_price || 0));
+      const minBidAllowed = PiPrecisionMath.add(currentHighest, 1);
 
-      const canBid = Boolean(authenticatedPiUser && authenticatedPiUser.username) && (isAuctionCurrentlyOpen || isBuyerApproved || isAdminOrDev);
-      const currentPrice = item.highest_bid || item.reserve_price || 0;
-      const minNextBid = PiPrecisionMath.add(currentPrice, 1);
+      let extraMediaHTML = '';
+      if (item.extra_image_url) {
+        extraMediaHTML += `
+          <div class="mt-2 pt-2 border-t border-gray-800 space-y-1">
+            <p class="text-[9px] text-indigo-400 font-bold uppercase">Foto / Spesifikasi Tambahan:</p>
+            <img src="${item.extra_image_url}" alt="Foto Tambahan" onclick="openFullScreenImageZoom('${item.extra_image_url.replace(/'/g, "\\'")}', 'Foto Tambahan - ${SecureShield.sanitizeStrict(item.title).replace(/'/g, "\\'")}')" class="w-full max-h-40 object-contain rounded-lg border border-gray-800 cursor-zoom-in">
+          </div>`;
+      }
 
-      const bidBoxHTML = `
-        <div class="bg-gray-900/90 p-3 rounded-xl border border-emerald-500/30 space-y-2 mt-2">
-          <label class="block text-[10px] font-bold text-emerald-400">Ajukan Penawaran (Minimal ${PiPrecisionMath.formatPi(minNextBid)} Pi):</label>
-          <div class="flex gap-1.5">
-            <input type="number" step="0.01" id="bidAmountInput" value="${minNextBid}" min="${minNextBid}" class="flex-1 bg-gray-950 border border-gray-800 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-500">
-            <button type="button" id="btnSubmitBid" onclick="submitAuctionBid()" class="bg-emerald-600 hover:bg-emerald-500 disabled:bg-gray-800 disabled:text-gray-500 text-white font-bold px-3 py-1.5 rounded-lg text-xs cursor-pointer" ${canBid ? '' : 'disabled'}>
-              Tawar
+      let actionButtonsHTML = '';
+      if (effectiveStatus === 'active') {
+        const canPlaceBid = Boolean(isAuctionCurrentlyOpen);
+        actionButtonsHTML = `
+          <div class="space-y-2 pt-2 border-t border-gray-800">
+            <label class="block text-[10px] text-gray-400 font-semibold">Penawaran Anda (Min: ${PiPrecisionMath.formatPi(minBidAllowed)} Pi):</label>
+            <input type="number" step="0.01" id="bidAmountInput" value="${minBidAllowed}" min="${minBidAllowed}" ${canPlaceBid ? '' : 'disabled'} class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2 text-xs text-yellow-400 font-bold focus:outline-none focus:border-yellow-500 disabled:opacity-50">
+            <button type="button" onclick="placeBidOnAsset('${item.id}')" ${canPlaceBid ? '' : 'disabled'} class="w-full ${canPlaceBid ? 'bg-yellow-500 hover:bg-yellow-400 text-gray-950 cursor-pointer' : 'bg-gray-800 text-gray-500 cursor-not-allowed'} font-extrabold py-2.5 rounded-xl text-xs transition shadow-lg">
+              ${canPlaceBid ? 'Kirim Penawaran (Bid)' : 'Sesi Lelang Belum Dibuka'}
             </button>
+          </div>`;
+      } else {
+        actionButtonsHTML = `<p class="text-center text-gray-500 text-xs py-3">Lelang berstatus ${effectiveStatus.toUpperCase()}.</p>`;
+      }
+
+      const displaySellerHandle = isAdminOrDev ? item.seller : SecureShield.maskUsername(item.seller);
+
+      let eventCertHTML = '';
+      if (Boolean(item.is_event)) {
+        const canPrintCert = Boolean(authenticatedPiUser && ADMIN_USERNAMES.includes(authenticatedPiUser.username));
+        if (canPrintCert) {
+          eventCertHTML = `
+            <div class="pt-2 border-t border-gray-800">
+              <button type="button" onclick='CertificateSystemGuardian.generateCertificatePDF(${JSON.stringify({
+                id: item.id,
+                title: item.title,
+                seller: item.seller,
+                category: item.category,
+                hash: item.hash
+              })})' class="w-full bg-amber-500 hover:bg-amber-400 text-gray-950 font-extrabold py-2 rounded-xl text-xs transition shadow cursor-pointer">
+                Cetak Sertifikat Event (PDF)
+              </button>
+            </div>`;
+        } else {
+          eventCertHTML = `
+            <div class="pt-2 border-t border-gray-800">
+              <p class="text-center text-[10px] text-amber-300/90 font-semibold py-1">Aset Event Resmi Terverifikasi</p>
+            </div>`;
+        }
+      }
+
+      const content = document.getElementById('modalDetailContent');
+      content.innerHTML = `
+        <div class="space-y-3 text-xs">
+          <div class="bg-gray-900 rounded-xl p-2 flex items-center justify-center max-h-48 overflow-hidden relative">
+            <img src="${item.image_url}" alt="${SecureShield.sanitizeStrict(item.title)}" onclick="openFullScreenImageZoom('${item.image_url.replace(/'/g, "\\'")}', '${SecureShield.sanitizeStrict(item.title).replace(/'/g, "\\'")}')" class="w-full max-h-44 object-contain rounded-lg cursor-zoom-in">
+            ${Boolean(item.is_event) ? `<span class="absolute top-2 left-2 bg-amber-500 text-gray-950 text-[9px] font-black px-2 py-0.5 rounded shadow">EVENT</span>` : ''}
           </div>
-          ${!authenticatedPiUser ? '<p class="text-[9px] text-amber-400">Silakan login terlebih dahulu untuk menawar.</p>' : ''}
-        </div>
-      `;
-
-      const safeTitle = SecureShield.sanitizeHTML(item.title);
-      const safeSeller = SecureShield.sanitizeHTML(sellerDisplay);
-      const safeCat = SecureShield.sanitizeHTML(item.category || 'nft_art');
-      const safeDesc = SecureShield.sanitizeHTML(item.description || '-');
-      const safeHash = SecureShield.sanitizeHTML(item.hash || '-');
-      const safeTxMode = SecureShield.sanitizeHTML((item.transaction_mode || 'p2p').toUpperCase());
-
-      const html = `
-        <div class="space-y-3">
-          <div class="relative rounded-xl overflow-hidden bg-gray-900 border border-gray-800 cursor-pointer group" onclick="openFullScreenImageZoom('${item.image_url || ''}', '${SecureShield.sanitizeStrict(item.title)}')">
-            <img src="${item.image_url || ''}" class="w-full h-40 object-cover group-hover:scale-105 transition">
+          ${extraMediaHTML}
+          <div>
+            <h3 class="font-bold text-sm text-white">${SecureShield.sanitizeHTML(item.title)}</h3>
+            <p class="text-[10px] text-gray-400">Penjual: <span class="text-yellow-400 font-mono">@${SecureShield.sanitizeHTML(displaySellerHandle)}</span></p>
           </div>
-
-          <div class="space-y-1 text-xs">
-            <h3 class="font-black text-sm text-white">${safeTitle}</h3>
-            <p class="text-[10px] text-gray-400">Penjual: <span class="text-yellow-400 font-bold">@${safeSeller}</span> | Kategori: <span class="text-indigo-300 font-semibold">${safeCat}</span></p>
-            <p class="text-[10px] text-gray-300 bg-gray-900 p-2.5 rounded-xl border border-gray-800 whitespace-pre-wrap">${safeDesc}</p>
-            <div class="grid grid-cols-2 gap-1.5 text-[10px] bg-gray-900/70 p-2 rounded-xl border border-gray-800 font-mono">
-              <div>Awal: <span class="text-yellow-400 font-bold">${PiPrecisionMath.formatPi(item.reserve_price || 0)} Pi</span></div>
-              <div>Tertinggi: <span class="text-emerald-400 font-bold">${item.highest_bid ? PiPrecisionMath.formatPi(item.highest_bid) + ' Pi' : '-'}</span></div>
-              <div>Mode: <span class="text-indigo-300">${safeTxMode}</span></div>
-              <div class="truncate">Ref: <span class="text-gray-300">${safeHash}</span></div>
-            </div>
+          <div class="bg-gray-900/70 p-2.5 rounded-xl border border-gray-800 space-y-1 text-[11px]">
+            <div class="flex justify-between"><span class="text-gray-400">Harga Awal:</span><span class="font-mono text-gray-200">${PiPrecisionMath.formatPi(item.reserve_price)} Pi</span></div>
+            <div class="flex justify-between"><span class="text-gray-400">Tawaran Tertinggi:</span><span class="font-mono text-yellow-400 font-bold">${PiPrecisionMath.formatPi(currentHighest)} Pi</span></div>
+            <div class="flex justify-between"><span class="text-gray-400">Penawar Tertinggi:</span><span class="font-mono text-emerald-400">@${SecureShield.sanitizeHTML(item.highest_bidder || '-')}</span></div>
+            <div class="flex justify-between"><span class="text-gray-400">Kode Ref / Hash:</span><span class="font-mono text-gray-300 truncate max-w-[160px]" title="${SecureShield.sanitizeStrict(item.hash || '-')}">${SecureShield.sanitizeHTML(item.hash || '-')}</span></div>
           </div>
+          ${item.description ? `<p class="text-[11px] text-gray-300 bg-gray-900/40 p-2 rounded-xl border border-gray-800/80 whitespace-pre-wrap">${SecureShield.sanitizeHTML(item.description)}</p>` : ''}
+          ${eventCertHTML}
+          ${actionButtonsHTML}
+        </div>`;
 
-          ${extraImagesHTML}
-          ${bidBoxHTML}
-          ${certBtnHTML}
-        </div>
-      `;
-
-      document.getElementById('modalDetailContent').innerHTML = html;
       document.getElementById('detailModal').classList.remove('hidden');
     }
 
-    async function submitAuctionBid() {
-      if (!selectedAuction || !authenticatedPiUser || !authenticatedPiUser.username) return;
-      const bidInput = document.getElementById('bidAmountInput');
-      const bidVal = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(bidInput?.value || 0));
-      const baseFloor = PiPrecisionMath.add(selectedAuction.highest_bid || selectedAuction.reserve_price || 0, 1);
+    function closeDetailModal() {
+      document.getElementById('detailModal').classList.add('hidden');
+      selectedAuction = null;
+    }
 
-      if (bidVal < baseFloor) {
-        alert(`Penawaran minimal ${PiPrecisionMath.formatPi(baseFloor)} Pi.`);
+    function recordFirstBidAssetInSession(username, auctionId) {
+      const cleanUser = (username || '').toString().trim().replace(/^@+/, '').toLowerCase();
+      const cleanId = String(auctionId || '').trim();
+      if (!cleanUser || !cleanId || !window.PiLedgerSettlementEngine) return 0;
+
+      const sessionKey = window.PiLedgerSettlementEngine.getSessionKey(auctionScheduleState);
+      const map = window.PiLedgerSettlementEngine.readJson('pibox_session_asset_bid_map_v1', {});
+      const sessionObj = map[sessionKey] && typeof map[sessionKey] === 'object' ? map[sessionKey] : {};
+      const userAssets = Array.isArray(sessionObj[cleanUser]) ? sessionObj[cleanUser] : [];
+
+      if (!userAssets.includes(cleanId)) {
+        userAssets.push(cleanId);
+        sessionObj[cleanUser] = userAssets;
+        map[sessionKey] = sessionObj;
+        window.PiLedgerSettlementEngine.writeJson('pibox_session_asset_bid_map_v1', map);
+      }
+      return userAssets.length;
+    }
+
+    async function placeBidOnAsset(id) {
+      if (!authenticatedPiUser) return;
+      if (!isAuctionCurrentlyOpen) return;
+
+      const item = activeAuctionsList.find(a => String(a.id) === String(id));
+      if (!item) return;
+
+      const currentUserClean = normalizeIdentityHandle(authenticatedPiUser.username);
+      const isTeamOrAdmin = ADMIN_USERNAMES.includes(currentUserClean);
+
+      if (!isTeamOrAdmin) {
+        await checkBuyerStatusInDatabase(currentUserClean);
+        const colState = (typeof HomeCollateralBridge !== 'undefined')
+          ? HomeCollateralBridge.getUserCollateralState(currentUserClean)
+          : { buyerBalance: 0, buyerManualApproved: false };
+        const buyerActive = AuctionRulesEngine.evaluateRoleStatusByBalance(
+          colState.buyerBalance,
+          Boolean(colState.buyerManualApproved),
+          Boolean(IS_TESTNET)
+        ) === 'active';
+        if (!isBuyerApproved && !buyerActive) {
+          alert('Status Pembeli belum aktif. Selesaikan jaminan Pembeli (35 Pi) atau verifikasi terlebih dahulu.');
+          return;
+        }
+      }
+
+      const currentHighest = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(item.highest_bid || item.reserve_price || 0));
+      const minBidAllowed = PiPrecisionMath.add(currentHighest, 1);
+      const bidInput = document.getElementById('bidAmountInput');
+      const bidAmount = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(bidInput ? bidInput.value : 0));
+
+      if (isNaN(bidAmount) || PiPrecisionMath.toMicro(bidAmount) < PiPrecisionMath.toMicro(minBidAllowed)) {
+        alert(`Penawaran minimal adalah ${PiPrecisionMath.formatPi(minBidAllowed)} Pi.`);
         return;
       }
 
-      const bidderName = normalizeIdentityHandle(authenticatedPiUser.username);
-      const sessionKey = (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.getSessionKey === 'function')
+      const activeSessionKey = (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.getSessionKey === 'function')
         ? window.PiLedgerSettlementEngine.getSessionKey(auctionScheduleState)
         : 'default_session';
 
-      const prevRound = await AssetBidReportSync.getUserBidRoundForAsset(selectedAuction.id, bidderName, sessionKey);
-      const nextRound = prevRound + 1;
-      const isFirstBidOnAsset = nextRound === 1;
+      let currentRound = await AssetBidReportSync.getUserBidRoundForAsset(id, currentUserClean, activeSessionKey);
+      const nextRound = currentRound + 1;
 
-      if (isFirstBidOnAsset) {
-        try {
-          const mapKey = 'pibox_session_asset_bid_map_v1';
-          const sessionMap = JSON.parse(localStorage.getItem(mapKey) || '{}');
-          if (!sessionMap[sessionKey]) sessionMap[sessionKey] = {};
-          const userKey = bidderName.toLowerCase();
-          if (!Array.isArray(sessionMap[sessionKey][userKey])) sessionMap[sessionKey][userKey] = [];
-          if (!sessionMap[sessionKey][userKey].includes(String(selectedAuction.id))) {
-            sessionMap[sessionKey][userKey].push(String(selectedAuction.id));
-          }
-          localStorage.setItem(mapKey, JSON.stringify(sessionMap));
-        } catch (_) {}
+      if (nextRound === 1) {
+        recordFirstBidAssetInSession(currentUserClean, id);
       }
 
-      userBiddedAssets[selectedAuction.id] = true;
+      const nextCount = incrementUserBidCount(id, currentUserClean);
+      userBiddedAssets[id] = true;
       try {
         localStorage.setItem('nusantara_user_bidded_assets', JSON.stringify(userBiddedAssets));
       } catch (_) {}
 
-      incrementUserBidCount(selectedAuction.id, bidderName);
-
-      selectedAuction.highest_bid = bidVal;
-      selectedAuction.highest_bidder = bidderName;
-
+      const updatedBidCount = (parseInt(item.bid_count || 0, 10) || 0) + 1;
       if (supabaseClient) {
         try {
-          await supabaseClient
+          const { error } = await supabaseClient
             .from('auctions')
             .update({
-              highest_bid: bidVal,
-              highest_bidder: bidderName
+              highest_bid: bidAmount,
+              highest_bidder: currentUserClean,
+              bid_count: updatedBidCount
             })
-            .eq('id', selectedAuction.id);
-        } catch (_) {}
+            .eq('id', id);
+
+          if (error) throw error;
+        } catch (e) {
+          console.error("Gagal mengirim tawaran:", e.message);
+          return;
+        }
+      }
+
+      item.highest_bid = bidAmount;
+      item.highest_bidder = currentUserClean;
+      item.bid_count = updatedBidCount;
+
+      if (window.BidderFrequencySupabaseSync && typeof window.BidderFrequencySupabaseSync.recordOkClickToSupabase === 'function') {
+        await window.BidderFrequencySupabaseSync.recordOkClickToSupabase(currentUserClean, bidAmount, id);
       }
 
       await AssetBidReportSync.upsertAssetBidReport({
-        auctionId: selectedAuction.id,
-        assetTitle: selectedAuction.title,
-        username: bidderName,
+        auctionId: id,
+        assetTitle: item.title || 'Untitled',
+        username: currentUserClean,
         bidRound: nextRound,
-        bidAmount: bidVal,
-        serverFeePaid: isFirstBidOnAsset,
-        sessionKey
+        bidAmount: bidAmount,
+        serverFeePaid: nextRound === 1,
+        sessionKey: activeSessionKey
       });
 
-      await BidderFrequencySupabaseSync.recordOkClickToSupabase(bidderName, bidVal, selectedAuction.id);
-
       if (window.PiLedgerSettlementEngine) {
-        window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(bidderName);
+        window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(currentUserClean);
       }
 
       closeDetailModal();
       await fetchActiveAuctions();
     }
 
-    function closeDetailModal() { document.getElementById('detailModal').classList.add('hidden'); }
-
     function updateTimers() {}
-
-    function setupRealtimeSubscription() {
-      if (!supabaseClient || window.__mainRealtimeSubscribed) return;
-      window.__mainRealtimeSubscribed = true;
-
-      try {
-        supabaseClient
-          .channel('public-cluster-auctions')
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'auctions' }, () => {
-            fetchActiveAuctions();
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'buyers' }, () => {
-            fetchBuyersList().then(() => {
-              if (authenticatedPiUser) checkBuyerStatusInDatabase(authenticatedPiUser.username);
-              if (!document.getElementById('buyersTableModal')?.classList.contains('hidden')) {
-                renderBuyersTable();
-              }
-            });
-          })
-          .on('broadcast', { event: 'auth_session_sync' }, (msg) => {
-            const payload = msg && msg.payload ? msg.payload : {};
-            if (payload.username && window.SessionGuard) {
-              const cur = (window.authenticatedPiUser && window.authenticatedPiUser.username) || '';
-              if (cur.toLowerCase() !== String(payload.username).toLowerCase()) {
-                window.SessionGuard.applySessionState(payload.username, true);
-              }
-            }
-          })
-          .on('broadcast', { event: 'collateral_unified_sync' }, (msg) => {
-            const rec = msg && msg.payload && msg.payload.record ? msg.payload.record : null;
-            if (rec && rec.username && typeof HomeCollateralBridge !== 'undefined') {
-              HomeCollateralBridge.writeLedgerRecord(rec.username, rec);
-              HomeCollateralBridge.syncHomeButtonsUI();
-              if (window.PiLedgerSettlementEngine) {
-                window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(rec.username);
-              }
-            }
-          })
-          .subscribe();
-      } catch (_) {}
-    }
-
-    async function triggerAggressiveRefresh() {
-      const btn = document.getElementById('refreshTextBtn');
-      const originalText = btn ? btn.innerText : 'Segarkan';
-      if (btn) btn.innerText = 'Menyegarkan...';
-
-      if (window.PiLedgerSettlementEngine && isSessionEnded(auctionScheduleState, currentAuctionStatusCode)) {
-        await window.PiLedgerSettlementEngine.runEndOfSessionSettlement();
-      }
-
-      if (typeof fetchAndListenAuctionSchedule === 'function') await fetchAndListenAuctionSchedule();
-      await fetchActiveAuctions();
-      await fetchBuyersList();
-      if (window.BidderFrequencySupabaseSync) {
-        await window.BidderFrequencySupabaseSync.fetchFromSupabase();
-      }
-
-      const activeUser = (authenticatedPiUser && authenticatedPiUser.username)
-        ? authenticatedPiUser.username
-        : (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' ? window.SessionGuard.readSession() : '');
-
-      if (activeUser) {
-        await checkBuyerStatusInDatabase(activeUser);
-        if (window.PiLedgerSettlementEngine) {
-          window.PiLedgerSettlementEngine.renderUserLedgerBreakdown(activeUser);
-        }
-      }
-      if (typeof HomeCollateralBridge !== 'undefined') {
-        HomeCollateralBridge.syncHomeButtonsUI();
-      }
-      if (btn) btn.innerText = originalText;
-    }
-
-    function isSessionEnded(scheduleObj, statusCode) {
-      if (window.PiLedgerSettlementEngine && typeof window.PiLedgerSettlementEngine.isSessionEnded === 'function') {
-        return window.PiLedgerSettlementEngine.isSessionEnded(scheduleObj, statusCode);
-      }
-      return Number(statusCode) === 4;
-    }
-
-    document.addEventListener('DOMContentLoaded', () => {
-      if (window.PiLedgerSettlementEngine && isSessionEnded(auctionScheduleState, currentAuctionStatusCode)) {
-        window.PiLedgerSettlementEngine.runEndOfSessionSettlement();
-      }
-    });
-  </script>
-
-  <script>
-    window.addEventListener('DOMContentLoaded', () => {
-      if (typeof HomeCollateralBridge !== 'undefined') {
-        HomeCollateralBridge.initSync();
-      }
-    });
   </script>
 </body>
 </html>
