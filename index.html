@@ -3706,52 +3706,32 @@
           ? String(window.authenticatedPiUser.username).trim().replace(/^@+/, '')
           : cleanUser;
 
-        if (typeof piInstance.authenticate === 'function') {
+        const hasExistingSession = Boolean(
+          (window.authenticatedPiUser && window.authenticatedPiUser.username) ||
+          (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' && window.SessionGuard.readSession())
+        );
+
+        if (!hasExistingSession && typeof piInstance.authenticate === 'function') {
           try {
             const authRes = await Promise.race([
               piInstance.authenticate(['username', 'payments'], (incompletePayment) => {
                 if (incompletePayment && incompletePayment.identifier) {
                   const recRole = (incompletePayment.metadata && incompletePayment.metadata.role) || cleanRole;
-                  const recAmount = Number(incompletePayment.amount) || 35;
-                  BackgroundPaymentWorker.enqueue(() =>
-                    BackgroundPaymentWorker.runPiPayment(
-                      piInstance,
-                      {
-                        amount: recAmount,
-                        memo: incompletePayment.memo || `PIBOX-${recRole.toUpperCase()}-COLLATERAL-${recAmount}PI-@${resolvedPayer}`,
-                        metadata: {
-                          ...(incompletePayment.metadata || {}),
-                          paymentId: incompletePayment.identifier,
-                          username: resolvedPayer,
+                  const recAmount = Number(incompletePayment.amount) || cleanAmount;
+                  const recPayer = (incompletePayment.metadata && incompletePayment.metadata.username) || resolvedPayer;
+                  Promise.resolve()
+                    .then(() => window.PiServerSettlementBridge
+                      ? window.PiServerSettlementBridge.approvePayment(incompletePayment.identifier, {
+                          username: recPayer,
                           role: recRole,
-                          amount: recAmount
-                        }
-                      },
-                      async (paymentId) => {
-                        if (typeof supabaseClient !== 'undefined' && supabaseClient && paymentId) {
-                          try {
-                            await supabaseClient.from('auction_deposits_log').insert([{
-                              username: resolvedPayer,
-                              amount: recAmount,
-                              type: `pi_payment_approval_${recRole}`,
-                              memo: `PI_APPROVAL paymentId=${paymentId} role=${recRole} amount=${recAmount}`
-                            }]);
-                          } catch (_) {}
-                        }
-                      },
-                      async (paymentId, txid) => {
-                        await HomeCollateralBridge.persistSingleCollateralPayment(
-                          resolvedPayer,
-                          recRole,
-                          txid || paymentId,
-                          recAmount
-                        );
-                      }
-                    )
-                  ).catch(() => {});
+                          amount: recAmount,
+                          recovery: true
+                        })
+                      : null)
+                    .catch(() => {});
                 }
               }),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('Pi SDK auth timeout')), 10000))
+              new Promise((_, reject) => setTimeout(() => reject(new Error('Pi SDK auth timeout')), 4500))
             ]);
 
             if (authRes && authRes.user && authRes.user.username) {
@@ -3761,52 +3741,129 @@
                 finalizeLoginSession(sdkUser);
               }
             }
-          } catch (authErr) {
-            if (!resolvedPayer) throw authErr;
+          } catch (_) {
+            if (!resolvedPayer) {
+              throw new Error('Autentikasi Pi SDK gagal sebelum memulai pembayaran');
+            }
           }
         }
 
-        return await BackgroundPaymentWorker.enqueue(() =>
-          BackgroundPaymentWorker.runPiPayment(
-            piInstance,
-            {
-              amount: cleanAmount,
-              memo: `PIBOX-${cleanRole.toUpperCase()}-COLLATERAL-35PI-@${resolvedPayer}`,
-              metadata: {
-                username: resolvedPayer,
-                role: cleanRole,
-                amount: cleanAmount,
-                targetCollateral: this.targetCollateral,
-                testnet: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
+        const paymentPayload = {
+          amount: cleanAmount,
+          memo: `PIBOX-${cleanRole.toUpperCase()}-35PI-@${resolvedPayer}`,
+          metadata: {
+            username: resolvedPayer,
+            role: cleanRole,
+            amount: cleanAmount,
+            targetCollateral: this.targetCollateral,
+            testnet: Boolean(typeof IS_TESTNET !== 'undefined' ? IS_TESTNET : true)
+          }
+        };
+
+        return await new Promise((resolve, reject) => {
+          let settled = false;
+          let approvedPaymentId = '';
+
+          const finishOk = (data) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(safetyTimer);
+            resolve(data);
+          };
+
+          const finishErr = (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(safetyTimer);
+            reject(err);
+          };
+
+          const safetyTimer = setTimeout(() => {
+            finishErr(new Error('Waktu tunggu pembayaran Pi SDK habis'));
+          }, 120000);
+
+          const callbacks = {
+            onReadyForServerApproval: function(paymentId) {
+              approvedPaymentId = paymentId || approvedPaymentId;
+              const approveTasks = [];
+              if (window.PiServerSettlementBridge && typeof window.PiServerSettlementBridge.approvePayment === 'function') {
+                approveTasks.push(
+                  window.PiServerSettlementBridge.approvePayment(paymentId, paymentPayload.metadata).catch(() => {})
+                );
               }
-            },
-            async function(paymentId) {
               if (typeof supabaseClient !== 'undefined' && supabaseClient && paymentId) {
-                try {
-                  await supabaseClient.from('auction_deposits_log').insert([{
-                    username: resolvedPayer,
-                    amount: cleanAmount,
-                    type: `pi_payment_approval_${cleanRole}`,
-                    memo: `PI_APPROVAL paymentId=${paymentId} role=${cleanRole} amount=${cleanAmount}`
-                  }]);
-                } catch (_) {}
+                approveTasks.push(
+                  Promise.resolve(
+                    supabaseClient.from('auction_deposits_log').insert([{
+                      username: resolvedPayer,
+                      amount: cleanAmount,
+                      type: `pi_payment_approval_${cleanRole}`,
+                      memo: `PI_APPROVAL paymentId=${paymentId} role=${cleanRole} amount=${cleanAmount}`
+                    }])
+                  ).catch(() => {})
+                );
               }
+              Promise.all(approveTasks).catch(() => {});
             },
-            async function(paymentId, txid) {
-              const finalTx = txid || paymentId || 'PI-SDK-TX';
-              if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-                try {
-                  await supabaseClient.from('auction_deposits_log').insert([{
-                    username: resolvedPayer,
-                    amount: cleanAmount,
-                    type: `pi_payment_complete_${cleanRole}`,
-                    memo: `PI_COMPLETE paymentId=${paymentId || ''} txid=${finalTx} role=${cleanRole} amount=${cleanAmount}`
-                  }]);
-                } catch (_) {}
+            onReadyForServerCompletion: function(paymentId, txid) {
+              const finalPaymentId = paymentId || approvedPaymentId || '';
+              const finalTxId = txid || finalPaymentId || 'PI-SDK-TX';
+              const completeTasks = [];
+
+              if (window.PiServerSettlementBridge && typeof window.PiServerSettlementBridge.completePayment === 'function') {
+                completeTasks.push(
+                  window.PiServerSettlementBridge.completePayment(finalPaymentId, finalTxId, paymentPayload.metadata).catch(() => {})
+                );
               }
+              if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+                completeTasks.push(
+                  Promise.resolve(
+                    supabaseClient.from('auction_deposits_log').insert([{
+                      username: resolvedPayer,
+                      amount: cleanAmount,
+                      type: `pi_payment_complete_${cleanRole}`,
+                      memo: `PI_COMPLETE paymentId=${finalPaymentId} txid=${finalTxId} role=${cleanRole} amount=${cleanAmount}`
+                    }])
+                  ).catch(() => {})
+                );
+              }
+
+              Promise.all(completeTasks).finally(() => {
+                finishOk({
+                  paymentId: finalPaymentId,
+                  txid: finalTxId,
+                  amount: cleanAmount
+                });
+              });
+            },
+            onCancel: function(paymentId) {
+              finishErr(new Error(`Pembayaran dibatalkan (${paymentId || 'user'})`));
+            },
+            onError: function(error, payment) {
+              const detail = (error && error.message) ? error.message : String(error || 'Kesalahan pembayaran Pi SDK');
+              finishErr(new Error(detail + (payment && payment.identifier ? ` [${payment.identifier}]` : '')));
             }
-          )
-        );
+          };
+
+          try {
+            const createResult = piInstance.createPayment(paymentPayload, callbacks);
+            if (createResult && typeof createResult.then === 'function') {
+              createResult.then((res) => {
+                if (res && (res.txid || res.identifier)) {
+                  const txCode = (res.transaction && res.transaction.txid) || res.txid || res.identifier;
+                  const payCode = res.identifier || approvedPaymentId || txCode;
+                  finishOk({
+                    paymentId: payCode,
+                    txid: txCode,
+                    amount: cleanAmount
+                  });
+                }
+              }).catch(finishErr);
+            }
+          } catch (execErr) {
+            finishErr(execErr);
+          }
+        });
       },
 
       refreshUserCollateralFromDb: async function(username) {
