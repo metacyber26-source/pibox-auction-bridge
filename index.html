@@ -1143,6 +1143,51 @@
       recoverPayment().catch(() => {});
     }
 
+    window.__piPaymentScopeGranted = window.__piPaymentScopeGranted || false;
+
+    async function ensurePiPaymentsScope(piInstance, fallbackUser = '', fallbackRole = 'buyer', fallbackAmount = 35, forceAuth = false) {
+      const sdk = piInstance || ensurePiSdkReady();
+      if (!sdk || typeof sdk.authenticate !== 'function') {
+        throw new Error('Pi SDK tidak tersedia. Buka aplikasi melalui Pi Browser.');
+      }
+
+      if (window.__piPaymentScopeGranted && !forceAuth) {
+        return {
+          username: normalizeIdentityHandle(
+            fallbackUser ||
+            (window.authenticatedPiUser && window.authenticatedPiUser.username) ||
+            (window.SessionGuard && typeof window.SessionGuard.readSession === 'function' ? window.SessionGuard.readSession() : '')
+          ),
+          scopeGranted: true
+        };
+      }
+
+      const authPromise = sdk.authenticate(['username', 'payments'], (incompletePayment) => {
+        handleIncompletePiPayment(incompletePayment, fallbackUser, fallbackRole, fallbackAmount);
+      });
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Waktu otorisasi Pi SDK habis. Silakan coba lagi.')), 12000)
+      );
+
+      const authRes = await Promise.race([authPromise, timeoutPromise]);
+      const scopes = Array.isArray(authRes && authRes.scopes) ? authRes.scopes.map((s) => String(s).toLowerCase()) : [];
+      const sdkUsername = authRes && authRes.user && authRes.user.username
+        ? normalizeIdentityHandle(authRes.user.username)
+        : normalizeIdentityHandle(fallbackUser);
+
+      if (!sdkUsername) {
+        throw new Error('Autentikasi Pi SDK gagal: Username tidak ditemukan.');
+      }
+
+      if (scopes.length > 0 && !scopes.includes('payments')) {
+        throw new Error('Izin scope "payments" belum diberikan pada Pi Browser.');
+      }
+
+      window.__piPaymentScopeGranted = true;
+      SessionGuard.applySessionState(sdkUsername, false);
+      return { username: sdkUsername, scopeGranted: true };
+    }
+
     async function authenticatePiUser(isAuto = false) {
       if (typeof isAuthenticating !== 'undefined' && isAuthenticating) return;
       isAuthenticating = true;
@@ -1158,29 +1203,20 @@
         const piInstance = ensurePiSdkReady();
         if (piInstance && typeof piInstance.authenticate === 'function') {
           try {
-            const authPromise = piInstance.authenticate(['username', 'payments'], (incompletePayment) => {
-              handleIncompletePiPayment(incompletePayment, cachedSessionUser, 'buyer', 35);
-            });
-            const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Pi SDK authentication timeout')), isAuto ? 2500 : 10000)
-            );
-            const authRes = await Promise.race([authPromise, timeoutPromise]);
-            const sdkUsername = authRes && authRes.user && authRes.user.username
-              ? normalizeIdentityHandle(authRes.user.username)
-              : '';
-            if (sdkUsername) {
-              finalizeLoginSession(sdkUsername);
+            const authSession = await ensurePiPaymentsScope(piInstance, cachedSessionUser, 'buyer', 35, !isAuto);
+            if (authSession && authSession.username) {
+              finalizeLoginSession(authSession.username);
               return;
             }
           } catch (_) {
-            if (cachedSessionUser) {
+            if (cachedSessionUser && isAuto) {
               finalizeLoginSession(cachedSessionUser);
               return;
             }
             if (isAuto) return;
           }
         }
-        if (cachedSessionUser) {
+        if (cachedSessionUser && isAuto) {
           finalizeLoginSession(cachedSessionUser);
           return;
         }
@@ -1191,6 +1227,7 @@
         isAuthenticating = false;
       }
     }
+
 
     document.addEventListener('DOMContentLoaded', () => {
       const persistedUser = SessionGuard.readSession();
