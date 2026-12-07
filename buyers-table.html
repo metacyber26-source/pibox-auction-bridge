@@ -7,14 +7,20 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://sdk.minepi.com/pi-sdk.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    .custom-scrollbar::-webkit-scrollbar { height: 8px; width: 8px; }
+    .custom-scrollbar::-webkit-scrollbar-track { background: #030712; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #374151; border-radius: 9999px; }
+  </style>
 </head>
 <body class="bg-gray-950 text-gray-100 flex flex-col items-center justify-start min-h-screen p-3">
 
-  <div class="w-full max-w-7xl bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-4 shadow-2xl">
-    <!-- HEADER & TOMBOL RATA KANAN -->
+  <div class="w-full max-w-7xl bg-gray-900 border border-gray-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl">
+    <!-- HEADER & TOMBOL -->
     <div class="flex flex-wrap justify-between items-center gap-3 border-b border-gray-800 pb-3">
       <div>
-        <h2 class="text-sm font-bold text-yellow-400">Tabel Daftar Peserta & Rincian Jaminan (Saldo Awal - Potongan - Saldo Akhir)</h2>
+        <h2 class="text-sm font-bold text-yellow-400">Tabel Daftar Peserta &amp; Rincian Jaminan (Saldo Awal - Potongan - Saldo Akhir)</h2>
         <p class="text-[10px] text-gray-400">Monitoring Jaminan On-Chain &bull; Klik &#9664; / &#9654; pada header kolom untuk menukar posisi kolom</p>
       </div>
 
@@ -22,17 +28,16 @@
         <span id="activePiUserBadge" class="text-[10px] font-mono bg-gray-950 border border-gray-700 text-yellow-400 px-2.5 py-1.5 rounded-xl">
           User: Memuat...
         </span>
-        <button type="button" onclick="copyReportLinkToClipboard(this)" class="bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 font-bold text-[11px] px-3 py-1.5 rounded-xl transition cursor-pointer">
+        <button type="button" id="btnCopyReportLink" onclick="copyReportLinkToClipboard(this)" class="bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 font-bold text-[11px] px-3 py-1.5 rounded-xl transition cursor-pointer">
           Salin Link
         </button>
-        <button type="button" onclick="downloadFinancialReportPDF(this)" class="bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 font-bold text-[11px] px-3 py-1.5 rounded-xl transition cursor-pointer">
+        <button type="button" id="btnDownloadReportPdf" onclick="downloadFinancialReportPDF(this)" class="bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 font-bold text-[11px] px-3 py-1.5 rounded-xl transition cursor-pointer">
           Download PDF
         </button>
-
-        <button type="button" onclick="resetBuyersColumnOrder()" class="bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 font-bold text-[11px] px-3 py-1.5 rounded-xl transition cursor-pointer">
+        <button type="button" id="btnResetColumns" onclick="resetBuyersColumnOrder()" class="bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 font-bold text-[11px] px-3 py-1.5 rounded-xl transition cursor-pointer">
           Reset Kolom
         </button>
-        <button type="button" onclick="fetchBuyersList()" class="bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 border border-yellow-500/40 font-bold text-[11px] px-3 py-1.5 rounded-xl transition cursor-pointer">
+        <button type="button" id="btnRefreshBuyers" onclick="fetchBuyersList(true)" class="bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 border border-yellow-500/40 font-bold text-[11px] px-3 py-1.5 rounded-xl transition cursor-pointer">
           Segarkan
         </button>
         <a href="index.html" class="bg-gray-950 hover:bg-gray-800 border border-gray-700 text-gray-200 font-bold text-[11px] px-3.5 py-1.5 rounded-xl transition">
@@ -41,16 +46,21 @@
       </div>
     </div>
 
-    <!-- PANEL INFO RUMUS PEMBUKUAN -->
-    <div class="bg-gray-950/90 border border-gray-800 rounded-xl p-3 flex flex-wrap justify-between items-center gap-2 text-[11px]">
+    <!-- RINGKASAN KAS & RUMUS PEMBUKUAN -->
+    <div class="bg-gray-950/90 border border-gray-800 rounded-xl p-3 flex flex-wrap justify-between items-center gap-3 text-[11px]">
       <div class="text-gray-300 space-y-0.5">
         <div>
           <span class="font-bold text-emerald-400">Rumus Sesi Lelang:</span>
-          <span>Potongan Seller = <strong>1 Pi + (0.2 Pi &times; Aset Dirilis)</strong> &bull; Potongan Buyer = <strong>1 Pi + (0.2 Pi &times; Aset Penawaran Ke-1)</strong> (Penawaran ke-2 dst gratis).</span>
+          <span>Jaminan = <strong>35 Pi / Peran</strong> (<strong>70 Pi</strong> Peran Ganda) &bull; Potongan Seller = <strong>1 Pi + (0.2 Pi &times; Aset Dirilis)</strong> &bull; Potongan Buyer = <strong>1 Pi + (0.2 Pi &times; Aset Penawaran Ke-1)</strong>.</span>
         </div>
         <div class="text-gray-400 text-[10px]">
-          Pengembalian Jaminan = <strong>Saldo Akhir Seller + Saldo Akhir Buyer</strong> (Akses eksklusif Bendahara &amp; Owner).
+          Pengembalian Jaminan = <strong>Saldo Akhir Seller + Saldo Akhir Buyer</strong> &bull; Sisa saldo yang belum dikembalikan memerlukan top-up kekurangan hingga 35 Pi per peran untuk sesi berikutnya.
         </div>
+      </div>
+      <div id="ledgerTotalsSummary" class="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+        <span class="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-800 text-amber-300">Awal: 0.00 Pi</span>
+        <span class="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-800 text-rose-300">Potongan: 0.00 Pi</span>
+        <span class="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-800 text-purple-300">Siap Kembali: 0.00 Pi</span>
       </div>
     </div>
 
@@ -65,15 +75,15 @@
         </div>
       </div>
 
-      <div class="border border-gray-800 rounded-xl overflow-x-auto overflow-y-auto max-h-[70vh] min-h-[260px] custom-scrollbar">
-        <table class="w-full text-left text-[11px] text-gray-300 min-w-[1320px] border-collapse">
-            <thead id="buyersTableHead" class="bg-gray-950 text-gray-400 uppercase text-[9px] border-b border-gray-800 sticky top-0 z-30 shadow-md">
-            </thead>
-            <tbody id="buyersTableBody" class="divide-y divide-gray-800/80">
-              <tr><td colspan="14" class="text-center py-10 text-gray-500 animate-pulse">Memuat data peserta...</td></tr>
-            </tbody>
-          </table>
-        </div>
+      <!-- TABEL UTAMA (SELALU TAMPIL & RESPONSIF) -->
+      <div id="buyersTableWrapper" class="block w-full border border-gray-800 rounded-xl overflow-x-auto overflow-y-auto max-h-[68vh] min-h-[280px] bg-gray-950/60 custom-scrollbar">
+        <table id="buyersMainTable" class="w-full text-left text-[11px] text-gray-300 min-w-[1320px] border-collapse">
+          <thead id="buyersTableHead" class="bg-gray-950 text-gray-400 uppercase text-[9px] border-b border-gray-800 sticky top-0 z-30 shadow-md">
+          </thead>
+          <tbody id="buyersTableBody" class="divide-y divide-gray-800/80">
+            <tr><td colspan="14" class="text-center py-10 text-gray-400">Memuat data peserta...</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </div>
@@ -137,16 +147,16 @@
   <script>
     const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
-    const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    const supabaseClient = (window.supabase && typeof window.supabase.createClient === "function")
+      ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+      : null;
 
     const IS_TESTNET = true;
     const COLLATERAL_AMOUNT_PI = 35;
     const REGISTRATION_FEE_PI = 1;
     const SERVER_FEE_PER_ASSET_PI = 0.2;
 
-    // Otoritas penuh admin status & manajemen tabel
     const ADMIN_USERNAMES = ["Ful21", "s9t9munah"];
-    // Otoritas eksklusif Pengembalian Jaminan & Reset Saldo (Owner "Ful21" & Bendahara "SIREP74")
     const TREASURY_AND_OWNER_USERNAMES = ["Ful21", "SIREP74"];
 
     const BUYERS_COL_STORAGE_KEY = "pibox_buyers_table_col_order_v3";
@@ -212,6 +222,7 @@
     let authenticatedPiUser = null;
     let fetchSequenceId = 0;
     let pendingTreasuryRefundTarget = null;
+    let treasuryRefundInFlight = false;
 
     function ensurePiSdkReady() {
       try {
@@ -265,12 +276,12 @@
     const _BuyersAccessGuardian = {
       verifyAdminAction(username) {
         if (!username) return false;
-        const clean = username.trim().replace(/^@+/, "").toLowerCase();
+        const clean = String(username).trim().replace(/^@+/, "").toLowerCase();
         return ADMIN_USERNAMES.some(admin => admin.toLowerCase() === clean);
       },
       verifyTreasuryOrOwner(username) {
         if (!username) return false;
-        const clean = username.trim().replace(/^@+/, "").toLowerCase();
+        const clean = String(username).trim().replace(/^@+/, "").toLowerCase();
         return TREASURY_AND_OWNER_USERNAMES.some(authUser => authUser.toLowerCase() === clean);
       },
       enforceAdminAccess(username) {
@@ -298,19 +309,7 @@
       return "Belum Ditentukan";
     }
 
-    function updateUserBadge() {
-      const badge = document.getElementById("activePiUserBadge");
-      if (badge) {
-        badge.textContent = authenticatedPiUser?.username
-          ? `User: @${authenticatedPiUser.username}`
-          : "User: Belum Login Pi";
-      }
-    }
-
-    document.addEventListener("DOMContentLoaded", async () => {
-      ensurePiSdkReady();
-      loadBuyersColumnOrder();
-
+    function resolveAuthenticatedUser() {
       const urlParams = new URLSearchParams(window.location.search);
       const queryUser = (urlParams.get("user") || "").trim().replace(/^@+/, "");
       let sessionObjUser = "";
@@ -322,15 +321,30 @@
         }
       } catch (_) {}
 
-      const savedAccounts = JSON.parse(localStorage.getItem("pibox_saved_verified_accounts") || "[]");
+      let savedAccounts = [];
+      try {
+        savedAccounts = JSON.parse(localStorage.getItem("pibox_saved_verified_accounts") || "[]");
+      } catch (_) {}
+
       const activeSessionUser = (localStorage.getItem("pibox_active_pi_username") || "").trim().replace(/^@+/, "");
+      const firstSaved = Array.isArray(savedAccounts) && savedAccounts[0] && savedAccounts[0].username
+        ? String(savedAccounts[0].username).trim().replace(/^@+/, "")
+        : "";
 
-      const resolvedUsername = queryUser || sessionObjUser || activeSessionUser || (savedAccounts[0]?.username || "");
+      const resolvedUsername = queryUser || sessionObjUser || activeSessionUser || firstSaved;
       authenticatedPiUser = resolvedUsername ? { username: resolvedUsername } : null;
-
       updateUserBadge();
-      await fetchBuyersList();
-    });
+      return authenticatedPiUser;
+    }
+
+    function updateUserBadge() {
+      const badge = document.getElementById("activePiUserBadge");
+      if (badge) {
+        badge.textContent = authenticatedPiUser?.username
+          ? `User: @${authenticatedPiUser.username}`
+          : "User: Belum Login Pi";
+      }
+    }
 
     const _BuyersTableSyncGuardian = {
       channel: null,
@@ -341,10 +355,6 @@
 
       toExact(v) {
         return PiLedgerMath.fromMicro(PiLedgerMath.toMicro(v));
-      },
-
-      addExact(a, b) {
-        return PiLedgerMath.add(a, b);
       },
 
       parseTimestampMs(val) {
@@ -394,7 +404,6 @@
         const cleanHandle = (username || "").toString().trim().replace(/^@+/, "").toLowerCase();
         const sessionKey = this.getActiveSessionKey();
 
-        // 1. Hitung aset yang dirilis seller pada sesi lelang ini
         let releasedAssetIds = new Set();
         try {
           const feeMap = this.readLocalMap("pibox_seller_server_fees_v1");
@@ -416,7 +425,6 @@
           });
         }
 
-        // 2. Hitung aset unik penawaran ke-1 buyer pada sesi lelang ini (penawaran ke-2 dst gratis)
         let firstBidAssetIds = new Set();
         try {
           const bidMap = this.readLocalMap("pibox_session_asset_bid_map_v1");
@@ -469,9 +477,9 @@
             this.parseTimestampMs(cc.updated_at || cc.ts)
           );
 
-          const isExplicitZeroReset = Boolean(c2.isReset || c2.isRefunded || localUpdatedMs > dbUpdatedMs);
+          const isRefundedOrReset = Boolean(c2.isReset || c2.isRefunded || localUpdatedMs > dbUpdatedMs);
 
-          const rawSellerInitial = isExplicitZeroReset
+          const rawSellerInitial = isRefundedOrReset
             ? this.toExact(c2.seller_initial_balance ?? c2.seller_deposit_balance ?? rawRow.seller_initial_balance ?? rawRow.seller_deposit_balance ?? 0)
             : Math.max(
                 this.toExact(rawRow.seller_initial_balance ?? rawRow.seller_deposit_balance ?? 0),
@@ -480,7 +488,7 @@
                 this.toExact(cc.seller_initial_balance ?? cc.seller_deposit_balance ?? 0)
               );
 
-          const rawBuyerInitial = isExplicitZeroReset
+          const rawBuyerInitial = isRefundedOrReset
             ? this.toExact(c2.buyer_initial_balance ?? c2.buyer_deposit_balance ?? rawRow.buyer_initial_balance ?? rawRow.buyer_deposit_balance ?? 0)
             : Math.max(
                 this.toExact(rawRow.buyer_initial_balance ?? rawRow.buyer_deposit_balance ?? 0),
@@ -499,11 +507,11 @@
             ? PiLedgerMath.add(REGISTRATION_FEE_PI, PiLedgerMath.mul(SERVER_FEE_PER_ASSET_PI, metrics.firstBidAssetsCount))
             : 0;
 
-          const sellerDeduction = isExplicitZeroReset && rawSellerInitial === 0
+          const sellerDeduction = isRefundedOrReset && rawSellerInitial === 0
             ? 0
             : Math.max(this.toExact(rawRow.seller_deduction_fee ?? c2.seller_deduction_fee ?? 0), computedSellerDeduction);
 
-          const buyerDeduction = isExplicitZeroReset && rawBuyerInitial === 0
+          const buyerDeduction = isRefundedOrReset && rawBuyerInitial === 0
             ? 0
             : Math.max(this.toExact(rawRow.buyer_deduction_fee ?? c2.buyer_deduction_fee ?? 0), computedBuyerDeduction);
 
@@ -514,7 +522,6 @@
           const sellerTopUpNeeded = rawSellerInitial > 0 ? PiLedgerMath.sub(COLLATERAL_AMOUNT_PI, sellerFinal) : 0;
           const buyerTopUpNeeded = rawBuyerInitial > 0 ? PiLedgerMath.sub(COLLATERAL_AMOUNT_PI, buyerFinal) : 0;
           const totalTopUpNeeded = PiLedgerMath.add(sellerTopUpNeeded, buyerTopUpNeeded);
-          const hasUnrefundedRemainder = totalFinalRefundable > 0 && !isRefundedOrReset;
 
           const walletVal = (
             rawRow.wallet_address ||
@@ -554,15 +561,13 @@
             seller_topup_needed: sellerTopUpNeeded,
             buyer_topup_needed: buyerTopUpNeeded,
             total_topup_needed: totalTopUpNeeded,
-            carryover_next_session: hasUnrefundedRemainder,
+            carryover_next_session: totalFinalRefundable > 0 && !isRefundedOrReset,
             released_assets_count: metrics.releasedAssetsCount,
             first_bid_assets_count: metrics.firstBidAssetsCount,
             status: effectiveStatus,
             wallet_address: walletVal
           });
         };
-
-          
 
         (dbRows || []).forEach(row => {
           const uname = (row.username || "").toString().trim().replace(/^@+/, "");
@@ -586,16 +591,17 @@
 
       initLiveSync() {
         window.addEventListener("storage", () => {
+          resolveAuthenticatedUser();
           buyersList = this.mergeWithLocalLedger(buyersList);
           renderBuyersTable();
-          fetchBuyersList();
+          fetchBuyersList(false);
         });
 
         try {
           if (typeof BroadcastChannel !== "undefined") {
             ["pibox_collateral_claim_channel", "pibox_collateral_unified_sync_v1", "pibox_global_state_sync_v1", "pibox_asset_bid_report_sync_v1"].forEach(ch => {
               const bc = new BroadcastChannel(ch);
-              bc.onmessage = () => fetchBuyersList();
+              bc.onmessage = () => fetchBuyersList(false);
             });
           }
         } catch (_) {}
@@ -603,26 +609,38 @@
         if (supabaseClient) {
           try {
             this.channel = supabaseClient
-              .channel("buyers-table-live-sync-v3")
-              .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => fetchBuyersList())
-              .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => fetchBuyersList())
-              .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => fetchBuyersList())
+              .channel("buyers-table-live-sync-v4")
+              .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => fetchBuyersList(false))
+              .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => fetchBuyersList(false))
+              .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => fetchBuyersList(false))
               .subscribe();
           } catch (_) {}
         }
       }
     };
 
-    _BuyersTableSyncGuardian.initLiveSync();
-
-    async function fetchBuyersList() {
+    async function fetchBuyersList(showFeedbackOnBtn = false) {
       const currentReqId = ++fetchSequenceId;
-      const localMerged = _BuyersTableSyncGuardian.mergeWithLocalLedger(buyersList);
-      if (localMerged.length > 0) {
-        buyersList = localMerged;
-        renderBuyersTable();
+      const refreshBtn = document.getElementById("btnRefreshBuyers");
+      const origRefreshText = refreshBtn ? refreshBtn.innerText : "Segarkan";
+
+      if (showFeedbackOnBtn && refreshBtn) {
+        refreshBtn.disabled = true;
+        refreshBtn.innerText = "Menyegarkan...";
       }
-      if (!supabaseClient) return;
+
+      const localMerged = _BuyersTableSyncGuardian.mergeWithLocalLedger(buyersList);
+      buyersList = localMerged;
+      renderBuyersTable();
+
+      if (!supabaseClient) {
+        if (refreshBtn) {
+          refreshBtn.disabled = false;
+          refreshBtn.innerText = origRefreshText;
+        }
+        return;
+      }
+
       try {
         const [buyersRes, auctionsRes, scheduleRes] = await Promise.all([
           supabaseClient.from("buyers").select("*").order("username", { ascending: true }),
@@ -643,7 +661,13 @@
         buyersList = _BuyersTableSyncGuardian.mergeWithLocalLedger(buyersRes.data || []);
         renderBuyersTable();
       } catch (err) {
-        console.error("Failed to load buyers list:", err.message);
+        console.error("Failed to load buyers list:", err && err.message ? err.message : err);
+        renderBuyersTable();
+      } finally {
+        if (refreshBtn) {
+          refreshBtn.disabled = false;
+          refreshBtn.innerText = origRefreshText;
+        }
       }
     }
 
@@ -654,6 +678,34 @@
         .replace(/'/g, "&#39;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
+    }
+
+    function updateLedgerTotalsSummary(list) {
+      const box = document.getElementById("ledgerTotalsSummary");
+      if (!box) return;
+
+      let sumInitial = 0;
+      let sumDeduction = 0;
+      let sumRefundable = 0;
+
+      (list || []).forEach((b) => {
+        const sInit = _BuyersTableSyncGuardian.toExact(b.seller_initial_balance ?? 0);
+        const sDed = _BuyersTableSyncGuardian.toExact(b.seller_deduction_fee ?? 0);
+        const sFin = _BuyersTableSyncGuardian.toExact(b.seller_deposit_balance ?? 0);
+        const bInit = _BuyersTableSyncGuardian.toExact(b.buyer_initial_balance ?? 0);
+        const bDed = _BuyersTableSyncGuardian.toExact(b.buyer_deduction_fee ?? 0);
+        const bFin = _BuyersTableSyncGuardian.toExact(b.buyer_deposit_balance ?? 0);
+
+        sumInitial = PiLedgerMath.add(sumInitial, PiLedgerMath.add(sInit, bInit));
+        sumDeduction = PiLedgerMath.add(sumDeduction, PiLedgerMath.add(sDed, bDed));
+        sumRefundable = PiLedgerMath.add(sumRefundable, PiLedgerMath.add(sFin, bFin));
+      });
+
+      box.innerHTML = `
+        <span class="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-800 text-amber-300">Awal: ${sumInitial.toFixed(2)} Pi</span>
+        <span class="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-800 text-rose-300">Potongan: ${sumDeduction.toFixed(2)} Pi</span>
+        <span class="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-800 text-purple-300">Siap Kembali: ${sumRefundable.toFixed(2)} Pi</span>
+      `;
     }
 
     function renderBuyersTableHeader() {
@@ -695,6 +747,8 @@
 
     function renderBuyersTable() {
       renderBuyersTableHeader();
+      updateLedgerTotalsSummary(buyersList);
+
       const tbody = document.getElementById("buyersTableBody");
       const batchContainer = document.getElementById("adminDeleteBatchContainer");
       const searchInput = document.getElementById("searchBuyerInput");
@@ -706,8 +760,8 @@
       const isAdmin = _BuyersAccessGuardian.verifyAdminAction(currentUsr);
       const isTreasuryOrOwner = _BuyersAccessGuardian.verifyTreasuryOrOwner(currentUsr);
 
-      if (isAdmin && batchContainer) {
-        batchContainer.classList.remove("hidden");
+      if (batchContainer) {
+        batchContainer.classList.toggle("hidden", !isAdmin);
       }
 
       const filtered = buyersList.filter(b =>
@@ -716,7 +770,7 @@
       );
 
       if (filtered.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="${buyerColumnOrder.length + 2}" class="text-center py-8 text-gray-500">Tidak ada data peserta ditemukan.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${buyerColumnOrder.length + 2}" class="text-center py-8 text-gray-400">Tidak ada data peserta ditemukan.</td></tr>`;
         return;
       }
 
@@ -732,15 +786,14 @@
         const buyerDeduction = _BuyersTableSyncGuardian.toExact(b.buyer_deduction_fee ?? 0);
         const buyerFinal = _BuyersTableSyncGuardian.toExact(b.buyer_deposit_balance ?? 0);
 
-        // Pengembalian Jaminan = Saldo Akhir Seller + Saldo Akhir Buyer
         const totalRefundable = PiLedgerMath.add(sellerFinal, buyerFinal);
+        const topUpNeeded = _BuyersTableSyncGuardian.toExact(b.total_topup_needed ?? 0);
 
         const status = (b.status || "pending").toLowerCase();
         const roleLabel = resolveRoleLabel(sellerInitial > 0 || sellerFinal > 0, buyerInitial > 0 || buyerFinal > 0, b.role);
         const walletAddress = (b.wallet_address || b.wallet || "-").toString();
         const safeWalletAttr = escapeHtmlAttr(walletAddress);
 
-        const topUpNeeded = _BuyersTableSyncGuardian.toExact(b.total_topup_needed ?? 0);
         const isActive = status === "approved" || status === "aktif" || status === "active";
         const statusBadge = isActive
           ? `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">AKTIF</span>`
@@ -748,7 +801,6 @@
             ? `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40" title="Perlu tambah ${topUpNeeded.toFixed(2)} Pi untuk genap 35 Pi">KURANG ${topUpNeeded.toFixed(2)} Pi</span>`
             : `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">PENDING</span>`;
 
-        // Kolom Pengembalian Jaminan: Menampilkan (Saldo Akhir Seller + Saldo Akhir Buyer) & dapat diklik khusus Bendahara / Owner
         let refundCellHtml = `<span class="font-mono font-bold text-gray-400">${totalRefundable.toFixed(2)} Pi</span>`;
         if (totalRefundable > 0) {
           if (isTreasuryOrOwner) {
@@ -766,12 +818,10 @@
           }
         }
 
-        // Kolom Reset Saldo: Eksklusif Bendahara & Owner
         const resetBalanceCellHtml = isTreasuryOrOwner
           ? `<button type="button" data-username="${safeUsernameAttr}" onclick="resetCollateralBalanceByTreasury(this.dataset.username)" class="bg-rose-700 hover:bg-rose-600 text-white font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap shadow">Reset Saldo</button>`
           : `<span class="text-gray-600 text-[10px]">Terkunci</span>`;
 
-        // Kolom Aksi Admin: Ubah status Aktif / Pending secara manual
         let actionButtons = `<span class="text-gray-600 text-[10px]">Terkunci</span>`;
         if (isAdmin) {
           const nextStatus = isActive ? "pending" : "approved";
@@ -935,8 +985,6 @@
         toggleBtn.innerText = "Edit Manual";
       }
     }
-
-    let treasuryRefundInFlight = false;
 
     function isValidPiWalletAddress(addr) {
       const clean = (addr || "").toString().trim();
@@ -1122,10 +1170,10 @@
         } catch (_) {}
 
         closeTreasuryRefundModal();
-        await fetchBuyersList();
+        await fetchBuyersList(false);
         alert(`Pengembalian jaminan sebesar ${exactAmount.toFixed(2)} Pi ke @${username} (${targetWallet}) berhasil diproses (Ref: ${txResult.txid}).`);
       } catch (err) {
-        feedbackEl.innerText = err.message || "Gagal memproses pengembalian jaminan.";
+        feedbackEl.innerText = err && err.message ? err.message : "Gagal memproses pengembalian jaminan.";
         feedbackEl.classList.remove("hidden");
       } finally {
         treasuryRefundInFlight = false;
@@ -1237,7 +1285,7 @@
 
       try {
         if (!Array.isArray(buyersList) || buyersList.length === 0) {
-          await fetchBuyersList();
+          await fetchBuyersList(false);
         }
 
         const JsPdfCtor = await loadJsPdfForReport();
@@ -1369,21 +1417,6 @@
       }
     }
 
-    window.copyReportLinkToClipboard = copyReportLinkToClipboard;
-    window.downloadFinancialReportPDF = downloadFinancialReportPDF;
-
-
-      } catch (err) {
-        feedbackEl.innerText = err.message || "Gagal memproses pengembalian jaminan.";
-        feedbackEl.classList.remove("hidden");
-      } finally {
-        if (confirmBtn) {
-          confirmBtn.disabled = false;
-          confirmBtn.innerText = "Kirim via Pi SDK";
-        }
-      }
-    }
-
     // =========================================================================
     // RESET SALDO BERSIH (KHUSUS BENDAHARA & OWNER)
     // =========================================================================
@@ -1397,8 +1430,6 @@
         if (!confirm(`Reset Saldo & bersihkan seluruh data jaminan untuk @${cleanUser}?`)) return;
 
         const keyLower = cleanUser.toLowerCase();
-
-        // Bersihkan seluruh cache lokal & jejak sesi pengguna tersebut
         _BuyersTableSyncGuardian.removeLocalRecord(keyLower);
 
         try {
@@ -1436,10 +1467,10 @@
           }
         } catch (_) {}
 
-        await fetchBuyersList();
+        await fetchBuyersList(false);
         alert(`Data dan saldo jaminan @${cleanUser} telah bersih total.`);
       } catch (err) {
-        alert(err.message);
+        alert(err && err.message ? err.message : "Gagal mereset saldo.");
       }
     }
 
@@ -1473,9 +1504,9 @@
           ts: Date.now()
         });
 
-        await fetchBuyersList();
+        await fetchBuyersList(false);
       } catch (err) {
-        alert("Gagal memperbarui status: " + err.message);
+        alert("Gagal memperbarui status: " + (err && err.message ? err.message : err));
       }
     }
 
@@ -1494,9 +1525,9 @@
         _BuyersTableSyncGuardian.removeLocalRecord(cleanUser.toLowerCase());
         buyersList = buyersList.filter(b => (b.username || "").toLowerCase() !== cleanUser.toLowerCase());
         renderBuyersTable();
-        await fetchBuyersList();
+        await fetchBuyersList(false);
       } catch (err) {
-        alert("Gagal menghapus peserta: " + err.message);
+        alert("Gagal menghapus peserta: " + (err && err.message ? err.message : err));
       }
     }
 
@@ -1521,10 +1552,32 @@
         }
 
         renderBuyersTable();
-        await fetchBuyersList();
+        await fetchBuyersList(false);
       } catch (err) {
-        alert("Gagal menghapus data: " + err.message);
+        alert("Gagal menghapus data: " + (err && err.message ? err.message : err));
       }
+    }
+
+    function bootBuyersPage() {
+      ensurePiSdkReady();
+      loadBuyersColumnOrder();
+      resolveAuthenticatedUser();
+      renderBuyersTable();
+      _BuyersTableSyncGuardian.initLiveSync();
+      fetchBuyersList(false);
+
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get("report_export") === "pdf") {
+        setTimeout(() => {
+          downloadFinancialReportPDF(document.getElementById("btnDownloadReportPdf"));
+        }, 600);
+      }
+    }
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", bootBuyersPage, { once: true });
+    } else {
+      bootBuyersPage();
     }
   </script>
 </body>
