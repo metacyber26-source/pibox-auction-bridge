@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NFT AUCTION EVENT REQUEST — NFT-GM TO ICP2E-G</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+  <script>
+    (function() {
+      window.addEventListener('contextmenu', e => e.preventDefault());
+      window.addEventListener('keydown', e => {
+        if (e.keyCode === 123 || (e.ctrlKey && e.shiftKey && (e.keyCode === 73 || e.keyCode === 74)) || (e.ctrlKey && e.keyCode === 85)) {
+          e.preventDefault();
+          return false;
+        }
+      });
+    })();
+
+    const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
+
+    let supabaseClient = null;
+    try {
+      if (window.supabase) {
+        supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+      }
+    } catch (err) {
+      console.error("[SupabaseInit] Failed to initialize client:", err);
+    }
+
+    const RequestSecureShield = {
+      sanitizeHTML(value) {
+        if (value === null || value === undefined) return '';
+        return String(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;');
+      },
+      normalizeHandle(raw) {
+        return String(raw || '').trim().replace(/^@+/, '');
+      },
+      formatPiValue(val) {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return '0.00';
+        return num.toFixed(2);
+      }
+    };
+
+    const RequestSessionBridge = {
+      storageKey: 'pibox_active_session_v1',
+      channelName: 'pibox_auth_session_sync',
+
+      readActiveUser() {
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const queryUser = RequestSecureShield.normalizeHandle(params.get('user') || '');
+          if (queryUser) {
+            this.writeActiveUser(queryUser);
+            return queryUser;
+          }
+          const raw = localStorage.getItem(this.storageKey) || sessionStorage.getItem(this.storageKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            const clean = RequestSecureShield.normalizeHandle(parsed?.username || '');
+            if (clean) return clean;
+          }
+          return RequestSecureShield.normalizeHandle(localStorage.getItem('pibox_active_pi_username') || '');
+        } catch (_) {
+          return '';
+        }
+      },
+
+      writeActiveUser(username) {
+        const clean = RequestSecureShield.normalizeHandle(username);
+        if (!clean) return;
+        const payload = JSON.stringify({ username: clean, updatedAt: Date.now() });
+        try { localStorage.setItem(this.storageKey, payload); } catch (_) {}
+        try { sessionStorage.setItem(this.storageKey, payload); } catch (_) {}
+        try { localStorage.setItem('pibox_active_pi_username', clean); } catch (_) {}
+      }
+    };
+
+    let cachedAuctionAssets = [];
+
+    function generateDefaultLetterNumber() {
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const dd = String(now.getDate()).padStart(2, '0');
+      const seq = String(Math.floor(100 + Math.random() * 900));
+      return `REQ/NFT-GM-ICP2E/${yyyy}/${mm}${dd}/${seq}`;
+    }
+
+    function getFormattedLetterDate() {
+      const now = new Date();
+      return now.toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: '2-digit'
+      });
+    }
+
+    function collectProposalData() {
+      const letterNumber = (document.getElementById('letterNumberInput')?.value || '').trim() || generateDefaultLetterNumber();
+      const letterDate = (document.getElementById('letterDateInput')?.value || '').trim() || getFormattedLetterDate();
+      const attachmentText = (document.getElementById('attachmentInput')?.value || '').trim() || '1 Set (NFT Metadata & On-Chain Proof)';
+      const recipientName = (document.getElementById('recipientNameInput')?.value || '').trim() || 'Bapak Fornasky (Founder ICP2E-G)';
+      const applicantRole = (document.getElementById('applicantRoleInput')?.value || '').trim() || 'Ketua NFT-GM';
+      const applicantHandle = RequestSecureShield.normalizeHandle(document.getElementById('applicantHandleInput')?.value || '');
+
+      const assetTitle = (document.getElementById('assetTitleInput')?.value || '').trim() || 'Untitled NFT Asset';
+      const assetHash = (document.getElementById('assetHashInput')?.value || '').trim() || 'Pending On-Chain Hash';
+      const onChainTime = (document.getElementById('onChainTimeInput')?.value || '').trim() || new Date().toISOString();
+      const startingPrice = (document.getElementById('startingPriceInput')?.value || '').trim() || '0.00 Pi';
+      const creatorName = (document.getElementById('creatorNameInput')?.value || '').trim() || '-';
+      const sellerName = (document.getElementById('sellerNameInput')?.value || '').trim() || '-';
+
+      return {
+        letterNumber,
+        letterDate,
+        attachmentText,
+        recipientName,
+        applicantRole,
+        applicantHandle,
+        assetTitle,
+        assetHash,
+        onChainTime,
+        startingPrice,
+        creatorName,
+        sellerName
+      };
+    }
+
+    function buildEnglishLetterParagraphs(data) {
+      const senderLabel = data.applicantHandle
+        ? `${data.applicantRole} (@${data.applicantHandle})`
+        : data.applicantRole;
+
+      return [
+        `Dear ${data.recipientName},`,
+        `May peace, blessings, and well-being be upon you and all members of ICP2E-G. With reference to the subject above, we respectfully submit this formal proposal from ${senderLabel} (NFT Global Market / NFT-GM) requesting approval and coordination to organize an official NFT Asset Auction Event.`,
+        `Through the submission of this verified on-chain asset record, we kindly request ${data.recipientName}'s review, endorsement, and operational support to schedule the auction session, establish the opening reserve price, verify asset provenance, and issue the official auction authorization for the asset detailed below.`,
+        `We sincerely appreciate your time, guidance, and cooperation in advancing transparent and verifiable digital asset auctions across our ecosystem.`
+      ];
+    }
+
+    function renderLetterPreview() {
+      const data = collectProposalData();
+      const previewEl = document.getElementById('englishLetterPreview');
+      if (!previewEl) return;
+
+      const paragraphs = buildEnglishLetterParagraphs(data);
+      const formattedPrice = /pi/i.test(data.startingPrice)
+        ? data.startingPrice
+        : `${RequestSecureShield.formatPiValue(data.startingPrice)} Pi`;
+
+      previewEl.innerHTML = `
+        <div class="border-b border-gray-700 pb-3 mb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[11px] font-mono">
+          <div>
+            <p class="text-yellow-400 font-bold">Ref No: ${RequestSecureShield.sanitizeHTML(data.letterNumber)}</p>
+            <p class="text-gray-400">Date: ${RequestSecureShield.sanitizeHTML(data.letterDate)}</p>
+          </div>
+          <div class="sm:text-right">
+            <p class="text-emerald-400 font-bold">Attachment: ${RequestSecureShield.sanitizeHTML(data.attachmentText)}</p>
+          </div>
+        </div>
+
+        <div class="mb-3 text-xs space-y-0.5">
+          <p class="text-gray-400 text-[10px] uppercase font-bold tracking-wider">To:</p>
+          <p class="font-extrabold text-white">${RequestSecureShield.sanitizeHTML(data.recipientName)}</p>
+          <p class="text-gray-400 text-[11px]">Founder ICP2E-G</p>
+        </div>
+
+        <div class="mb-3 bg-gray-900/90 border border-yellow-500/30 rounded-xl px-3 py-2 text-xs">
+          <span class="text-yellow-400 font-extrabold">Subject:</span>
+          <span class="text-white font-semibold">Formal Request for NFT Asset Auction Event Approval</span>
+        </div>
+
+        <div class="space-y-2.5 text-xs text-gray-200 leading-relaxed mb-4">
+          ${paragraphs.map(p => `<p>${RequestSecureShield.sanitizeHTML(p)}</p>`).join('')}
+        </div>
+
+        <div class="bg-gray-950/90 border border-indigo-500/30 rounded-xl p-3 mb-4 text-xs font-mono space-y-1.5">
+          <p class="text-indigo-300 font-extrabold uppercase text-[10px] tracking-wider mb-1">Asset Identity / Identitas Aset</p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+            <div><span class="text-gray-400">Asset:</span> <span class="text-yellow-300 font-bold">${RequestSecureShield.sanitizeHTML(data.assetTitle)}</span></div>
+            <div><span class="text-gray-400">Starting Price:</span> <span class="text-emerald-400 font-bold">${RequestSecureShield.sanitizeHTML(formattedPrice)}</span></div>
+            <div class="sm:col-span-2 break-all"><span class="text-gray-400">Hash:</span> <span class="text-cyan-300">${RequestSecureShield.sanitizeHTML(data.assetHash)}</span></div>
+            <div class="sm:col-span-2"><span class="text-gray-400">On-chain Time:</span> <span class="text-gray-200">${RequestSecureShield.sanitizeHTML(data.onChainTime)}</span></div>
+            <div><span class="text-gray-400">Creator:</span> <span class="text-white">${RequestSecureShield.sanitizeHTML(data.creatorName)}</span></div>
+            <div><span class="text-gray-400">Seller:</span> <span class="text-white">${RequestSecureShield.sanitizeHTML(data.sellerName)}</span></div>
+          </div>
+        </div>
+
+        <div class="pt-2 border-t border-gray-800 flex flex-col sm:flex-row sm:items-end justify-between gap-3 text-xs">
+          <div>
+            <p class="text-gray-400">Respectfully submitted,</p>
+            <p class="font-extrabold text-yellow-400 mt-1">${RequestSecureShield.sanitizeHTML(data.applicantRole)}</p>
+            ${data.applicantHandle ? `<p class="text-[11px] font-mono text-emerald-400">@${RequestSecureShield.sanitizeHTML(data.applicantHandle)}</p>` : ''}
+          </div>
+          <div class="text-[10px] font-mono text-gray-500 sm:text-right">
+            <p>NFT Global Market (NFT-GM)</p>
+            <p>ICP2E-G Auction Proposal Record</p>
+          </div>
+        </div>
+      `;
+    }
+
+    function resolveJsPdfConstructor() {
+      if (window.jspdf && typeof window.jspdf.jsPDF === 'function') {
+        return window.jspdf.jsPDF;
+      }
+      if (typeof window.jsPDF === 'function') {
+        return window.jsPDF;
+      }
+      return null;
+    }
+
+    function loadJsPdfWithFallback() {
+      return new Promise((resolve, reject) => {
+        const existing = resolveJsPdfConstructor();
+        if (existing) {
+          resolve(existing);
+          return;
+        }
+        const script = document.createElement('script');
+        script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+        script.async = true;
+        script.onload = () => {
+          const loaded = resolveJsPdfConstructor();
+          loaded ? resolve(loaded) : reject(new Error('jsPDF constructor not available'));
+        };
+        script.onerror = () => reject(new Error('Failed to load jsPDF library'));
+        document.head.appendChild(script);
+      });
+    }
+
+    function downloadHtmlFallbackPdfLetter(data) {
+      const paragraphs = buildEnglishLetterParagraphs(data);
+      const formattedPrice = /pi/i.test(data.startingPrice)
+        ? data.startingPrice
+        : `${RequestSecureShield.formatPiValue(data.startingPrice)} Pi`;
+
+      const htmlDoc = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>NFT Auction Request - ${RequestSecureShield.sanitizeHTML(data.assetTitle)}</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #111827; padding: 36px; line-height: 1.6; max-width: 820px; margin: auto; }
+    .header { border-bottom: 2px solid #111827; padding-bottom: 12px; margin-bottom: 18px; }
+    .title { font-size: 18px; font-weight: 800; letter-spacing: 0.5px; }
+    .meta { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 16px; }
+    .box { background: #f9fafb; border: 1px solid #d1d5db; padding: 14px; border-radius: 6px; margin: 16px 0; font-size: 12px; }
+    .sig { margin-top: 28px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">NFT GLOBAL MARKET (NFT-GM) — FORMAL AUCTION PROPOSAL</div>
+    <div style="font-size:11px;color:#4b5563;">Submitted to ICP2E-G Leadership</div>
+  </div>
+  <div class="meta">
+    <div><strong>Ref No:</strong> ${RequestSecureShield.sanitizeHTML(data.letterNumber)}<br><strong>Date:</strong> ${RequestSecureShield.sanitizeHTML(data.letterDate)}</div>
+    <div><strong>Attachment:</strong> ${RequestSecureShield.sanitizeHTML(data.attachmentText)}</div>
+  </div>
+  <p><strong>To:</strong> ${RequestSecureShield.sanitizeHTML(data.recipientName)} (Founder ICP2E-G)<br>
+  <strong>Subject:</strong> Formal Request for NFT Asset Auction Event Approval</p>
+  ${paragraphs.map(p => `<p>${RequestSecureShield.sanitizeHTML(p)}</p>`).join('')}
+  <div class="box">
+    <strong>ASSET IDENTITY</strong><br>
+    Asset: ${RequestSecureShield.sanitizeHTML(data.assetTitle)}<br>
+    Hash: ${RequestSecureShield.sanitizeHTML(data.assetHash)}<br>
+    On-chain Time: ${RequestSecureShield.sanitizeHTML(data.onChainTime)}<br>
+    Starting Price: ${RequestSecureShield.sanitizeHTML(formattedPrice)}<br>
+    Creator: ${RequestSecureShield.sanitizeHTML(data.creatorName)}<br>
+    Seller: ${RequestSecureShield.sanitizeHTML(data.sellerName)}
+  </div>
+  <div class="sig">
+    Respectfully submitted,<br><br>
+    <strong>${RequestSecureShield.sanitizeHTML(data.applicantRole)}</strong>${data.applicantHandle ? ` (@${RequestSecureShield.sanitizeHTML(data.applicantHandle)})` : ''}
+  </div>
+</body>
+</html>`;
+
+      const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const safeSlug = String(data.assetTitle || 'NFT-Asset').replace(/[^a-zA-Z0-9_-]/g, '_');
+      link.href = url;
+      link.download = `NFT-Auction-Request-${safeSlug}.html`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function downloadProposalPdfInChrome(triggerBtn = null) {
+      const data = collectProposalData();
+      const originalText = triggerBtn ? triggerBtn.innerText : '';
+      const statusBanner = document.getElementById('downloadStatusMessage');
+
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.innerText = 'Generating PDF...';
+      }
+      if (statusBanner) {
+        statusBanner.innerText = 'Preparing PDF file for Chrome download...';
+        statusBanner.className = 'text-[11px] text-amber-300 font-semibold text-center';
+      }
+
+      try {
+        let JsPdfClass = resolveJsPdfConstructor();
+        if (!JsPdfClass) {
+          JsPdfClass = await loadJsPdfWithFallback();
+        }
+
+        const doc = new JsPdfClass({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const marginX = 18;
+        const maxWidth = pageWidth - marginX * 2;
+        let cursorY = 20;
+
+        doc.setFillColor(15, 23, 42);
+        doc.rect(0, 0, pageWidth, 34, 'F');
+        doc.setTextColor(250, 204, 21);
+        doc.setFontSize(14);
+        doc.text('NFT GLOBAL MARKET (NFT-GM)', marginX, 14);
+        doc.setTextColor(226, 232, 240);
+        doc.setFontSize(9);
+        doc.text('OFFICIAL NFT ASSET AUCTION EVENT PROPOSAL — ICP2E-G', marginX, 22);
+
+        cursorY = 44;
+        doc.setTextColor(30, 41, 59);
+        doc.setFontSize(10);
+        doc.text(`Ref No: ${data.letterNumber}`, marginX, cursorY);
+        doc.text(`Date: ${data.letterDate}`, pageWidth - marginX, cursorY, { align: 'right' });
+
+        cursorY += 6;
+        doc.text(`Attachment: ${data.attachmentText}`, marginX, cursorY);
+
+        cursorY += 10;
+        doc.setFontSize(10);
+        doc.text(`To: ${data.recipientName} (Founder ICP2E-G)`, marginX, cursorY);
+        cursorY += 6;
+        doc.text(`Submitted By: ${data.applicantRole}${data.applicantHandle ? ` (@${data.applicantHandle})` : ''}`, marginX, cursorY);
+        cursorY += 6;
+        doc.text('Subject: Formal Request for NFT Asset Auction Event Approval', marginX, cursorY);
+
+        cursorY += 10;
+        const paragraphs = buildEnglishLetterParagraphs(data);
+        paragraphs.forEach((para) => {
+          const lines = doc.splitTextToSize(para, maxWidth);
+          doc.text(lines, marginX, cursorY);
+          cursorY += lines.length * 5.2 + 4;
+        });
+
+        cursorY += 4;
+        doc.setDrawColor(148, 163, 184);
+        doc.setFillColor(248, 250, 252);
+        doc.roundedRect(marginX, cursorY, maxWidth, 46, 2, 2, 'FD');
+
+        const formattedPrice = /pi/i.test(data.startingPrice)
+          ? data.startingPrice
+          : `${RequestSecureShield.formatPiValue(data.startingPrice)} Pi`;
+
+        cursorY += 7;
+        doc.setFontSize(10);
+        doc.setTextColor(15, 23, 42);
+        doc.text('ASSET IDENTITY', marginX + 4, cursorY);
+
+        cursorY += 6;
+        doc.setFontSize(9.5);
+        const hashLines = doc.splitTextToSize(`Hash: ${data.assetHash}`, maxWidth - 8);
+        doc.text(`Asset: ${data.assetTitle}`, marginX + 4, cursorY);
+        cursorY += 5;
+        doc.text(hashLines, marginX + 4, cursorY);
+        cursorY += hashLines.length * 4.8;
+        doc.text(`On-chain Time: ${data.onChainTime}`, marginX + 4, cursorY);
+        cursorY += 5;
+        doc.text(`Starting Price: ${formattedPrice}`, marginX + 4, cursorY);
+        cursorY += 5;
+        doc.text(`Creator: ${data.creatorName}   |   Seller: ${data.sellerName}`, marginX + 4, cursorY);
+
+        cursorY += 16;
+        doc.setFontSize(10);
+        doc.setTextColor(30, 41, 59);
+        doc.text('Respectfully submitted,', marginX, cursorY);
+        cursorY += 12;
+        doc.text(`${data.applicantRole}${data.applicantHandle ? ` (@${data.applicantHandle})` : ''}`, marginX, cursorY);
+
+        const safeSlug = String(data.assetTitle || 'NFT-Asset').replace(/[^a-zA-Z0-9_-]/g, '_');
+        const fileName = `NFT-Auction-Request-${safeSlug}.pdf`;
+        doc.save(fileName);
+
+        if (statusBanner) {
+          statusBanner.innerText = `PDF downloaded: ${fileName}`;
+          statusBanner.className = 'text-[11px] text-emerald-400 font-semibold text-center';
+        }
+      } catch (err) {
+        console.warn('[PdfDownload] Falling back to HTML download:', err);
+        downloadHtmlFallbackPdfLetter(data);
+        if (statusBanner) {
+          statusBanner.innerText = 'Fallback document downloaded. You can also save as PDF via Chrome Print.';
+          statusBanner.className = 'text-[11px] text-amber-300 font-semibold text-center';
+        }
+      } finally {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.innerText = originalText || 'Download PDF (Chrome)';
+        }
+      }
+    }
+
+    function applyAssetRecordToInputs(asset) {
+      if (!asset) return;
+      const titleEl = document.getElementById('assetTitleInput');
+      const hashEl = document.getElementById('assetHashInput');
+      const timeEl = document.getElementById('onChainTimeInput');
+      const priceEl = document.getElementById('startingPriceInput');
+      const creatorEl = document.getElementById('creatorNameInput');
+      const sellerEl = document.getElementById('sellerNameInput');
+
+      if (titleEl) titleEl.value = asset.title || '';
+      if (hashEl) hashEl.value = asset.hash || asset.tx_hash || asset.token_hash || '';
+      if (timeEl) timeEl.value = asset.on_chain_time || asset.created_at || new Date().toISOString();
+      const rawPrice = asset.reserve_price ?? asset.starting_price ?? asset.highest_bid ?? 0;
+      if (priceEl) priceEl.value = `${RequestSecureShield.formatPiValue(rawPrice)} Pi`;
+      if (creatorEl) creatorEl.value = asset.creator || asset.seller || '';
+      if (sellerEl) sellerEl.value = asset.seller || '';
+
+      renderLetterPreview();
+    }
+
+    function handleAssetSelectChange(selectedIndexStr) {
+      const idx = parseInt(selectedIndexStr, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cachedAuctionAssets.length) return;
+      applyAssetRecordToInputs(cachedAuctionAssets[idx]);
+    }
+
+    function populateAssetSelector(assets) {
+      const selectEl = document.getElementById('savedAssetSelect');
+      if (!selectEl) return;
+
+      cachedAuctionAssets = Array.isArray(assets) ? assets : [];
+      if (cachedAuctionAssets.length === 0) {
+        selectEl.innerHTML = '<option value="">-- Fill Asset Identity Manually or Load Assets --</option>';
+        return;
+      }
+
+      selectEl.innerHTML = '<option value="">-- Select Registered Asset to Auto-Fill --</option>' +
+        cachedAuctionAssets.map((item, index) => {
+          const label = `${item.title || 'Untitled'} (${RequestSecureShield.formatPiValue(item.reserve_price ?? 0)} Pi)`;
+          return `<option value="${index}">${RequestSecureShield.sanitizeHTML(label)}</option>`;
+        }).join('');
+    }
+
+    async function loadAuctionAssetsForSelection() {
+      let localList = [];
+      try {
+        const rawCached = localStorage.getItem('nusantara_cached_auctions');
+        if (rawCached) {
+          const parsed = JSON.parse(rawCached);
+          if (Array.isArray(parsed)) localList = parsed;
+        }
+      } catch (_) {}
+
+      if (localList.length > 0) {
+        populateAssetSelector(localList);
+      }
+
+      if (!supabaseClient) return;
+      try {
+        const { data, error } = await supabaseClient
+          .from('auctions')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(100);
+
+        if (!error && Array.isArray(data) && data.length > 0) {
+          populateAssetSelector(data);
+        }
+      } catch (_) {}
+    }
+
+    function navigateBackToAuction() {
+      const activeUser = RequestSessionBridge.readActiveUser();
+      const query = activeUser ? `?user=${encodeURIComponent(activeUser)}` : '';
+      window.location.href = `index.html${query}`;
+    }
+
+    document.addEventListener('DOMContentLoaded', async () => {
+      const letterNumEl = document.getElementById('letterNumberInput');
+      const letterDateEl = document.getElementById('letterDateInput');
+      const onChainTimeEl = document.getElementById('onChainTimeInput');
+      const handleEl = document.getElementById('applicantHandleInput');
+
+      if (letterNumEl && !letterNumEl.value) letterNumEl.value = generateDefaultLetterNumber();
+      if (letterDateEl && !letterDateEl.value) letterDateEl.value = getFormattedLetterDate();
+      if (onChainTimeEl && !onChainTimeEl.value) onChainTimeEl.value = new Date().toISOString();
+
+      const activeUser = RequestSessionBridge.readActiveUser();
+      if (activeUser && handleEl && !handleEl.value) {
+        handleEl.value = activeUser;
+      }
+
+      document.querySelectorAll('[data-live-letter-input="true"]').forEach((el) => {
+        el.addEventListener('input', renderLetterPreview);
+        el.addEventListener('change', renderLetterPreview);
+      });
+
+      renderLetterPreview();
+      await loadAuctionAssetsForSelection();
+    });
+  </script>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen p-3 sm:p-5 flex flex-col items-center">
+
+  <div class="w-full max-w-2xl bg-gray-900 border border-gray-800 rounded-2xl shadow-2xl overflow-hidden space-y-4">
+    <!-- Top Header -->
+    <div class="bg-gray-950 px-4 py-3 border-b border-gray-800 flex items-center justify-between gap-2">
+      <div>
+        <h1 class="text-xs sm:text-sm font-extrabold text-yellow-400 uppercase tracking-wider">
+          NFT Asset Auction Request Letter
+        </h1>
+        <p class="text-[10px] text-gray-400">
+          Addressed to Bapak Fornasky (Founder ICP2E-G) • Submitted by Ketua NFT-GM
+        </p>
+      </div>
+      <button type="button" onclick="navigateBackToAuction()" class="bg-gray-800 hover:bg-gray-700 text-gray-200 text-[11px] font-bold px-3 py-1.5 rounded-xl border border-gray-700 transition cursor-pointer">
+        Back to Auction
+      </button>
+    </div>
+
+    <!-- Form & Asset Identity Inputs -->
+    <div class="p-4 space-y-4 text-xs">
+      <div class="bg-gray-950/80 border border-gray-800 rounded-2xl p-3.5 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <label class="text-[11px] font-extrabold text-indigo-300 uppercase tracking-wider">
+            Load Registered Asset (Optional)
+          </label>
+          <select id="savedAssetSelect" onchange="handleAssetSelectChange(this.value)" class="bg-gray-900 border border-gray-700 text-gray-200 text-[11px] rounded-xl px-2.5 py-1.5 focus:outline-none focus:border-yellow-500">
+            <option value="">-- Fill Asset Identity Manually --</option>
+          </select>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Reference Number</label>
+            <input type="text" id="letterNumberInput" data-live-letter-input="true" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] font-mono text-white focus:outline-none focus:border-yellow-500">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Letter Date</label>
+            <input type="text" id="letterDateInput" data-live-letter-input="true" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] text-white focus:outline-none focus:border-yellow-500">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Attachment</label>
+            <input type="text" id="attachmentInput" data-live-letter-input="true" value="1 Sheet (On-Chain Proof)" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] text-white focus:outline-none focus:border-yellow-500">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Purpose / Recipient (Tujuan)</label>
+            <input type="text" id="recipientNameInput" data-live-letter-input="true" value="Bapak Fornasky (Founder ICP2E-G)" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] text-yellow-300 font-semibold focus:outline-none focus:border-yellow-500">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Applicant Title (Yang Mengajukan)</label>
+            <input type="text" id="applicantRoleInput" data-live-letter-input="true" value="Ketua NFT-GM" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] text-emerald-300 font-semibold focus:outline-none focus:border-yellow-500">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Applicant Handle (Optional)</label>
+            <input type="text" id="applicantHandleInput" data-live-letter-input="true" placeholder="e.g. Ful21" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] font-mono text-white focus:outline-none focus:border-yellow-500">
+          </div>
+        </div>
+      </div>
+
+      <!-- Asset Identity Fields -->
+      <div class="bg-gray-950/80 border border-gray-800 rounded-2xl p-3.5 space-y-3">
+        <h2 class="text-[11px] font-extrabold text-yellow-400 uppercase tracking-wider">
+          Identitas Aset (Asset Identity)
+        </h2>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Aset (Asset Name / ID)</label>
+            <input type="text" id="assetTitleInput" data-live-letter-input="true" placeholder="Enter NFT asset name..." class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] text-white focus:outline-none focus:border-yellow-500">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Harga Awal (Starting Price)</label>
+            <input type="text" id="startingPriceInput" data-live-letter-input="true" placeholder="e.g. 100.00 Pi" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] font-mono text-emerald-300 focus:outline-none focus:border-yellow-500">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Hash (Asset / On-Chain Hash)</label>
+            <input type="text" id="assetHashInput" data-live-letter-input="true" placeholder="0x... or on-chain hash" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] font-mono text-cyan-300 focus:outline-none focus:border-yellow-500">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">On-chain Time</label>
+            <input type="text" id="onChainTimeInput" data-live-letter-input="true" placeholder="ISO Timestamp or UTC/WIB Time" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] font-mono text-white focus:outline-none focus:border-yellow-500">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Creator</label>
+            <input type="text" id="creatorNameInput" data-live-letter-input="true" placeholder="Creator username or address" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] text-white focus:outline-none focus:border-yellow-500">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 mb-1">Penjual (Seller)</label>
+            <input type="text" id="sellerNameInput" data-live-letter-input="true" placeholder="Seller username or address" class="w-full bg-gray-900 border border-gray-800 rounded-xl px-2.5 py-2 text-[11px] text-white focus:outline-none focus:border-yellow-500">
+          </div>
+        </div>
+      </div>
+
+      <!-- English Request Letter Preview -->
+      <div class="bg-gray-950 border border-yellow-500/30 rounded-2xl p-4">
+        <div class="flex items-center justify-between border-b border-gray-800 pb-2 mb-3">
+          <span class="text-[11px] font-extrabold text-yellow-400 uppercase tracking-wider">
+            Formal Request Letter (English)
+          </span>
+          <span class="text-[10px] font-mono text-emerald-400">Ready for PDF</span>
+        </div>
+        <div id="englishLetterPreview"></div>
+      </div>
+
+      <!-- Chrome PDF Download Link / Button -->
+      <div class="space-y-2 pt-1">
+        <button type="button" id="btnDownloadProposalPdf" onclick="downloadProposalPdfInChrome(this)" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-extrabold text-xs py-3 px-4 rounded-xl shadow-lg transition cursor-pointer flex items-center justify-center gap-2">
+          <span>Download Request Letter PDF (Chrome)</span>
+        </button>
+        <p id="downloadStatusMessage" class="text-[11px] text-gray-400 text-center">
+          Click the button above to download the English request letter PDF directly in Chrome.
+        </p>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>
