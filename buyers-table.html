@@ -1143,8 +1143,11 @@
       try {
         const url = new URL(window.location.href);
         url.searchParams.set("report_export", "pdf");
-        if (authenticatedPiUser && authenticatedPiUser.username) {
-          url.searchParams.set("user", authenticatedPiUser.username);
+        const activeUser = (authenticatedPiUser && authenticatedPiUser.username)
+          ? authenticatedPiUser.username
+          : (localStorage.getItem("pibox_active_pi_username") || "").trim().replace(/^@+/, "");
+        if (activeUser) {
+          url.searchParams.set("user", activeUser);
         }
         return url.toString();
       } catch (_) {
@@ -1171,7 +1174,10 @@
 
       const tempInput = document.createElement("input");
       tempInput.value = shareUrl;
+      tempInput.style.position = "fixed";
+      tempInput.style.opacity = "0";
       document.body.appendChild(tempInput);
+      tempInput.focus();
       tempInput.select();
       try {
         document.execCommand("copy");
@@ -1200,9 +1206,19 @@
           resolve(existing);
           return;
         }
+        const existingScript = document.querySelector('script[data-report-jspdf="true"]');
+        if (existingScript) {
+          existingScript.addEventListener("load", () => {
+            const loaded = resolveJsPdfConstructorForReport();
+            loaded ? resolve(loaded) : reject(new Error("jsPDF tidak tersedia setelah dimuat."));
+          }, { once: true });
+          existingScript.addEventListener("error", () => reject(new Error("Gagal memuat pustaka PDF.")), { once: true });
+          return;
+        }
         const scriptEl = document.createElement("script");
         scriptEl.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
         scriptEl.async = true;
+        scriptEl.dataset.reportJspdf = "true";
         scriptEl.onload = () => {
           const loaded = resolveJsPdfConstructorForReport();
           loaded ? resolve(loaded) : reject(new Error("jsPDF tidak tersedia."));
@@ -1256,7 +1272,6 @@
 
         const issuedAt = new Date().toLocaleString("id-ID");
 
-        // Header Tema Eksekutif Finansial
         doc.setFillColor(15, 23, 42);
         doc.rect(0, 0, 297, 34, "F");
         doc.setFillColor(234, 179, 8);
@@ -1270,7 +1285,6 @@
         doc.setTextColor(203, 213, 225);
         doc.text(`PiBox Bridge Ledger | Dicetak: ${issuedAt} | Kas Awal Sesi: 0.00 Pi | Jaminan Peran: 35.00 Pi`, 14, 25);
 
-        // Ringkasan Metrik Utama
         doc.setFillColor(241, 245, 249);
         doc.rect(14, 41, 269, 18, "F");
         doc.setDrawColor(203, 213, 225);
@@ -1286,7 +1300,6 @@
         doc.setTextColor(180, 83, 9);
         doc.text(`Total Kekurangan Top-Up (Genap 35 Pi/Peran): ${totalTopUpDeficit.toFixed(2)} Pi`, 20, 56);
 
-        // Tabel Rincian Peserta
         let y = 68;
         const headers = [
           { label: "Peserta", x: 14 },
@@ -1355,6 +1368,10 @@
         }
       }
     }
+
+    window.copyReportLinkToClipboard = copyReportLinkToClipboard;
+    window.downloadFinancialReportPDF = downloadFinancialReportPDF;
+
 
       } catch (err) {
         feedbackEl.innerText = err.message || "Gagal memproses pengembalian jaminan.";
