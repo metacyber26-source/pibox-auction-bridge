@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dev Workshop — PiBox Auction Bridge</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://sdk.minepi.com/pi-sdk.js"></script>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen p-3 flex flex-col items-center">
+  <div id="workshopAccessGuardScreen" class="w-full max-w-md bg-gray-900 border border-red-500/40 rounded-2xl p-5 text-center space-y-3 mt-10">
+    <p class="text-xs font-extrabold text-red-400 uppercase tracking-wider">Akses Terbatas</p>
+    <p id="workshopGuardReason" class="text-xs text-gray-300">Memverifikasi hak akses ruang bengkel...</p>
+    <a href="index.html" class="inline-block bg-gray-800 hover:bg-gray-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition">Kembali ke Utama</a>
+  </div>
+
+  <div id="workshopWorkspaceShell" class="hidden w-full max-w-xl bg-gray-900 border border-indigo-500/40 rounded-2xl p-4 space-y-4 shadow-2xl">
+    <div class="flex items-center justify-between border-b border-gray-800 pb-2.5 gap-2">
+      <div>
+        <h1 class="text-sm font-extrabold text-yellow-400">Dev Workshop Sandbox</h1>
+        <p id="workshopOperatorMeta" class="text-[10px] text-gray-400 font-mono">Operator: -</p>
+      </div>
+      <a href="index.html" class="bg-gray-800 hover:bg-gray-700 text-gray-200 text-[11px] font-bold px-3 py-1.5 rounded-xl transition">Kembali</a>
+    </div>
+
+    <div id="ownerAccessToggleCard" class="hidden bg-gray-950 border border-amber-500/30 rounded-xl p-3 flex items-center justify-between gap-3">
+      <div>
+        <p class="text-xs font-bold text-amber-300">Akses Admin ke Ruang Bengkel</p>
+        <p class="text-[10px] text-gray-400">Nonaktif: hanya pemilik utama. Aktif: termasuk admin terdaftar.</p>
+      </div>
+      <button type="button" id="btnToggleAdminWorkshopAccess" onclick="DevWorkshopController.toggleAdminAccess()" class="bg-gray-800 hover:bg-gray-700 text-gray-200 text-[11px] font-extrabold px-3 py-1.5 rounded-xl border border-gray-700 transition cursor-pointer">
+        NONAKTIF
+      </button>
+    </div>
+
+    <div class="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-bold text-emerald-400">Uji Modul &amp; State Utama (Akses Searah)</span>
+        <button type="button" onclick="DevWorkshopController.runDiagnosticCheck()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg transition cursor-pointer">
+          Jalankan Cek State
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <button type="button" onclick="DevWorkshopController.testPrecisionMath()" class="bg-gray-800 hover:bg-gray-700 text-yellow-300 text-[11px] font-bold py-2 px-3 rounded-xl transition cursor-pointer">
+          Uji PiPrecisionMath (35 - 1 - 0.2)
+        </button>
+        <button type="button" onclick="DevWorkshopController.clearSandboxLog()" class="bg-gray-800 hover:bg-gray-700 text-gray-300 text-[11px] font-bold py-2 px-3 rounded-xl transition cursor-pointer">
+          Bersihkan Log
+        </button>
+      </div>
+    </div>
+
+    <div class="bg-black/80 border border-gray-800 rounded-xl p-3 space-y-1.5">
+      <div class="text-[10px] font-bold text-gray-400 uppercase">Log Uji Coba</div>
+      <pre id="workshopConsoleLog" class="text-[11px] font-mono text-emerald-300 whitespace-pre-wrap max-h-60 overflow-y-auto">[Ready] Workshop initialized.</pre>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
+    const DEV_USERNAMES = ["Ful21"];
+    const ADMIN_USERNAMES = ["Ful21", "s9t9munah"];
+    const WORKSHOP_ACCESS_KEY = "pibox_dev_workshop_admin_access_v1";
+    const SESSION_STORAGE_KEY = "pibox_active_session_v1";
+
+    const DevWorkshopController = {
+      normalize(u) {
+        return (u || "").toString().trim().replace(/^@+/, "").toLowerCase();
+      },
+
+      resolveUser() {
+        try {
+          const urlParams = new URLSearchParams(window.location.search || "");
+          const fromQuery = this.normalize(urlParams.get("user") || "");
+          if (fromQuery) return fromQuery;
+        } catch (_) {}
+
+        try {
+          const rawSession = localStorage.getItem(SESSION_STORAGE_KEY) || sessionStorage.getItem(SESSION_STORAGE_KEY);
+          if (rawSession) {
+            const parsed = JSON.parse(rawSession);
+            if (parsed && parsed.username) return this.normalize(parsed.username);
+          }
+        } catch (_) {}
+        return "";
+      },
+
+      isOwner(u) {
+        return DEV_USERNAMES.some((d) => this.normalize(d) === this.normalize(u));
+      },
+
+      isAdmin(u) {
+        return ADMIN_USERNAMES.some((a) => this.normalize(a) === this.normalize(u));
+      },
+
+      isAdminAccessEnabled() {
+        try {
+          const raw = localStorage.getItem(WORKSHOP_ACCESS_KEY);
+          const parsed = raw ? JSON.parse(raw) : null;
+          return Boolean(parsed && parsed.enabled === true);
+        } catch (_) {
+          return false;
+        }
+      },
+
+      canAccess(u) {
+        const clean = this.normalize(u);
+        if (!clean) return false;
+        if (this.isOwner(clean)) return true;
+        return this.isAdminAccessEnabled() && this.isAdmin(clean);
+      },
+
+      log(msg) {
+        const el = document.getElementById("workshopConsoleLog");
+        if (!el) return;
+        const ts = new Date().toLocaleTimeString("id-ID");
+        el.textContent += `\n[${ts}] ${msg}`;
+        el.scrollTop = el.scrollHeight;
+      },
+
+      clearSandboxLog() {
+        const el = document.getElementById("workshopConsoleLog");
+        if (el) el.textContent = "[Cleared] Log reset.";
+      },
+
+      syncToggleButton(currentUser) {
+        const card = document.getElementById("ownerAccessToggleCard");
+        const btn = document.getElementById("btnToggleAdminWorkshopAccess");
+        if (!card || !btn) return;
+        card.classList.toggle("hidden", !this.isOwner(currentUser));
+        const enabled = this.isAdminAccessEnabled();
+        btn.textContent = enabled ? "AKTIF" : "NONAKTIF";
+        btn.className = enabled
+          ? "bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold px-3 py-1.5 rounded-xl transition cursor-pointer"
+          : "bg-gray-800 hover:bg-gray-700 text-gray-200 text-[11px] font-extrabold px-3 py-1.5 rounded-xl border border-gray-700 transition cursor-pointer";
+      },
+
+      toggleAdminAccess() {
+        const currentUser = this.resolveUser();
+        if (!this.isOwner(currentUser)) return;
+        const nextEnabled = !this.isAdminAccessEnabled();
+        const payload = {
+          enabled: nextEnabled,
+          updatedBy: currentUser,
+          updatedAt: new Date().toISOString()
+        };
+        try {
+          localStorage.setItem(WORKSHOP_ACCESS_KEY, JSON.stringify(payload));
+        } catch (_) {}
+        try {
+          if (typeof BroadcastChannel !== "undefined") {
+            const bc = new BroadcastChannel("pibox_dev_workshop_sync_v1");
+            bc.postMessage({ type: "dev_workshop_access_sync", ...payload, ts: Date.now() });
+            bc.close();
+          }
+        } catch (_) {}
+        this.syncToggleButton(currentUser);
+        this.log(`Admin workshop access set to: ${nextEnabled ? "ENABLED" : "DISABLED"}`);
+      },
+
+      testPrecisionMath() {
+        const calc = 35 - 1 - 0.2;
+        this.log(`Precision check (35 - 1 - 0.2) = ${calc.toFixed(6)} Pi`);
+      },
+
+      runDiagnosticCheck() {
+        const user = this.resolveUser();
+        this.log(`User=${user || "none"} | Owner=${this.isOwner(user)} | AdminAccess=${this.isAdminAccessEnabled()} | PiSDK=${Boolean(window.Pi)}`);
+      },
+
+      init() {
+        const user = this.resolveUser();
+        const guardEl = document.getElementById("workshopAccessGuardScreen");
+        const reasonEl = document.getElementById("workshopGuardReason");
+        const shellEl = document.getElementById("workshopWorkspaceShell");
+        const metaEl = document.getElementById("workshopOperatorMeta");
+
+        if (!this.canAccess(user)) {
+          if (guardEl) guardEl.classList.remove("hidden");
+          if (shellEl) shellEl.classList.add("hidden");
+          if (reasonEl) {
+            reasonEl.textContent = user
+              ? `Akun @${user} tidak memiliki izin akses ke ruang bengkel ini.`
+              : "Sesi belum login. Silakan login terlebih dahulu di halaman utama.";
+          }
+          return;
+        }
+
+        if (guardEl) guardEl.classList.add("hidden");
+        if (shellEl) shellEl.classList.remove("hidden");
+        if (metaEl) {
+          metaEl.textContent = `Operator: @${user} (${this.isOwner(user) ? "Owner" : "Admin"})`;
+        }
+        this.syncToggleButton(user);
+        this.runDiagnosticCheck();
+      }
+    };
+
+    document.addEventListener("DOMContentLoaded", () => {
+      DevWorkshopController.init();
+    });
+  </script>
+</body>
+</html>
