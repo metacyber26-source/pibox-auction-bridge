@@ -937,47 +937,68 @@
       }
     }
 
+    let treasuryRefundInFlight = false;
+
+    function isValidPiWalletAddress(addr) {
+      const clean = (addr || "").toString().trim();
+      return /^[A-Za-z0-9]{24,80}$/.test(clean);
+    }
+
     function invokePiSdkTreasuryTransfer(piInstance, payload) {
       return new Promise((resolve, reject) => {
-        let completed = false;
-        const timer = setTimeout(() => {
-          if (!completed) {
-            completed = true;
-            reject(new Error("Waktu tunggu Pi SDK habis."));
+        let settled = false;
+        const finishResolve = (val) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeoutId);
+          resolve(val);
+        };
+        const finishReject = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeoutId);
+          reject(err instanceof Error ? err : new Error(String(err || "Pi SDK error")));
+        };
+
+        const timeoutId = setTimeout(() => {
+          finishReject(new Error("Waktu tunggu Pi SDK habis. Silakan coba kembali."));
+        }, 120000);
+
+        const paymentCallbacks = {
+          onReadyForServerApproval: function(paymentId) {
+            if (typeof window.__onPiTreasuryServerApproval === "function") {
+              try { window.__onPiTreasuryServerApproval(paymentId, payload); } catch (_) {}
+            }
+          },
+          onReadyForServerCompletion: function(paymentId, txid) {
+            finishResolve({
+              paymentId: paymentId || "",
+              txid: txid || paymentId || `PI-REFUND-${Date.now()}`
+            });
+          },
+          onCancel: function() {
+            finishReject(new Error("Pengembalian jaminan dibatalkan di Pi SDK."));
+          },
+          onError: function(error) {
+            const msg = error && error.message ? error.message : "Terjadi gangguan saat memproses pembayaran Pi SDK.";
+            finishReject(new Error(msg));
           }
-        }, 90000);
+        };
 
         try {
-          piInstance.createPayment(payload, {
-            onReadyForServerApproval: function() {},
-            onReadyForServerCompletion: function(paymentId, txid) {
-              if (completed) return;
-              completed = true;
-              clearTimeout(timer);
-              resolve({ paymentId, txid: txid || paymentId || "PI-REFUND-TX" });
-            },
-            onCancel: function() {
-              if (completed) return;
-              completed = true;
-              clearTimeout(timer);
-              reject(new Error("Pengembalian jaminan dibatalkan."));
-            },
-            onError: function(error) {
-              if (completed) return;
-              completed = true;
-              clearTimeout(timer);
-              reject(new Error((error && error.message) ? error.message : "Terjadi kesalahan pada Pi SDK."));
-            }
-          });
-        } catch (err) {
-          completed = true;
-          clearTimeout(timer);
-          reject(err);
+          const maybePromise = piInstance.createPayment(payload, paymentCallbacks);
+          if (maybePromise && typeof maybePromise.then === "function") {
+            maybePromise.catch((asyncErr) => finishReject(asyncErr));
+          }
+        } catch (syncErr) {
+          finishReject(syncErr);
         }
       });
     }
 
     async function executeTreasuryRefundViaPiSdk() {
+      if (treasuryRefundInFlight) return;
+
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
       const feedbackEl = document.getElementById("refundModalFeedback");
       const confirmBtn = document.getElementById("btnConfirmTreasuryRefund");
@@ -987,13 +1008,20 @@
         if (!pendingTreasuryRefundTarget) return;
 
         const targetWallet = (document.getElementById("refundModalWalletInput")?.value || "").trim();
-        if (!targetWallet || targetWallet === "-") {
-          feedbackEl.innerText = "Alamat wallet tujuan wajib diisi sebelum memproses pengembalian.";
+        if (!isValidPiWalletAddress(targetWallet)) {
+          feedbackEl.innerText = "Alamat wallet tujuan tidak valid. Pastikan alfanumerik (24-80 karakter).";
           feedbackEl.classList.remove("hidden");
           return;
         }
 
         const { username, sellerFinal, buyerFinal, totalRefund } = pendingTreasuryRefundTarget;
+        const microRefund = PiLedgerMath.toMicro(totalRefund);
+        if (microRefund <= 0) {
+          feedbackEl.innerText = "Nominal pengembalian harus lebih besar dari 0.00 Pi.";
+          feedbackEl.classList.remove("hidden");
+          return;
+        }
+
         const piInstance = ensurePiSdkReady();
         if (!piInstance || typeof piInstance.createPayment !== "function") {
           feedbackEl.innerText = "Pi SDK tidak tersedia di browser ini. Buka melalui Pi Browser.";
@@ -1001,21 +1029,26 @@
           return;
         }
 
-        confirmBtn.disabled = true;
-        confirmBtn.innerText = "Memproses Pi SDK...";
+        treasuryRefundInFlight = true;
+        if (confirmBtn) {
+          confirmBtn.disabled = true;
+          confirmBtn.innerText = "Memproses Pi SDK...";
+        }
         feedbackEl.classList.add("hidden");
 
+        const exactAmount = Number(PiLedgerMath.fromMicro(microRefund).toFixed(6));
         const txResult = await invokePiSdkTreasuryTransfer(piInstance, {
-          amount: Number(totalRefund.toFixed(6)),
-          memo: `PIBOX-REFUND-${totalRefund.toFixed(2)}PI-TO:@${username}|WALLET:${targetWallet}`,
+          amount: exactAmount,
+          memo: `PIBOX-REFUND-${exactAmount.toFixed(2)}PI-TO:@${username}|WALLET:${targetWallet}`,
           metadata: {
             type: "collateral_refund",
             recipientUsername: username,
             recipientWallet: targetWallet,
             sellerFinal,
             buyerFinal,
-            totalRefund,
-            executedBy: currentUsr
+            totalRefund: exactAmount,
+            executedBy: currentUsr,
+            timestamp: new Date().toISOString()
           }
         });
 
@@ -1024,6 +1057,7 @@
           username,
           wallet_address: targetWallet,
           has_requested_withdrawal: false,
+          carryover_next_session: false,
           seller_initial_balance: 0,
           seller_deduction_fee: 0,
           seller_deposit_balance: 0,
@@ -1033,6 +1067,7 @@
           deposit_balance: 0,
           status: "pending",
           isRefunded: true,
+          last_refund_txid: txResult.txid,
           updated_at: nowIso,
           ts: Date.now()
         };
@@ -1040,11 +1075,12 @@
         _BuyersTableSyncGuardian.writeLocalRecord(username.toLowerCase(), refundedRecord);
 
         if (supabaseClient) {
-          await supabaseClient
+          const { error: updateErr } = await supabaseClient
             .from("buyers")
             .update({
               wallet_address: targetWallet,
               has_requested_withdrawal: false,
+              carryover_next_session: false,
               seller_initial_balance: 0,
               seller_deduction_fee: 0,
               seller_deposit_balance: 0,
@@ -1057,20 +1093,270 @@
             })
             .ilike("username", username);
 
-          await supabaseClient.from("auction_deposits_log").insert([{
+          if (updateErr) {
+            console.warn("Supabase buyers update warning:", updateErr.message);
+          }
+
+          const { error: logErr } = await supabaseClient.from("auction_deposits_log").insert([{
             username,
             type: "treasury_refund_pi_sdk",
-            initial_balance: totalRefund,
+            initial_balance: exactAmount,
             deduction_amount: 0,
-            amount: totalRefund,
+            amount: exactAmount,
             final_balance: 0,
             memo: `Refund Pi SDK oleh @${currentUsr} -> @${username} (${targetWallet}) | Ref: ${txResult.txid}`
           }]);
+
+          if (logErr) {
+            console.warn("Supabase auction_deposits_log warning:", logErr.message);
+          }
         }
+
+        try {
+          if (typeof BroadcastChannel !== "undefined") {
+            ["pibox_collateral_claim_channel", "pibox_collateral_unified_sync_v1", "pibox_global_state_sync_v1"].forEach((chName) => {
+              const bc = new BroadcastChannel(chName);
+              bc.postMessage({ type: "collateral_unified_sync", record: refundedRecord, ts: Date.now() });
+              bc.close();
+            });
+          }
+        } catch (_) {}
 
         closeTreasuryRefundModal();
         await fetchBuyersList();
-        alert(`Pengembalian jaminan sebesar ${totalRefund.toFixed(2)} Pi ke @${username} (${targetWallet}) berhasil diproses.`);
+        alert(`Pengembalian jaminan sebesar ${exactAmount.toFixed(2)} Pi ke @${username} (${targetWallet}) berhasil diproses (Ref: ${txResult.txid}).`);
+      } catch (err) {
+        feedbackEl.innerText = err.message || "Gagal memproses pengembalian jaminan.";
+        feedbackEl.classList.remove("hidden");
+      } finally {
+        treasuryRefundInFlight = false;
+        if (confirmBtn) {
+          confirmBtn.disabled = false;
+          confirmBtn.innerText = "Kirim via Pi SDK";
+        }
+      }
+    }
+
+    // =========================================================================
+    // LAPORAN KEUANGAN PDF & SALIN LINK UNTUK CHROME
+    // =========================================================================
+    function getShareableReportUrl() {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("report_export", "pdf");
+        if (authenticatedPiUser && authenticatedPiUser.username) {
+          url.searchParams.set("user", authenticatedPiUser.username);
+        }
+        return url.toString();
+      } catch (_) {
+        return window.location.href;
+      }
+    }
+
+    async function copyReportLinkToClipboard(btnEl) {
+      const shareUrl = getShareableReportUrl();
+      const applyFeedback = () => {
+        if (!btnEl) return;
+        const prev = btnEl.innerText;
+        btnEl.innerText = "Link Tersalin";
+        setTimeout(() => { btnEl.innerText = prev; }, 1600);
+      };
+
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(shareUrl);
+          applyFeedback();
+          return;
+        }
+      } catch (_) {}
+
+      const tempInput = document.createElement("input");
+      tempInput.value = shareUrl;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      try {
+        document.execCommand("copy");
+        applyFeedback();
+      } catch (_) {
+        prompt("Salin tautan laporan berikut untuk ditempel di Chrome:", shareUrl);
+      } finally {
+        tempInput.remove();
+      }
+    }
+
+    function resolveJsPdfConstructorForReport() {
+      if (window.jspdf && typeof window.jspdf.jsPDF === "function") {
+        return window.jspdf.jsPDF;
+      }
+      if (typeof window.jsPDF === "function") {
+        return window.jsPDF;
+      }
+      return null;
+    }
+
+    function loadJsPdfForReport() {
+      return new Promise((resolve, reject) => {
+        const existing = resolveJsPdfConstructorForReport();
+        if (existing) {
+          resolve(existing);
+          return;
+        }
+        const scriptEl = document.createElement("script");
+        scriptEl.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+        scriptEl.async = true;
+        scriptEl.onload = () => {
+          const loaded = resolveJsPdfConstructorForReport();
+          loaded ? resolve(loaded) : reject(new Error("jsPDF tidak tersedia."));
+        };
+        scriptEl.onerror = () => reject(new Error("Gagal memuat pustaka PDF."));
+        document.head.appendChild(scriptEl);
+      });
+    }
+
+    async function downloadFinancialReportPDF(btnEl) {
+      const origText = btnEl ? btnEl.innerText : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.innerText = "Membuat PDF...";
+      }
+
+      try {
+        if (!Array.isArray(buyersList) || buyersList.length === 0) {
+          await fetchBuyersList();
+        }
+
+        const JsPdfCtor = await loadJsPdfForReport();
+        const doc = new JsPdfCtor({ orientation: "landscape", unit: "mm", format: "a4" });
+
+        let totalInitial = 0;
+        let totalDeduction = 0;
+        let totalRefundable = 0;
+        let totalTopUpDeficit = 0;
+
+        const rows = (buyersList || []).map((b) => {
+          const sInit = _BuyersTableSyncGuardian.toExact(b.seller_initial_balance ?? 0);
+          const sDed = _BuyersTableSyncGuardian.toExact(b.seller_deduction_fee ?? 0);
+          const sFin = _BuyersTableSyncGuardian.toExact(b.seller_deposit_balance ?? 0);
+          const bInit = _BuyersTableSyncGuardian.toExact(b.buyer_initial_balance ?? 0);
+          const bDed = _BuyersTableSyncGuardian.toExact(b.buyer_deduction_fee ?? 0);
+          const bFin = _BuyersTableSyncGuardian.toExact(b.buyer_deposit_balance ?? 0);
+          const ref = PiLedgerMath.add(sFin, bFin);
+          const topUp = _BuyersTableSyncGuardian.toExact(b.total_topup_needed ?? 0);
+
+          totalInitial = PiLedgerMath.add(totalInitial, PiLedgerMath.add(sInit, bInit));
+          totalDeduction = PiLedgerMath.add(totalDeduction, PiLedgerMath.add(sDed, bDed));
+          totalRefundable = PiLedgerMath.add(totalRefundable, ref);
+          totalTopUpDeficit = PiLedgerMath.add(totalTopUpDeficit, topUp);
+
+          return {
+            username: `@${String(b.username || "-").replace(/^@+/, "")}`,
+            role: resolveRoleLabel(sInit > 0 || sFin > 0, bInit > 0 || bFin > 0, b.role),
+            sInit, sDed, sFin, bInit, bDed, bFin, ref, topUp
+          };
+        });
+
+        const issuedAt = new Date().toLocaleString("id-ID");
+
+        // Header Tema Eksekutif Finansial
+        doc.setFillColor(15, 23, 42);
+        doc.rect(0, 0, 297, 34, "F");
+        doc.setFillColor(234, 179, 8);
+        doc.rect(0, 34, 297, 2, "F");
+
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(16);
+        doc.text("LAPORAN KEUANGAN & REKONSILIASI JAMINAN LELANG", 14, 15);
+
+        doc.setFontSize(9.5);
+        doc.setTextColor(203, 213, 225);
+        doc.text(`PiBox Bridge Ledger | Dicetak: ${issuedAt} | Kas Awal Sesi: 0.00 Pi | Jaminan Peran: 35.00 Pi`, 14, 25);
+
+        // Ringkasan Metrik Utama
+        doc.setFillColor(241, 245, 249);
+        doc.rect(14, 41, 269, 18, "F");
+        doc.setDrawColor(203, 213, 225);
+        doc.rect(14, 41, 269, 18, "S");
+
+        doc.setTextColor(15, 23, 42);
+        doc.setFontSize(9.5);
+        doc.text(`Total Peserta: ${rows.length}`, 20, 49);
+        doc.text(`Total Saldo Awal: ${totalInitial.toFixed(2)} Pi`, 72, 49);
+        doc.text(`Total Potongan Biaya: ${totalDeduction.toFixed(2)} Pi`, 136, 49);
+        doc.text(`Total Siap Dikembalikan: ${totalRefundable.toFixed(2)} Pi`, 202, 49);
+        doc.setFontSize(8.5);
+        doc.setTextColor(180, 83, 9);
+        doc.text(`Total Kekurangan Top-Up (Genap 35 Pi/Peran): ${totalTopUpDeficit.toFixed(2)} Pi`, 20, 56);
+
+        // Tabel Rincian Peserta
+        let y = 68;
+        const headers = [
+          { label: "Peserta", x: 14 },
+          { label: "Peran", x: 54 },
+          { label: "Awal S", x: 96 },
+          { label: "Pot S", x: 118 },
+          { label: "Akhir S", x: 138 },
+          { label: "Awal B", x: 162 },
+          { label: "Pot B", x: 184 },
+          { label: "Akhir B", x: 204 },
+          { label: "Kembali", x: 228 },
+          { label: "Kurang 35", x: 255 }
+        ];
+
+        doc.setFillColor(30, 41, 59);
+        doc.rect(14, y - 5, 269, 7.5, "F");
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(8);
+        headers.forEach(h => doc.text(h.label, h.x, y));
+
+        y += 7;
+        doc.setFontSize(7.8);
+
+        for (let i = 0; i < rows.length; i++) {
+          if (y > 192) {
+            doc.addPage();
+            y = 18;
+            doc.setFillColor(30, 41, 59);
+            doc.rect(14, y - 5, 269, 7.5, "F");
+            doc.setTextColor(255, 255, 255);
+            doc.setFontSize(8);
+            headers.forEach(h => doc.text(h.label, h.x, y));
+            y += 7;
+            doc.setFontSize(7.8);
+          }
+
+          const r = rows[i];
+          if (i % 2 === 1) {
+            doc.setFillColor(248, 250, 252);
+            doc.rect(14, y - 4.5, 269, 6.5, "F");
+          }
+
+          doc.setTextColor(15, 23, 42);
+          doc.text(r.username.slice(0, 22), 14, y);
+          doc.text(r.role.slice(0, 20), 54, y);
+          doc.text(r.sInit.toFixed(2), 96, y);
+          doc.text(`-${r.sDed.toFixed(2)}`, 118, y);
+          doc.text(r.sFin.toFixed(2), 138, y);
+          doc.text(r.bInit.toFixed(2), 162, y);
+          doc.text(`-${r.bDed.toFixed(2)}`, 184, y);
+          doc.text(r.bFin.toFixed(2), 204, y);
+          doc.text(r.ref.toFixed(2), 228, y);
+          doc.text(r.topUp.toFixed(2), 255, y);
+
+          y += 6.5;
+        }
+
+        const dateTag = new Date().toISOString().slice(0, 10);
+        doc.save(`Laporan-Keuangan-Lelang-${dateTag}.pdf`);
+      } catch (err) {
+        alert("Gagal mengunduh laporan PDF: " + (err && err.message ? err.message : err));
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.innerText = origText || "Download PDF";
+        }
+      }
+    }
+
       } catch (err) {
         feedbackEl.innerText = err.message || "Gagal memproses pengembalian jaminan.";
         feedbackEl.classList.remove("hidden");
