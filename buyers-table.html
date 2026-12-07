@@ -472,7 +472,6 @@
 
           const isExplicitZeroReset = Boolean(c2.isReset || c2.isRefunded || localUpdatedMs > dbUpdatedMs);
 
-          // Saldo Awal Seller & Buyer (35 Pi saat pembayaran berhasil)
           const rawSellerInitial = isExplicitZeroReset
             ? this.toExact(c2.seller_initial_balance ?? c2.seller_deposit_balance ?? rawRow.seller_initial_balance ?? rawRow.seller_deposit_balance ?? 0)
             : Math.max(
@@ -493,12 +492,10 @@
 
           const metrics = this.computeSessionMetricsForUser(uname);
 
-          // Potongan Seller = 1 Pi + (0.2 Pi * jumlah aset dirilis) jika memiliki saldo awal seller > 0
           const computedSellerDeduction = rawSellerInitial > 0
             ? PiLedgerMath.add(REGISTRATION_FEE_PI, PiLedgerMath.mul(SERVER_FEE_PER_ASSET_PI, metrics.releasedAssetsCount))
             : 0;
 
-          // Potongan Buyer = 1 Pi + (0.2 Pi * jumlah aset penawaran ke-1) jika memiliki saldo awal buyer > 0
           const computedBuyerDeduction = rawBuyerInitial > 0
             ? PiLedgerMath.add(REGISTRATION_FEE_PI, PiLedgerMath.mul(SERVER_FEE_PER_ASSET_PI, metrics.firstBidAssetsCount))
             : 0;
@@ -511,10 +508,14 @@
             ? 0
             : Math.max(this.toExact(rawRow.buyer_deduction_fee ?? c2.buyer_deduction_fee ?? 0), computedBuyerDeduction);
 
-          // Saldo Akhir = Saldo Awal - Potongan
           const sellerFinal = rawSellerInitial > 0 ? PiLedgerMath.sub(rawSellerInitial, sellerDeduction) : 0;
           const buyerFinal = rawBuyerInitial > 0 ? PiLedgerMath.sub(rawBuyerInitial, buyerDeduction) : 0;
           const totalFinalRefundable = PiLedgerMath.add(sellerFinal, buyerFinal);
+
+          const sellerTopUpNeeded = rawSellerInitial > 0 ? PiLedgerMath.sub(COLLATERAL_AMOUNT_PI, sellerFinal) : 0;
+          const buyerTopUpNeeded = rawBuyerInitial > 0 ? PiLedgerMath.sub(COLLATERAL_AMOUNT_PI, buyerFinal) : 0;
+          const totalTopUpNeeded = PiLedgerMath.add(sellerTopUpNeeded, buyerTopUpNeeded);
+          const hasUnrefundedRemainder = totalFinalRefundable > 0 && !isRefundedOrReset;
 
           const walletVal = (
             rawRow.wallet_address ||
@@ -525,13 +526,16 @@
             "-"
           ).toString().trim();
 
-          // Status: Jika Saldo Awal Buyer = 35 Pi otomatis Aktif, atau jika Admin melakukan override manual
           const manualApproved = Boolean(rawRow.manual_approved || c2.manual_approved);
-          const autoBuyerActive = PiLedgerMath.toMicro(rawBuyerInitial) >= PiLedgerMath.toMicro(COLLATERAL_AMOUNT_PI);
-          const normalizedDbStatus = String(rawRow.status || c2.status || "pending").toLowerCase();
-          const isExplicitManualPending = (rawRow.manual_approved === false && normalizedDbStatus === "pending" && !autoBuyerActive);
+          const hasFullSellerCollateral = rawSellerInitial > 0 && PiLedgerMath.toMicro(sellerFinal) >= PiLedgerMath.toMicro(COLLATERAL_AMOUNT_PI);
+          const hasFullBuyerCollateral = rawBuyerInitial > 0 && PiLedgerMath.toMicro(buyerFinal) >= PiLedgerMath.toMicro(COLLATERAL_AMOUNT_PI);
+          const hasAnyInitialCollateral = (PiLedgerMath.toMicro(rawSellerInitial) > 0 || PiLedgerMath.toMicro(rawBuyerInitial) > 0);
+          const isInsufficientAfterDeduction = hasAnyInitialCollateral && totalTopUpNeeded > 0 && !manualApproved;
 
-          const effectiveStatus = (!isExplicitManualPending && (autoBuyerActive || manualApproved || normalizedDbStatus === "approved" || normalizedDbStatus === "aktif"))
+          const normalizedDbStatus = String(rawRow.status || c2.status || "pending").toLowerCase();
+          const isExplicitManualPending = (rawRow.manual_approved === false && normalizedDbStatus === "pending");
+
+          const effectiveStatus = (!isExplicitManualPending && !isInsufficientAfterDeduction && (hasFullBuyerCollateral || hasFullSellerCollateral || manualApproved || normalizedDbStatus === "approved" || normalizedDbStatus === "aktif"))
             ? "approved"
             : "pending";
 
@@ -548,12 +552,18 @@
             buyer_deduction_fee: buyerDeduction,
             buyer_deposit_balance: buyerFinal,
             deposit_balance: totalFinalRefundable,
+            seller_topup_needed: sellerTopUpNeeded,
+            buyer_topup_needed: buyerTopUpNeeded,
+            total_topup_needed: totalTopUpNeeded,
+            carryover_next_session: hasUnrefundedRemainder,
             released_assets_count: metrics.releasedAssetsCount,
             first_bid_assets_count: metrics.firstBidAssetsCount,
             status: effectiveStatus,
             wallet_address: walletVal
           });
         };
+
+          
 
         (dbRows || []).forEach(row => {
           const uname = (row.username || "").toString().trim().replace(/^@+/, "");
