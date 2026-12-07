@@ -1054,13 +1054,9 @@
             if (adminMonthlyReportPanel) adminMonthlyReportPanel.classList.add('hidden');
           }
 
-          if (typeof DevWorkshopGuard !== 'undefined' && typeof DevWorkshopGuard.syncDevButtonUI === 'function') {
-            DevWorkshopGuard.syncDevButtonUI();
-          }
           if (typeof _SystemRoleDepositGuardian !== 'undefined' && typeof _SystemRoleDepositGuardian.syncAdminOnlyControls === 'function') {
             _SystemRoleDepositGuardian.syncAdminOnlyControls();
           }
-
           if (typeof HomeCollateralBridge !== 'undefined' && typeof HomeCollateralBridge.syncHomeButtonsUI === 'function') {
             HomeCollateralBridge.syncHomeButtonsUI();
           }
@@ -1850,186 +1846,9 @@
       </div>
 
       <div class="flex items-center gap-1 flex-shrink-0">
-        const DevWorkshopGuard = {
-  storageKey: 'pibox_dev_workshop_admin_access_v1',
-  channelName: 'pibox_dev_workshop_sync_v1',
-
-  normalizeHandle(rawUser) {
-    return (rawUser || '').toString().trim().replace(/^@+/, '').toLowerCase();
-  },
-
-  getActiveUsername() {
-    try {
-      const direct = (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username)
-        ? authenticatedPiUser.username
-        : (window.authenticatedPiUser && window.authenticatedPiUser.username ? window.authenticatedPiUser.username : '');
-      if (direct) return this.normalizeHandle(direct);
-      if (window.SessionGuard && typeof window.SessionGuard.readSession === 'function') {
-        return this.normalizeHandle(window.SessionGuard.readSession() || '');
-      }
-    } catch (_) {}
-    return '';
-  },
-
-  isOwnerDev(username = '') {
-    const target = this.normalizeHandle(username || this.getActiveUsername());
-    if (!target) return false;
-    const devList = (typeof DEV_USERNAMES !== 'undefined' && Array.isArray(DEV_USERNAMES))
-      ? DEV_USERNAMES
-      : ['Ful21'];
-    return devList.some((u) => this.normalizeHandle(u) === target);
-  },
-
-  isAdminUser(username = '') {
-    const target = this.normalizeHandle(username || this.getActiveUsername());
-    if (!target) return false;
-    const adminList = (typeof ADMIN_USERNAMES !== 'undefined' && Array.isArray(ADMIN_USERNAMES))
-      ? ADMIN_USERNAMES
-      : ['Ful21', 's9t9munah'];
-    return adminList.some((u) => this.normalizeHandle(u) === target);
-  },
-
-  isAdminAccessEnabled() {
-    try {
-      const raw = localStorage.getItem(this.storageKey);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw);
-      return Boolean(parsed && parsed.enabled === true);
-    } catch (_) {
-      return false;
-    }
-  },
-
-  setAdminAccessEnabled(enabled, actorUsername = '') {
-    const actor = this.normalizeHandle(actorUsername || this.getActiveUsername());
-    if (!this.isOwnerDev(actor)) {
-      return { ok: false, error: 'Hanya pemilik ruang bengkel yang dapat mengubah status akses admin.' };
-    }
-    const nextState = Boolean(enabled);
-    const payload = {
-      enabled: nextState,
-      updatedBy: actor,
-      updatedAt: new Date().toISOString()
-    };
-    try {
-      localStorage.setItem(this.storageKey, JSON.stringify(payload));
-    } catch (_) {}
-
-    try {
-      if (typeof BroadcastChannel !== 'undefined') {
-        const bc = new BroadcastChannel(this.channelName);
-        bc.postMessage({ type: 'dev_workshop_access_sync', ...payload, ts: Date.now() });
-        bc.close();
-      }
-    } catch (_) {}
-
-    if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-      Promise.resolve().then(async () => {
-        try {
-          await supabaseClient
-            .from('app_settings')
-            .upsert([{
-              key: 'dev_workshop_admin_access',
-              value: payload,
-              updated_at: payload.updatedAt
-            }], { onConflict: 'key' });
-        } catch (_) {}
-      }).catch(() => {});
-    }
-
-    this.syncDevButtonUI();
-    return { ok: true, enabled: nextState };
-  },
-
-  async hydrateRemoteAccessFlag() {
-    if (typeof supabaseClient === 'undefined' || !supabaseClient) return;
-    try {
-      const { data, error } = await supabaseClient
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'dev_workshop_admin_access')
-        .maybeSingle();
-      if (!error && data && data.value && typeof data.value.enabled === 'boolean') {
-        localStorage.setItem(this.storageKey, JSON.stringify({
-          enabled: Boolean(data.value.enabled),
-          updatedBy: data.value.updatedBy || 'Ful21',
-          updatedAt: data.value.updatedAt || new Date().toISOString()
-        }));
-        this.syncDevButtonUI();
-      }
-    } catch (_) {}
-  },
-
-  canAccessWorkshop(username = '') {
-    const target = this.normalizeHandle(username || this.getActiveUsername());
-    if (!target) return false;
-    if (this.isOwnerDev(target)) return true;
-    if (this.isAdminAccessEnabled() && this.isAdminUser(target)) return true;
-    return false;
-  },
-
-  syncDevButtonUI() {
-    const devLink = document.getElementById('btnOpenDevWorkshop');
-    if (!devLink) return;
-    const allowed = this.canAccessWorkshop();
-    devLink.classList.toggle('hidden', !allowed);
-    devLink.setAttribute('aria-hidden', allowed ? 'false' : 'true');
-  },
-
-  openWorkshopPage(event = null) {
-    if (event) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    const activeUser = this.getActiveUsername();
-    if (!activeUser) {
-      if (typeof authenticatePiUser === 'function') {
-        authenticatePiUser(false);
-      }
-      return false;
-    }
-    if (!this.canAccessWorkshop(activeUser)) {
-      alert('Akses ditolak: Ruang bengkel ini dibatasi.');
-      return false;
-    }
-    const targetUrl = `dev-workshop.html?user=${encodeURIComponent(activeUser)}`;
-    window.location.assign(targetUrl);
-    return true;
-  },
-
-  initListeners() {
-    const self = this;
-    if (this._bound) return;
-    this._bound = true;
-    this.syncDevButtonUI();
-    this.hydrateRemoteAccessFlag();
-    try {
-      if (typeof BroadcastChannel !== 'undefined') {
-        const bc = new BroadcastChannel(this.channelName);
-        bc.onmessage = (ev) => {
-          if (ev && ev.data && ev.data.type === 'dev_workshop_access_sync') {
-            try {
-              localStorage.setItem(self.storageKey, JSON.stringify({
-                enabled: Boolean(ev.data.enabled),
-                updatedBy: ev.data.updatedBy || 'Ful21',
-                updatedAt: ev.data.updatedAt || new Date().toISOString()
-              }));
-            } catch (_) {}
-            self.syncDevButtonUI();
-          }
-        };
-      }
-    } catch (_) {}
-    window.addEventListener('storage', (ev) => {
-      if (ev.key === self.storageKey) {
-        self.syncDevButtonUI();
-      }
-    });
-  }
-};
-
-window.DevWorkshopGuard = DevWorkshopGuard;
-
+        <a href="auction-dev.html" title="Buka Halaman Perbaikan Modular Dev" class="text-[9px] bg-red-950/80 hover:bg-red-900 text-red-300 font-bold px-1.5 py-1 rounded-lg border border-red-500/40 transition flex items-center">
+          <span data-i18n="devBtn">Dev</span>
+        </a>
         <button type="button" id="btnToggleTestUser" onclick="toggleTestUserMode()" title="Uji Coba Tampilan &amp; Fitur Sebagai User Biasa" class="hidden text-[9px] bg-blue-950/80 hover:bg-blue-900 text-blue-300 font-bold px-1.5 py-1 rounded-lg border border-blue-500/40 transition items-center cursor-pointer">
           <span id="testUserBtnText" data-i18n="testUserBtn">Test User</span>
         </button>
@@ -5615,4 +5434,4 @@ window.DevWorkshopGuard = DevWorkshopGuard;
     }
   </script>
 </body>
-</html>
+</html>l
