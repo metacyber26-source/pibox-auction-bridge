@@ -97,11 +97,86 @@ function readCachedAuctionRecord(assetId) {
   return null;
 }
 
+function readModalCertificateFallback() {
+  try {
+    const modalEl =
+      document.getElementById("certificateValidationModal") ||
+      document.querySelector("[data-certificate-modal]") ||
+      document.body;
+    const text = String(modalEl?.innerText || "");
+    if (!text) return {};
+
+    const idMatch = text.match(/ID Aset:\s*([^\n]+)/i);
+    const sellerMatch = text.match(/Penjual:\s*([^\n]+)/i);
+    const winnerMatch = text.match(/Penawar Tertinggi:\s*([^\n]+)/i);
+    const hashMatch = text.match(/Hash:\s*([^\n]+)/i);
+    const titleEl = modalEl.querySelector(".cert-asset-title, #certModalAssetName, h2, h3");
+    const titleText = String(titleEl?.textContent || "").trim();
+
+    return {
+      id: idMatch ? idMatch[1].replace(/\s+/g, "").trim() : "",
+      title: titleText && !/SERTIFIKAT|NFT Global Market/i.test(titleText) ? titleText : "",
+      seller: sellerMatch ? sellerMatch[1].trim() : "",
+      highest_bidder: winnerMatch ? winnerMatch[1].trim() : "",
+      hash: hashMatch ? hashMatch[1].replace(/\s+/g, "").trim() : ""
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+function getActiveCertificatePayload(overrideRecord = null) {
+  const urlParams = new URLSearchParams(window.location.search);
+  const queryId = String(urlParams.get("id") || "").trim();
+  const baseRecord =
+    extractAuctionRecordFromPayload(overrideRecord) ||
+    window.currentAuctionData ||
+    window.currentEventCertificateData ||
+    {};
+  const targetId = String(baseRecord.id || queryId || "").trim();
+  const cachedRecord = readCachedAuctionRecord(targetId) || {};
+  const modalFallback = readModalCertificateFallback();
+
+  return {
+    ...modalFallback,
+    ...cachedRecord,
+    ...baseRecord,
+    id: String(baseRecord.id || cachedRecord.id || modalFallback.id || queryId || "").trim()
+  };
+}
+
+function syncShareLinkButtons() {
+  const buttons = document.querySelectorAll(
+    "#openSaveHtmlBtn, #btnOpenHtml, [data-action='open-save-html'], [data-action='share-certificate-link'], button"
+  );
+
+  buttons.forEach((btn) => {
+    if (!btn || !(btn instanceof HTMLElement)) return;
+    const labelText = String(btn.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const isHtmlBtn =
+      btn.id === "openSaveHtmlBtn" ||
+      btn.id === "btnOpenHtml" ||
+      btn.getAttribute("data-action") === "open-save-html" ||
+      labelText.includes("buka / simpan html") ||
+      labelText.includes("buka/simpan html");
+
+    if (isHtmlBtn) {
+      btn.setAttribute("data-action", "share-certificate-link");
+      btn.setAttribute("type", "button");
+      btn.innerHTML = "<span>🔗</span><span>Berbagi Link</span>";
+      btn.onclick = (event) => {
+        event.preventDefault();
+        shareChromeCertificatePdfLink(btn, window.currentAuctionData || null);
+      };
+    }
+  });
+}
+
 function updateCertificateUI(data) {
   const record = extractAuctionRecordFromPayload(data);
   if (!record) return;
 
-  const targetId = record.id || new URLSearchParams(window.location.search).get("id") || "";
+  const targetId = String(record.id || new URLSearchParams(window.location.search).get("id") || "").trim();
   const cachedFallback = readCachedAuctionRecord(targetId) || {};
 
   const resolvedPrice =
@@ -261,12 +336,12 @@ function updateCertificateUI(data) {
   }
 
   document.title = `Certificate of Authenticity - ${mergedData.title || "NFT-GM"}`;
+  syncShareLinkButtons();
 }
 
-function buildChromePdfCertificateUrl() {
-  const data = window.currentAuctionData || {};
-  const urlParams = new URLSearchParams(window.location.search);
-  const resolvedId = String(data.id || urlParams.get("id") || "").trim();
+function buildChromePdfCertificateUrl(overrideRecord = null) {
+  const data = getActiveCertificatePayload(overrideRecord);
+  const resolvedId = String(data.id || "").trim();
 
   if (resolvedId) {
     return `${CERTIFICATE_BASE_URL}?id=${encodeURIComponent(resolvedId)}&chrome_pdf=1`;
@@ -275,8 +350,8 @@ function buildChromePdfCertificateUrl() {
   return `${CERTIFICATE_BASE_URL}?chrome_pdf=1`;
 }
 
-function buildFormattedCertificateShareText() {
-  const data = window.currentAuctionData || {};
+function buildFormattedCertificateShareText(overrideRecord = null) {
+  const data = getActiveCertificatePayload(overrideRecord);
   const assetName = String(data.title || data.asset_name || data.name || "Aset").trim();
   const cleanSeller = normalizeCertUsername(data.seller || data.seller_username || "Seller");
   const cleanWinner = normalizeCertUsername(data.highest_bidder || data.winner || "Winner");
@@ -287,7 +362,7 @@ function buildFormattedCertificateShareText() {
       data.tx_hash ||
       (data.id ? String(data.id).substring(0, 8).toUpperCase() : "NFT-GM")
   ).trim();
-  const certificateLink = buildChromePdfCertificateUrl();
+  const certificateLink = buildChromePdfCertificateUrl(data);
 
   return (
     `Certificate of Authenticity - NFT-GM\n\n` +
@@ -347,13 +422,13 @@ function scheduleChromePdfPrintIfRequested() {
   }
 }
 
-async function shareChromeCertificatePdfLink(triggerBtn = null) {
+async function shareChromeCertificatePdfLink(triggerBtn = null, overrideRecord = null) {
   if (isSharingCertificateLink) return;
   isSharingCertificateLink = true;
 
   const statusMsg = document.getElementById("statusMessage");
-  const shareText = buildFormattedCertificateShareText();
-  const certificateLink = buildChromePdfCertificateUrl();
+  const shareText = buildFormattedCertificateShareText(overrideRecord);
+  const certificateLink = buildChromePdfCertificateUrl(overrideRecord);
 
   const originalHtml = triggerBtn ? triggerBtn.innerHTML : "";
   if (triggerBtn) {
@@ -400,7 +475,7 @@ async function shareChromeCertificatePdfLink(triggerBtn = null) {
     isSharingCertificateLink = false;
     if (triggerBtn) {
       triggerBtn.disabled = false;
-      triggerBtn.innerHTML = originalHtml || "<span>🔗</span><span>Share Link Sertifikat</span>";
+      triggerBtn.innerHTML = originalHtml || "<span>🔗</span><span>Berbagi Link</span>";
     }
   }
 }
@@ -408,10 +483,13 @@ async function shareChromeCertificatePdfLink(triggerBtn = null) {
 window.shareChromeCertificatePdfLink = shareChromeCertificatePdfLink;
 window.shareFormattedCertificateLink = shareChromeCertificatePdfLink;
 window.sharePdfDownloadLinkForChrome = shareChromeCertificatePdfLink;
+window.openSaveCertificateHtml = shareChromeCertificatePdfLink;
 window.shareWhatsApp = shareChromeCertificatePdfLink;
 window.handlePrintPDF = shareChromeCertificatePdfLink;
 
 document.addEventListener("DOMContentLoaded", async () => {
+  syncShareLinkButtons();
+
   const statusMsg = document.getElementById("statusMessage");
   const urlParams = new URLSearchParams(window.location.search);
   const assetId = urlParams.get("id");
@@ -502,6 +580,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (latestCached) {
       updateCertificateUI(latestCached);
     }
+    syncShareLinkButtons();
   };
 
   window.addEventListener("storage", refreshFromStorage);
@@ -526,8 +605,11 @@ window.CertificateEngine = {
   setAssetData: function(data) {
     updateCertificateUI(data);
   },
-  shareCertificateLink: function() {
-    const btn = document.getElementById("shareCertificateLinkBtn");
-    return shareChromeCertificatePdfLink(btn);
+  shareCertificateLink: function(record = null) {
+    const btn =
+      document.getElementById("shareCertificateLinkBtn") ||
+      document.getElementById("openSaveHtmlBtn") ||
+      document.querySelector("[data-action='share-certificate-link']");
+    return shareChromeCertificatePdfLink(btn, record);
   }
 };
