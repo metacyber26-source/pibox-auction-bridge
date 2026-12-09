@@ -98,7 +98,7 @@
     window.AuctionRulesEngine = AuctionRulesEngine;
 
     const SystemGuardianCore = {
-      version: "8.3.0-unified-ledger-schedule-sync",
+      version: "8.4.0-unified-ledger-countdown-sync",
       enforceRealIdentity: function(username) {
         if (!username || typeof username !== 'string' || username.trim() === '') {
           throw new Error("Autentikasi gagal: Username tidak boleh kosong.");
@@ -113,7 +113,7 @@
     };
 
     const _SystemAutonomousGuardian = {
-      version: "12.1.0-core-guardian",
+      version: "12.2.0-core-guardian",
       validateExecution: function(actionName, username) {
         if (!username || typeof username !== 'string') return false;
         const cleanUser = username.trim().replace(/^@+/, '').toLowerCase();
@@ -272,6 +272,15 @@
         return new Date(wibStr);
       },
 
+      formatDurationHms(remainingMs) {
+        const clampedMs = Math.max(0, Number(remainingMs) || 0);
+        const totalSeconds = Math.floor(clampedMs / 1000);
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+      },
+
       normalizeSchedule(raw) {
         const def = this.getDefaultSchedule();
         if (!raw || typeof raw !== 'object') return def;
@@ -335,6 +344,9 @@
           return {
             isOpen: false,
             statusCode: 1,
+            remainingMs: 0,
+            countdownText: '--:--:--',
+            countdownLabel: 'Mode Standby',
             badgeText: 'STANDBY / UJI COBA',
             badgeClass: 'text-[10px] font-black px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/50 shadow-md tracking-wider',
             infoText: `Mode Standby (${s.startDate} ${s.startHour} WIB)`
@@ -345,18 +357,26 @@
           const startMs = Number(s.instantTimestamp) || this.parseWibDateTimeMs(s.startDate, s.startHour);
           const endMs = startMs + 60 * 60 * 1000;
           if (nowWibMs < startMs) {
+            const diffMs = Math.max(0, startMs - nowWibMs);
             return {
               isOpen: false,
               statusCode: 2,
+              remainingMs: diffMs,
+              countdownText: this.formatDurationHms(diffMs),
+              countdownLabel: 'Mulai dalam',
               badgeText: 'TERJADWAL',
               badgeClass: 'text-[10px] font-black px-2 py-0.5 rounded-lg bg-blue-500/20 text-blue-300 border border-blue-500/50 shadow-md tracking-wider',
               infoText: `Mulai ${s.startDate} pukul ${s.startHour} WIB (Sesi 1 Jam)`
             };
           }
           if (nowWibMs <= endMs) {
+            const remMs = Math.max(0, endMs - nowWibMs);
             return {
               isOpen: true,
               statusCode: 3,
+              remainingMs: remMs,
+              countdownText: this.formatDurationHms(remMs),
+              countdownLabel: 'Sisa waktu lelang',
               badgeText: 'LELANG DIBUKA',
               badgeClass: 'text-[10px] font-black px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/50 shadow-md tracking-wider',
               infoText: `Sesi Kilat 1 Jam Aktif (${s.startDate} ${s.startHour} WIB)`
@@ -365,6 +385,9 @@
           return {
             isOpen: false,
             statusCode: 4,
+            remainingMs: 0,
+            countdownText: '00:00:00',
+            countdownLabel: 'Sesi telah berakhir',
             badgeText: 'SESI SELESAI',
             badgeClass: 'text-[10px] font-black px-2 py-0.5 rounded-lg bg-red-500/20 text-red-400 border border-red-500/50 shadow-md tracking-wider',
             infoText: `Sesi 1 Jam Berakhir (${s.startDate} ${s.startHour} WIB)`
@@ -375,9 +398,13 @@
         const endMs = startMs + s.durationHours * 60 * 60 * 1000;
 
         if (nowWibMs < startMs) {
+          const diffMs = Math.max(0, startMs - nowWibMs);
           return {
             isOpen: false,
             statusCode: 2,
+            remainingMs: diffMs,
+            countdownText: this.formatDurationHms(diffMs),
+            countdownLabel: 'Mulai dalam',
             badgeText: 'MENUNGGU JADWAL',
             badgeClass: 'text-[10px] font-black px-2 py-0.5 rounded-lg bg-blue-500/20 text-blue-300 border border-blue-500/50 shadow-md tracking-wider',
             infoText: `Mulai ${s.startDate} ${s.startHour} WIB (${s.durationHours} Jam)`
@@ -385,9 +412,13 @@
         }
 
         if (nowWibMs <= endMs) {
+          const remMs = Math.max(0, endMs - nowWibMs);
           return {
             isOpen: true,
             statusCode: 3,
+            remainingMs: remMs,
+            countdownText: this.formatDurationHms(remMs),
+            countdownLabel: 'Sisa waktu lelang',
             badgeText: 'LELANG DIBUKA',
             badgeClass: 'text-[10px] font-black px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/50 shadow-md tracking-wider',
             infoText: `Aktif ${s.startDate} ${s.startHour} WIB • Durasi ${s.durationHours} Jam`
@@ -397,6 +428,9 @@
         return {
           isOpen: false,
           statusCode: 4,
+          remainingMs: 0,
+          countdownText: '00:00:00',
+          countdownLabel: 'Sesi telah ditutup',
           badgeText: 'LELANG DITUTUP',
           badgeClass: 'text-[10px] font-black px-2 py-0.5 rounded-lg bg-red-500/20 text-red-400 border border-red-500/50 shadow-md tracking-wider',
           infoText: `Selesai sejak ${s.startDate} ${s.startHour} WIB (${s.durationHours} Jam)`
@@ -404,37 +438,72 @@
       },
 
       parseWibDateTimeMs(dateStr, hourStr) {
-        const [year, month, day] = String(dateStr || '2026-12-07').split('-').map(n => parseInt(n, 10));
+        const [year, month, day] = String(dateStr || '2026-12-09').split('-').map(n => parseInt(n, 10));
         const [hour, minute] = String(hourStr || '00:00').split(':').map(n => parseInt(n, 10));
         return new Date(
           Number.isFinite(year) ? year : 2026,
           (Number.isFinite(month) ? month : 12) - 1,
-          Number.isFinite(day) ? day : 7,
+          Number.isFinite(day) ? day : 9,
           Number.isFinite(hour) ? hour : 0,
           Number.isFinite(minute) ? minute : 0,
           0
         ).getTime();
       },
 
-      applyScheduleToUI(sched) {
-        const norm = this.writeLocalSchedule(sched);
-        auctionScheduleState = norm;
-        window.auctionScheduleState = norm;
+      updateCountdownOnly(sched) {
+        const targetSched = sched || auctionScheduleState || this.readLocalSchedule();
+        const prevOpen = Boolean(isAuctionCurrentlyOpen);
+        const evalState = this.evaluateScheduleState(targetSched);
 
-        const evalState = this.evaluateScheduleState(norm);
         isAuctionCurrentlyOpen = evalState.isOpen;
         currentAuctionStatusCode = evalState.statusCode;
         window.isAuctionCurrentlyOpen = isAuctionCurrentlyOpen;
         window.currentAuctionStatusCode = currentAuctionStatusCode;
+        window.auctionCountdownRemainingMs = evalState.remainingMs;
 
         const infoEl = document.getElementById('auctionInfoText');
         const badgeEl = document.getElementById('sessionStateBadge');
+        const countdownBox = document.getElementById('auctionCountdownBanner');
+        const countdownVal = document.getElementById('auctionCountdownValue');
+        const countdownLbl = document.getElementById('auctionCountdownLabel');
+
         if (infoEl) infoEl.innerText = evalState.infoText;
         if (badgeEl) {
           badgeEl.innerText = evalState.badgeText;
           badgeEl.className = evalState.badgeClass;
         }
+
+        if (countdownVal) countdownVal.innerText = evalState.countdownText;
+        if (countdownLbl) countdownLbl.innerText = evalState.countdownLabel;
+
+        if (countdownBox) {
+          if (evalState.isOpen) {
+            countdownBox.className = 'bg-emerald-950/50 border border-emerald-500/40 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px]';
+            if (countdownVal) countdownVal.className = 'font-mono font-black text-xs text-emerald-300 tracking-wider';
+          } else if (evalState.statusCode === 2) {
+            countdownBox.className = 'bg-blue-950/50 border border-blue-500/40 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px]';
+            if (countdownVal) countdownVal.className = 'font-mono font-black text-xs text-blue-300 tracking-wider';
+          } else {
+            countdownBox.className = 'bg-gray-900/90 border border-gray-800 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px]';
+            if (countdownVal) countdownVal.className = 'font-mono font-black text-xs text-red-400 tracking-wider';
+          }
+        }
+
+        document.querySelectorAll('[data-auction-countdown="true"]').forEach((el) => {
+          el.textContent = evalState.isOpen ? `Sisa: ${evalState.countdownText}` : evalState.badgeText;
+        });
+
+        if (prevOpen !== Boolean(evalState.isOpen) && typeof renderGallery === 'function') {
+          renderGallery();
+        }
         return evalState;
+      },
+
+      applyScheduleToUI(sched) {
+        const norm = this.writeLocalSchedule(sched);
+        auctionScheduleState = norm;
+        window.auctionScheduleState = norm;
+        return this.updateCountdownOnly(norm);
       },
 
       async fetchAndSyncFromSupabase() {
@@ -753,8 +822,8 @@
           };
         }
 
-        if (!isAuctionCurrentlyOpen) {
-          const evalSched = AuctionScheduleSyncEngine.evaluateScheduleState(auctionScheduleState);
+        const evalSched = AuctionScheduleSyncEngine.updateCountdownOnly(auctionScheduleState);
+        if (!evalSched.isOpen) {
           return {
             allowed: false,
             status: 'schedule_closed',
@@ -958,12 +1027,12 @@
       }
     }
 
-    async function callPiApiEndpointWithRetry(endpointPath, payload, maxRetries = 4) {
+    async function callPiApiEndpointWithRetry(endpointPath, payload, maxRetries = 5) {
       const bodyStr = JSON.stringify(payload || {});
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
           const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
           const res = await fetch(endpointPath, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -979,9 +1048,19 @@
         } catch (err) {
           if (attempt === maxRetries) return { ok: false, error: err?.message || `Gagal menghubungi ${endpointPath}` };
         }
-        await new Promise((r) => setTimeout(r, 300 * attempt));
+        await new Promise((r) => setTimeout(r, 250 * attempt));
       }
       return { ok: false, error: `Gagal memproses ${endpointPath}` };
+    }
+
+    async function settleIncompletePiPayment(incompletePayment, contextMeta = {}) {
+      if (!incompletePayment || !incompletePayment.identifier) return;
+      const pid = String(incompletePayment.identifier);
+      const txid = (incompletePayment.transaction && incompletePayment.transaction.txid)
+        ? String(incompletePayment.transaction.txid)
+        : '';
+      await fastApprovePiPayment(pid, contextMeta).catch(() => {});
+      await fastCompletePiPayment(pid, txid, contextMeta).catch(() => {});
     }
 
     async function fastApprovePiPayment(paymentId, contextMeta = {}) {
@@ -992,7 +1071,7 @@
         role: contextMeta.role || 'buyer',
         payerUsername: normalizeIdentityHandle(contextMeta.username || ''),
         sandbox: Boolean(IS_TESTNET)
-      }, 4);
+      }, 5);
     }
 
     async function fastCompletePiPayment(paymentId, txid, contextMeta = {}) {
@@ -1004,7 +1083,7 @@
         role: contextMeta.role || 'buyer',
         payerUsername: normalizeIdentityHandle(contextMeta.username || ''),
         sandbox: Boolean(IS_TESTNET)
-      }, 4);
+      }, 5);
     }
 
     window.__piPaymentScopeGranted = false;
@@ -1021,26 +1100,15 @@
       }
 
       const authPromise = sdk.authenticate(['username', 'payments'], (incompletePayment) => {
-        if (incompletePayment && incompletePayment.identifier) {
-          const txRef = (incompletePayment.transaction && incompletePayment.transaction.txid) || '';
-          fastApprovePiPayment(incompletePayment.identifier, {
-            username: fallbackUser,
-            role: fallbackRole,
-            amount: fallbackAmount
-          })
-            .catch(() => {})
-            .finally(() => {
-              fastCompletePiPayment(incompletePayment.identifier, txRef, {
-                username: fallbackUser,
-                role: fallbackRole,
-                amount: fallbackAmount
-              }).catch(() => {});
-            });
-        }
+        settleIncompletePiPayment(incompletePayment, {
+          username: fallbackUser,
+          role: fallbackRole,
+          amount: fallbackAmount
+        }).catch(() => {});
       });
 
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Waktu otorisasi Pi SDK habis. Silakan coba lagi.')), 25000)
+        setTimeout(() => reject(new Error('Waktu otorisasi Pi SDK habis. Silakan coba lagi.')), 30000)
       );
 
       const authRes = await Promise.race([authPromise, timeoutPromise]);
@@ -1479,7 +1547,7 @@
         <span class="inline-block w-2 h-2 bg-green-500 rounded-full animate-pulse flex-shrink-0"></span>
         <div class="min-w-0">
           <h1 class="font-bold text-[11px] tracking-wide text-gray-200 truncate" data-i18n="appTitle">NFT GLOBAL MARKET &amp; AUCTION ENGINE</h1>
-          <p class="text-[8px] text-yellow-500 truncate" data-i18n="appSubtitle">PiBox Multi-Asset Bridge v5.3 + Ledger Core</p>
+          <p class="text-[8px] text-yellow-500 truncate" data-i18n="appSubtitle">PiBox Multi-Asset Bridge v5.4 + Ledger Core</p>
         </div>
       </div>
 
@@ -1545,15 +1613,22 @@
       </div>
     </div>
 
-    <!-- Banner Sesi Lelang -->
-    <div id="sessionBanner" class="bg-gradient-to-r from-purple-900/70 via-indigo-900/70 to-gray-900 border-b border-purple-500/40 py-1.5 px-2.5 text-center flex justify-between items-center gap-2 shadow-lg">
-      <div id="auctionInfoPanel" class="flex flex-col text-left min-w-0 flex-1">
-        <span class="text-[9px] font-bold text-purple-300 uppercase tracking-wider" data-i18n="scheduleInfoPrefix">INFO JADWAL:</span>
-        <span id="auctionInfoText" class="text-[10px] font-bold text-yellow-400 truncate">Sesi Lelang Aktif</span>
+    <!-- Banner Sesi Lelang & Waktu Mundur -->
+    <div id="sessionBanner" class="bg-gradient-to-r from-purple-900/70 via-indigo-900/70 to-gray-900 border-b border-purple-500/40 p-2 flex flex-col gap-1.5 shadow-lg">
+      <div class="flex justify-between items-center gap-2">
+        <div id="auctionInfoPanel" class="flex flex-col text-left min-w-0 flex-1">
+          <span class="text-[9px] font-bold text-purple-300 uppercase tracking-wider" data-i18n="scheduleInfoPrefix">INFO JADWAL:</span>
+          <span id="auctionInfoText" class="text-[10px] font-bold text-yellow-400 truncate">Sesi Lelang Aktif</span>
+        </div>
+
+        <div class="flex items-center flex-shrink-0">
+          <span id="sessionStateBadge" class="text-[10px] font-black px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/50 shadow-md tracking-wider">LELANG DIBUKA</span>
+        </div>
       </div>
 
-      <div class="flex items-center flex-shrink-0">
-        <span id="sessionStateBadge" class="text-[10px] font-black px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/50 shadow-md tracking-wider">LELANG DIBUKA</span>
+      <div id="auctionCountdownBanner" class="bg-emerald-950/50 border border-emerald-500/40 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px]">
+        <span id="auctionCountdownLabel" class="font-bold text-gray-200">Sisa waktu lelang</span>
+        <span id="auctionCountdownValue" class="font-mono font-black text-xs text-emerald-300 tracking-wider">00:00:00</span>
       </div>
     </div>
 
@@ -1744,7 +1819,7 @@
         <div class="grid grid-cols-3 gap-1.5">
           <input type="number" id="schedYear" value="2026" class="bg-gray-900 border border-gray-800 rounded-lg p-1.5 text-center text-white font-mono">
           <input type="number" id="schedMonth" value="12" class="bg-gray-900 border border-gray-800 rounded-lg p-1.5 text-center text-white font-mono">
-          <input type="number" id="schedDay" value="07" class="bg-gray-900 border border-gray-800 rounded-lg p-1.5 text-center text-white font-mono">
+          <input type="number" id="schedDay" value="09" class="bg-gray-900 border border-gray-800 rounded-lg p-1.5 text-center text-white font-mono">
         </div>
         <select id="scheduleStartHourSelect" class="w-full bg-gray-900 border border-gray-800 rounded-lg p-2 text-xs text-white"></select>
         <select id="scheduleDurationSelect" class="w-full bg-gray-900 border border-gray-800 rounded-lg p-2 text-xs text-emerald-400">
@@ -2196,8 +2271,7 @@
                   .update({
                     role: combinedRole,
                     deposit_balance: ledgerPatch.deposit_balance,
-                    status: currentStatus,
-                    updated_at: nowIso
+                    status: currentStatus
                   })
                   .eq('id', existingDb.id);
               }
@@ -2213,8 +2287,7 @@
                     username: cleanUser,
                     role: combinedRole,
                     deposit_balance: ledgerPatch.deposit_balance,
-                    status: currentStatus,
-                    updated_at: nowIso
+                    status: currentStatus
                   }]);
               }
             }
@@ -2421,7 +2494,7 @@
               settled = true;
               reject(new Error('Waktu pembayaran Pi SDK melebihi batas tunggu. Silakan coba lagi.'));
             }
-          }, 120000);
+          }, 180000);
 
           const done = (v) => {
             if (!settled) {
@@ -2688,7 +2761,7 @@
         try {
           await supabaseClient
             .from('buyers')
-            .update({ wallet_address: wallet, has_requested_withdrawal: true, updated_at: new Date().toISOString() })
+            .update({ wallet_address: wallet, has_requested_withdrawal: true })
             .ilike('username', username);
         } catch (_) {}
       }
@@ -2814,6 +2887,8 @@
 
       const curUser = HomeCollateralBridge.resolveActiveUsername();
       const isAdmin = _SystemRoleDepositGuardian.isEffectiveAdmin(curUser);
+      const schedEval = AuctionScheduleSyncEngine.evaluateScheduleState(auctionScheduleState);
+      const cardCountdownLabel = schedEval.isOpen ? `Sisa: ${schedEval.countdownText}` : schedEval.badgeText;
 
       container.innerHTML = filteredAuctionsList.map(item => {
         const safeId = SecureShield.sanitizeStrict(item.id);
@@ -2847,7 +2922,10 @@
                 <h3 class="text-xs font-extrabold text-white truncate">${title}</h3>
                 <p class="text-[10px] text-gray-400 font-mono">Penjual: <span class="text-yellow-400">@${seller}</span></p>
               </div>
-              ${statusBadge}
+              <div class="flex items-center gap-1 flex-shrink-0">
+                <span data-auction-countdown="true" class="px-1.5 py-0.5 rounded bg-purple-950/80 text-purple-300 border border-purple-500/40 text-[9px] font-mono font-bold">${SecureShield.sanitizeHTML(cardCountdownLabel)}</span>
+                ${statusBadge}
+              </div>
             </div>
 
             ${imgSrc ? `
@@ -2891,14 +2969,16 @@
       await AuctionScheduleSyncEngine.fetchAndSyncFromSupabase();
       const curUser = HomeCollateralBridge.resolveActiveUsername();
       const eligibility = await AuctionBidEligibilityGuard.verifyCanBid(curUser);
+      const schedEval = AuctionScheduleSyncEngine.evaluateScheduleState(auctionScheduleState);
 
       const currentHighest = PiPrecisionMath.fromMicro(PiPrecisionMath.toMicro(item.highest_bid || item.reserve_price || 0));
       const minNextBid = PiPrecisionMath.add(currentHighest, 1);
       const safeId = SecureShield.sanitizeStrict(item.id);
 
       const statusAlertHtml = eligibility.allowed
-        ? `<div class="p-2 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-[10px] text-emerald-300 font-semibold">
-             Status @${SecureShield.sanitizeHTML(curUser)} di buyer-table: <strong>AKTIF</strong>. Anda dapat melakukan penawaran.
+        ? `<div class="p-2 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-[10px] text-emerald-300 font-semibold flex items-center justify-between gap-2">
+             <span>@${SecureShield.sanitizeHTML(curUser)} • <strong>AKTIF</strong></span>
+             <span class="font-mono font-bold text-emerald-200">${SecureShield.sanitizeHTML(schedEval.countdownLabel)}: ${SecureShield.sanitizeHTML(schedEval.countdownText)}</span>
            </div>`
         : `<div class="p-2.5 rounded-xl bg-red-950/70 border border-red-500/50 text-[10px] text-red-200 space-y-1.5">
              <p class="font-bold text-red-300">Penawaran Belum Tersedia</p>
@@ -2948,16 +3028,28 @@
     async function persistBidToSupabaseWithFallback(auctionId, bidVal, curUser, nowIso) {
       if (!supabaseClient) return;
 
-      const { data: updatedAuction, error: aucErr } = await supabaseClient
+      const baseUpdatePayload = {
+        highest_bid: bidVal,
+        highest_bidder: curUser
+      };
+
+      let { data: updatedAuction, error: aucErr } = await supabaseClient
         .from('auctions')
-        .update({
-          highest_bid: bidVal,
-          highest_bidder: curUser,
-          updated_at: nowIso
-        })
+        .update(baseUpdatePayload)
         .eq('id', auctionId)
         .select('id, highest_bid, highest_bidder')
         .maybeSingle();
+
+      if (aucErr && /schema cache|column/i.test(String(aucErr.message || ''))) {
+        const retryRes = await supabaseClient
+          .from('auctions')
+          .update({ highest_bid: bidVal })
+          .eq('id', auctionId)
+          .select('id, highest_bid')
+          .maybeSingle();
+        updatedAuction = retryRes.data;
+        aucErr = retryRes.error;
+      }
 
       if (aucErr) throw aucErr;
       if (!updatedAuction) {
@@ -3100,11 +3192,11 @@
       const hourEl = document.getElementById('scheduleStartHourSelect');
       const durEl = document.getElementById('scheduleDurationSelect');
 
-      const [yy, mm, dd] = String(currentSched.startDate || '2026-12-07').split('-');
+      const [yy, mm, dd] = String(currentSched.startDate || '2026-12-09').split('-');
       if (modeEl) modeEl.value = currentSched.mode || 'scheduled';
       if (yearEl) yearEl.value = yy || '2026';
       if (monthEl) monthEl.value = mm || '12';
-      if (dayEl) dayEl.value = dd || '07';
+      if (dayEl) dayEl.value = dd || '09';
       if (hourEl) hourEl.value = currentSched.startHour || '00:00';
       if (durEl) durEl.value = String(currentSched.durationHours || 24);
 
@@ -3121,7 +3213,7 @@
       const mode = document.getElementById('scheduleModeSelect')?.value || 'scheduled';
       const y = String(document.getElementById('schedYear')?.value || '2026').padStart(4, '0');
       const m = String(document.getElementById('schedMonth')?.value || '12').padStart(2, '0');
-      const d = String(document.getElementById('schedDay')?.value || '07').padStart(2, '0');
+      const d = String(document.getElementById('schedDay')?.value || '09').padStart(2, '0');
       const hour = document.getElementById('scheduleStartHourSelect')?.value || '00:00';
       const dur = Math.max(1, parseInt(document.getElementById('scheduleDurationSelect')?.value || '24', 10) || 24);
 
@@ -3208,8 +3300,8 @@
       });
 
       setInterval(() => {
-        AuctionScheduleSyncEngine.applyScheduleToUI(auctionScheduleState);
-      }, 30000);
+        AuctionScheduleSyncEngine.updateCountdownOnly(auctionScheduleState);
+      }, 1000);
 
       if (!supabaseClient) return;
       try {
