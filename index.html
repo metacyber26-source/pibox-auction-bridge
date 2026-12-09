@@ -380,7 +380,6 @@
         const min = Number.isFinite(minute) ? minute : 0;
         const sec = Number.isFinite(second) ? second : 0;
 
-        // Convert WIB wall-clock time to exact UTC epoch milliseconds so all users share identical countdown
         return Date.UTC(y, m, d, h, min, sec) - this.wibOffsetMs;
       },
 
@@ -1366,6 +1365,8 @@
     }
 
     const CertificateSystemGuardian = {
+      certificatePageBaseUrl: 'https://pibox-auction-bridge.vercel.app/certificate.html',
+
       verifyAdminCertificateAccess: function(username, adminList) {
         if (!username || !Array.isArray(adminList)) return false;
         const cleanUser = String(username).trim().replace(/^@+/, '').toLowerCase();
@@ -1455,62 +1456,57 @@
         }
       },
 
-      buildShareableCertificateUrl: function(data, printedBy = 'PublicViewer') {
-        const merged = { ...(data || {}), printedBy: printedBy || data?.printedBy || 'PublicViewer' };
-        const token = this.encodeCertificatePayloadToToken(merged);
-        const base = `${window.location.origin}${window.location.pathname}`;
-        const safeId = encodeURIComponent(String(merged.id || 'Asset'));
-        return token ? `${base}?certId=${safeId}&certData=${encodeURIComponent(token)}` : `${base}?certId=${safeId}`;
+      buildChromePdfUrl: function(data) {
+        const cleanId = String(data?.id || '').trim();
+        if (cleanId) {
+          return `${this.certificatePageBaseUrl}?id=${encodeURIComponent(cleanId)}&chrome_pdf=1`;
+        }
+        return `${this.certificatePageBaseUrl}?chrome_pdf=1`;
       },
 
-      buildCertificateHtmlString: function(data, printedBy = 'PublicViewer') {
-        const issuedAt = data.issuedAt || (new Date().toLocaleString('id-ID') + ' WIB');
-        const sellerClean = normalizeIdentityHandle(data.seller || '-') || '-';
-        const winnerClean = (data.highestBidder && data.highestBidder !== '-')
-          ? `@${normalizeIdentityHandle(data.highestBidder)}`
-          : 'Belum Ada Penawar';
-        const printedClean = normalizeIdentityHandle(printedBy || 'PublicViewer') || 'PublicViewer';
-        const shareUrl = this.buildShareableCertificateUrl(data, printedClean);
+      buildShareableCertificateUrl: function(data) {
+        return this.buildChromePdfUrl(data);
+      },
 
-        return `<!DOCTYPE html>
-<html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>Sertifikat Aset - ${SecureShield.sanitizeHTML(data.title)}</title>
-<style>
-  body{background:#0b0f17;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:20px;margin:0}
-  .box{border:2px solid #eab308;padding:24px;border-radius:16px;max-width:780px;margin:auto;background:#111827;box-shadow:0 20px 50px rgba(0,0,0,.6)}
-  .badge{display:inline-block;background:rgba(16,185,129,.15);color:#34d399;border:1px solid rgba(16,185,129,.4);padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:1px}
-  h1{color:#eab308;font-size:20px;margin:12px 0 4px;letter-spacing:1px}
-  h2{color:#ffffff;font-size:18px;margin:14px 0 10px}
-  .meta{background:#090d16;border:1px solid #1f2937;border-radius:12px;padding:14px;font-size:12px;line-height:1.8;color:#cbd5e1}
-  .footer{margin-top:16px;font-size:11px;color:#94a3b8;text-align:center;word-break:break-all}
-  a{color:#38bdf8}
-</style></head><body><div class="box">
-  <div style="text-align:center">
-    <span class="badge">TERVERIFIKASI • NFT GLOBAL MARKET</span>
-    <h1>SERTIFIKAT RESMI VALIDASI &amp; LELANG ASET</h1>
-    <p style="font-size:12px;color:#94a3b8;margin:0">PiBox Multi-Asset Bridge &amp; Auction Engine</p>
-    <h2>${SecureShield.sanitizeHTML(data.title || 'Untitled Asset')}</h2>
-  </div>
-  <div class="meta">
-    <div><strong>ID Aset:</strong> ${SecureShield.sanitizeHTML(String(data.id || 'Asset'))}</div>
-    <div><strong>Penjual:</strong> @${SecureShield.sanitizeHTML(sellerClean)}</div>
-    <div><strong>Penawar Tertinggi / Pemenang:</strong> ${SecureShield.sanitizeHTML(winnerClean)}</div>
-    <div><strong>Nilai Tercatat:</strong> ${SecureShield.sanitizeHTML(String(data.pricePi || '0.00'))} Pi</div>
-    <div><strong>Kategori:</strong> ${SecureShield.sanitizeHTML(String(data.category || '-'))}</div>
-    <div style="word-break:break-all"><strong>Hash Ref:</strong> ${SecureShield.sanitizeHTML(String(data.hash || '-'))}</div>
-    <div><strong>Dicetak Oleh:</strong> @${SecureShield.sanitizeHTML(printedClean)}</div>
-    <div><strong>Waktu Terbit:</strong> ${SecureShield.sanitizeHTML(issuedAt)}</div>
-  </div>
-  <div class="footer">
-    <div>Link Sertifikat: <a href="${SecureShield.sanitizeStrict(shareUrl)}">${SecureShield.sanitizeHTML(shareUrl)}</a></div>
-    <div style="margin-top:6px">Dokumen sertifikat digital resmi yang diterbitkan oleh sistem NFT Global Market.</div>
-  </div>
-</div></body></html>`;
+      buildFormattedShareMessage: function(data) {
+        const assetName = String(data?.title || data?.asset_name || data?.name || 'Aset').trim();
+        const sellerClean = normalizeIdentityHandle(data?.seller || data?.seller_username || 'Seller') || 'Seller';
+        const rawWinner = data?.highestBidder || data?.highest_bidder || data?.winner || '';
+        const winnerClean = normalizeIdentityHandle(rawWinner) || 'Winner';
+        const refId = String(
+          data?.hash ||
+          data?.tx_id ||
+          data?.tx_hash ||
+          (data?.id ? String(data.id).replace(/[^a-zA-Z0-9]/g, '').substring(0, 8).toUpperCase() : 'NFT-GM')
+        ).trim();
+        const certUrl = this.buildChromePdfUrl(data);
+
+        return (
+          `Certificate of Authenticity - NFT-GM\n\n` +
+          `📜 Sertifikat Resmi NFT-GM\n` +
+          `🔹 Aset: ${assetName}\n` +
+          `🔹 Penjual: @${sellerClean}\n` +
+          `🔹 Pemenang: @${winnerClean}\n` +
+          `🔹 Ref ID: ${refId}\n\n` +
+          `🔗 Link Sertifikat Resmi:\n` +
+          `${certUrl}`
+        );
+      },
+
+      persistRecordForCertificatePage: function(record) {
+        if (!record || typeof record !== 'object') return;
+        try {
+          localStorage.setItem('pibox_active_certificate_data', JSON.stringify(record));
+          if (record.id) {
+            localStorage.setItem(`pibox_cert_asset_${String(record.id)}`, JSON.stringify(record));
+          }
+        } catch (_) {}
       },
 
       updateCertificateLinkBox: function(data, printedBy = 'PublicViewer') {
         const linkInput = document.getElementById('certificateShareLinkInput');
         if (linkInput) {
-          linkInput.value = this.buildShareableCertificateUrl(data, printedBy);
+          linkInput.value = this.buildChromePdfUrl(data);
         }
       },
 
@@ -1520,12 +1516,14 @@
           : (SessionGuard.readSession() || 'PublicViewer');
 
         const payload = {
+          ...(auctionData || {}),
           id: auctionData?.id || 'Asset',
           title: auctionData?.title || 'Untitled Asset',
           seller: auctionData?.seller || '-',
           highestBidder: auctionData?.highest_bidder || auctionData?.highestBidder || '-',
+          highest_bidder: auctionData?.highest_bidder || auctionData?.highestBidder || '-',
           category: auctionData?.category || '-',
-          hash: auctionData?.hash || auctionData?.tx_hash || '-',
+          hash: auctionData?.hash || auctionData?.tx_hash || auctionData?.tx_id || '-',
           pricePi: auctionData?.pricePi || PiPrecisionMath.formatPi(auctionData?.highest_bid || auctionData?.reserve_price || 0),
           status: auctionData?.status || 'active',
           imageUrl: auctionData?.image_url || auctionData?.image || '',
@@ -1534,6 +1532,7 @@
         };
 
         activeCertificatePayload = payload;
+        this.persistRecordForCertificatePage(payload);
 
         const bodyEl = document.getElementById('certificatePreviewBody');
         if (bodyEl) {
@@ -1599,15 +1598,17 @@
           status: 'active'
         };
 
+        this.persistRecordForCertificatePage(payload);
         this.openCertificatePreview(payload);
         return true;
       },
 
       shareCertificateLink: async function(data = null, printedBy = 'PublicViewer', triggerBtn = null) {
         const payload = data || activeCertificatePayload || {};
-        const printer = normalizeIdentityHandle(printedBy || payload.printedBy || SessionGuard.readSession() || 'PublicViewer') || 'PublicViewer';
-        const shareUrl = this.buildShareableCertificateUrl(payload, printer);
-        this.updateCertificateLinkBox(payload, printer);
+        this.persistRecordForCertificatePage(payload);
+        const shareUrl = this.buildChromePdfUrl(payload);
+        const shareMessage = this.buildFormattedShareMessage(payload);
+        this.updateCertificateLinkBox(payload, printedBy);
 
         const linkInput = document.getElementById('certificateShareLinkInput');
         if (linkInput) {
@@ -1619,26 +1620,30 @@
         let copied = false;
         try {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            await navigator.clipboard.writeText(shareUrl);
+            await navigator.clipboard.writeText(shareMessage);
             copied = true;
           }
         } catch (_) {}
 
         if (!copied) {
           try {
-            if (linkInput) {
-              linkInput.select();
-              copied = document.execCommand('copy');
-            }
+            const ta = document.createElement('textarea');
+            ta.value = shareMessage;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            copied = document.execCommand('copy');
+            document.body.removeChild(ta);
           } catch (_) {}
         }
 
         if (navigator.share && typeof navigator.share === 'function') {
           try {
             await navigator.share({
-              title: `Sertifikat Aset - ${payload.title || 'NFT Global Market'}`,
-              text: `Link Sertifikat Resmi Aset (${payload.title || 'Asset'}):`,
-              url: shareUrl
+              title: 'Certificate of Authenticity - NFT-GM',
+              text: shareMessage
             });
           } catch (_) {}
         }
@@ -1653,8 +1658,8 @@
 
         if (!navigator.share) {
           alert(copied
-            ? `Link sertifikat berhasil disalin:\n${shareUrl}\n\nBuka link tersebut di Google Chrome untuk mengunduh atau melihat sertifikat.`
-            : `Salin link sertifikat berikut dan buka di Google Chrome:\n${shareUrl}`
+            ? `${shareMessage}\n\nLink & format sertifikat berhasil disalin. Buka di Chrome untuk mengunduh PDF.`
+            : `Salin pesan dan link sertifikat berikut untuk dibuka di Chrome:\n\n${shareMessage}`
           );
         }
         return shareUrl;
@@ -1662,50 +1667,8 @@
 
       downloadChromeCertificateLink: function(data = null, printedBy = 'PublicViewer', triggerBtn = null) {
         const payload = data || activeCertificatePayload || {};
-        const printer = normalizeIdentityHandle(printedBy || payload.printedBy || SessionGuard.readSession() || 'PublicViewer') || 'PublicViewer';
-        const shareUrl = this.buildShareableCertificateUrl(payload, printer);
-        const safeFileName = String(payload.id || 'Asset').replace(/[^a-zA-Z0-9_-]/g, '_');
-
-        const launcherHtml = `<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="refresh" content="0;url=${SecureShield.sanitizeStrict(shareUrl)}">
-  <title>Link Sertifikat Chrome - ${SecureShield.sanitizeHTML(payload.title || 'Asset')}</title>
-  <style>
-    body{background:#0b0f17;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:24px;margin:0;text-align:center}
-    .card{max-width:560px;margin:24px auto;background:#111827;border:1px solid #eab308;border-radius:16px;padding:20px}
-    .btn{display:inline-block;margin-top:14px;background:#2563eb;color:#fff;text-decoration:none;font-weight:800;padding:12px 18px;border-radius:12px}
-    .url{margin-top:12px;background:#090d16;padding:10px;border-radius:10px;font-family:monospace;font-size:11px;word-break:break-all;color:#38bdf8}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h2>Buka Link Sertifikat di Google Chrome</h2>
-    <p>Aset: <strong>${SecureShield.sanitizeHTML(payload.title || 'Untitled Asset')}</strong></p>
-    <div class="url">${SecureShield.sanitizeHTML(shareUrl)}</div>
-    <a class="btn" href="${SecureShield.sanitizeStrict(shareUrl)}" target="_blank" rel="noopener noreferrer">Buka Link Sertifikat Sekarang</a>
-  </div>
-  <script>
-    setTimeout(function() {
-      try { window.location.replace(${JSON.stringify(shareUrl)}); } catch (e) {}
-    }, 150);
-  <\/script>
-</body>
-</html>`;
-
-        try {
-          const blob = new Blob([launcherHtml], { type: 'text/html;charset=utf-8' });
-          const blobUrl = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = blobUrl;
-          link.download = `Link-Sertifikat-Chrome-${safeFileName}.html`;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
-        } catch (_) {}
+        this.persistRecordForCertificatePage(payload);
+        const shareUrl = this.buildChromePdfUrl(payload);
 
         try {
           window.open(shareUrl, '_blank', 'noopener,noreferrer');
@@ -1713,9 +1676,9 @@
 
         const orig = triggerBtn ? triggerBtn.innerText : '';
         if (triggerBtn) {
-          triggerBtn.innerText = 'Siap di Chrome!';
+          triggerBtn.innerText = 'Dibuka di Chrome!';
           setTimeout(() => {
-            if (triggerBtn) triggerBtn.innerText = orig || 'Link di Chrome';
+            if (triggerBtn) triggerBtn.innerText = orig || 'Buka & Unduh Link di Chrome';
           }, 1800);
         }
         return shareUrl;
@@ -1723,6 +1686,7 @@
 
       generateCertificatePDF: async function(auctionData = null, triggerBtn = null) {
         const data = auctionData || activeCertificatePayload || {};
+        this.persistRecordForCertificatePage(data);
         const currentUsr = normalizeIdentityHandle(
           data.printedBy ||
           (typeof authenticatedPiUser !== 'undefined' && authenticatedPiUser && authenticatedPiUser.username) ||
