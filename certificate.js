@@ -1,5 +1,5 @@
 /**
- * certificate.js - Real-time Data Binding & Layout Controller for NFT-GM Certificate
+ * certificate.js - Real-Time Data Binding, PDF Link Sharing & Layout Controller
  */
 
 window.currentAuctionData = null;
@@ -75,7 +75,6 @@ function readCachedAuctionRecord(assetId) {
       return { ...releaseCreator, ...active };
     }
 
-
     const cacheRaw = localStorage.getItem("nusantara_cached_auctions");
     if (cacheRaw) {
       const parsedCache = JSON.parse(cacheRaw);
@@ -86,9 +85,9 @@ function readCachedAuctionRecord(assetId) {
           : [];
       if (assetId) {
         const hit = list.find((item) => item && String(item.id) === String(assetId));
-        if (hit) return hit;
+        if (hit) return { ...releaseCreator, ...hit };
       } else if (list.length > 0) {
-        return list[0];
+        return { ...releaseCreator, ...list[0] };
       }
     }
   } catch (_) {}
@@ -148,7 +147,6 @@ function updateCertificateUI(data) {
       cachedFallback.creator,
     resolvedSeller
   );
-
 
   const resolvedTxId =
     record.hash ||
@@ -216,7 +214,7 @@ function updateCertificateUI(data) {
   const creatorElem = document.getElementById("creator-username");
   const winnerElem = document.getElementById("winner-username");
 
-  if (refElem) refElem.innerText = `NFT-GM/AUC-CERT/2026/10/${shortId}`;
+  if (refElem) refElem.innerText = `NFT-GM/AUC-CERT/2026/12/${shortId}`;
   if (assetElem) assetElem.innerText = mergedData.title || "-";
   if (txElem) txElem.innerText = mergedData.hash || "-";
 
@@ -241,7 +239,7 @@ function updateCertificateUI(data) {
   if (creatorElem) creatorElem.innerText = resolvedCreator || "-";
 
   const cleanWinner = normalizeCertUsername(mergedData.highest_bidder);
-  
+  if (winnerElem) winnerElem.innerText = cleanWinner ? `@${cleanWinner}` : "-";
 
   const primaryPreviewEls = [
     document.getElementById("ss-utama-img-primary"),
@@ -262,6 +260,113 @@ function updateCertificateUI(data) {
   document.title = `Certificate of Authenticity - ${mergedData.title || "NFT-GM"}`;
 }
 
+function buildChromePdfShareUrl() {
+  const data = window.currentAuctionData || {};
+  const url = new URL(window.location.href);
+  const resolvedId = data.id || url.searchParams.get("id");
+  if (resolvedId) {
+    url.searchParams.set("id", String(resolvedId));
+  }
+  url.searchParams.set("format", "pdf");
+  url.searchParams.set("browser", "chrome");
+  return url.toString();
+}
+
+async function copyTextToClipboard(text) {
+  const payload = String(text || "");
+  if (!payload) return false;
+
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(payload);
+      return true;
+    } catch (_) {}
+  }
+
+  try {
+    const tempInput = document.createElement("textarea");
+    tempInput.value = payload;
+    tempInput.setAttribute("readonly", "");
+    tempInput.style.position = "fixed";
+    tempInput.style.left = "-9999px";
+    document.body.appendChild(tempInput);
+    tempInput.select();
+    tempInput.setSelectionRange(0, payload.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(tempInput);
+    return Boolean(ok);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function sharePdfDownloadLinkForChrome(triggerBtn = null) {
+  const data = window.currentAuctionData || {};
+  const statusMsg = document.getElementById("statusMessage");
+  const shareUrl = buildChromePdfShareUrl();
+  const assetTitle = data.title || "NFT-GM Certificate";
+  const refCode = data.id ? String(data.id).substring(0, 8).toUpperCase() : "NFT-GM";
+
+  const shareMessage =
+    `Certificate PDF (${assetTitle} • Ref: ${refCode})\n` +
+    `Buka di Chrome untuk unduh/simpan PDF:\n${shareUrl}`;
+
+  const originalHtml = triggerBtn ? triggerBtn.innerHTML : "";
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.innerHTML = "<span>🔗</span><span>Menyiapkan Link...</span>";
+  }
+
+  try {
+    const copied = await copyTextToClipboard(shareUrl);
+
+    if (typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: `Certificate PDF - ${assetTitle}`,
+          text: `Link unduh PDF sertifikat (${assetTitle}) di Chrome:`,
+          url: shareUrl
+        });
+        if (statusMsg) {
+          statusMsg.innerText = "Link PDF siap dibagikan untuk Chrome";
+          statusMsg.style.color = "#34d399";
+        }
+        return;
+      } catch (shareErr) {
+        if (shareErr && shareErr.name === "AbortError") {
+          if (statusMsg) {
+            statusMsg.innerText = copied ? "Link PDF disalin ke clipboard" : "Berbagi dibatalkan";
+            statusMsg.style.color = copied ? "#34d399" : "#fbbf24";
+          }
+          return;
+        }
+      }
+    }
+
+    if (copied) {
+      if (statusMsg) {
+        statusMsg.innerText = "Link PDF disalin • Tempel di Chrome";
+        statusMsg.style.color = "#34d399";
+      }
+      alert(
+        `Link PDF untuk Chrome berhasil disalin:\n\n${shareUrl}\n\n` +
+        `Buka link di Google Chrome lalu pilih Cetak / Simpan sebagai PDF.`
+      );
+    } else {
+      prompt("Salin link PDF berikut untuk dibuka di Chrome:", shareUrl || shareMessage);
+    }
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.innerHTML = originalHtml || "<span>🔗</span><span>Share Link PDF (Chrome)</span>";
+    }
+  }
+}
+
+window.sharePdfDownloadLinkForChrome = sharePdfDownloadLinkForChrome;
+window.shareWhatsApp = sharePdfDownloadLinkForChrome;
+window.handlePrintPDF = sharePdfDownloadLinkForChrome;
+
 document.addEventListener("DOMContentLoaded", async () => {
   const statusMsg = document.getElementById("statusMessage");
   const urlParams = new URLSearchParams(window.location.search);
@@ -275,13 +380,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   const SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
   const SUPABASE_ANON_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
   let supabaseClient = null;
+  let activeChannel = null;
 
   if (window.supabase && typeof window.supabase.createClient === "function") {
     supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
   } else if (!cachedRecord) {
     if (statusMsg) {
-      statusMsg.innerText = "❌ Library Supabase Tidak Terbaca";
-      statusMsg.style.color = "#f87171";
+      statusMsg.innerText = "Data lokal siap • Menunggu koneksi";
+      statusMsg.style.color = "#fbbf24";
     }
     return;
   }
@@ -304,7 +410,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const auctionItem = Array.isArray(data) ? data[0] : data;
       if (!auctionItem) {
         if (!window.currentAuctionData) {
-          throw new Error("Data lelang kosong di database.");
+          throw new Error("Data lelang tidak ditemukan.");
         }
         return;
       }
@@ -312,12 +418,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       updateCertificateUI(auctionItem);
 
       if (statusMsg) {
-        statusMsg.innerText = "✅ Real-Time Terhubung & Siap!";
+        statusMsg.innerText = "Data tersinkronisasi • Siap dibagikan";
         statusMsg.style.color = "#34d399";
       }
 
-      if (auctionItem.id) {
-        supabaseClient
+      if (auctionItem.id && !activeChannel) {
+        activeChannel = supabaseClient
           .channel("cert-sync-" + auctionItem.id)
           .on(
             "postgres_changes",
@@ -337,7 +443,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
     } catch (err) {
       if (statusMsg && !window.currentAuctionData) {
-        statusMsg.innerText = "❌ Error: " + err.message;
+        statusMsg.innerText = "Kendala sinkronisasi: " + (err?.message || "unknown");
         statusMsg.style.color = "#f87171";
       }
     }
@@ -360,49 +466,22 @@ document.addEventListener("DOMContentLoaded", async () => {
       loadCertificateData().catch(() => {});
     }
   });
+
+  window.addEventListener("beforeunload", () => {
+    if (activeChannel && supabaseClient && typeof supabaseClient.removeChannel === "function") {
+      try {
+        supabaseClient.removeChannel(activeChannel);
+      } catch (_) {}
+    }
+  });
 });
 
 window.CertificateEngine = {
   setAssetData: function(data) {
     updateCertificateUI(data);
   },
-  downloadPDF: function() {
-    if (typeof window.triggerMobilePDFPrint === "function") {
-      window.triggerMobilePDFPrint();
-    } else {
-      window.print();
-    }
+  sharePdfLink: function() {
+    const btn = document.getElementById("sharePdfLinkChromeBtn");
+    return sharePdfDownloadLinkForChrome(btn);
   }
 };
-
-function shareWhatsApp() {
-  const data = window.currentAuctionData || {};
-  const fileId = data.id ? String(data.id).substring(0, 6).toUpperCase() : "NFT-GM";
-  const assetTitle = data.title || "Nusantara NFT";
-  const creatorHandle = normalizeCreatorHandle(
-    data.creator_handle || data.creator_account || data.creator,
-    data.seller
-  ) || "-";
-  const winnerName = normalizeCertUsername(data.highest_bidder || data.winner || "Pioneer");
-  const currentUrl = window.location.href;
-
-  const shareText =
-    `📜 *Sertifikat Resmi NFT-GM*\n` +
-    `🔹 Aset: ${assetTitle}\n` +
-    `🔹 Creator: ${creatorHandle}\n` +
-    `🔹 Pemenang: @${winnerName}\n` +
-    `🔹 Ref ID: ${fileId}\n\n` +
-    `🔗 *Link Sertifikat Resmi:* \n${currentUrl}`;
-
-
-  const waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`;
-  window.open(waUrl, "_blank", "noopener,noreferrer");
-}
-
-function handlePrintPDF() {
-  if (typeof window.triggerMobilePDFPrint === "function") {
-    window.triggerMobilePDFPrint();
-  } else {
-    window.print();
-  }
-}
