@@ -1,5 +1,5 @@
 /**
- * certificate.js - Real-Time Data Binding, Chrome PDF Link Sharing & Layout Controller
+ * certificate.js - Real-Time Certificate Data Binding & Share Link Controller
  */
 
 window.currentAuctionData = null;
@@ -271,11 +271,10 @@ function buildOfficialCertificateUrl() {
     return `${CERTIFICATE_BASE_URL}?id=${encodeURIComponent(resolvedId)}`;
   }
 
-  const currentUrl = new URL(window.location.href);
-  return currentUrl.toString();
+  return CERTIFICATE_BASE_URL;
 }
 
-function buildFormattedCertificateShareText() {
+function buildCertificateShareMessage() {
   const data = window.currentAuctionData || {};
   const assetName = String(data.title || data.asset_name || data.name || "Aset").trim();
   const cleanSeller = normalizeCertUsername(data.seller || data.seller_username || "Seller");
@@ -329,9 +328,9 @@ async function copyTextToClipboard(text) {
   }
 }
 
-async function sharePdfDownloadLinkForChrome(triggerBtn = null) {
+async function shareFormattedCertificateLink(triggerBtn = null) {
   const statusMsg = document.getElementById("statusMessage");
-  const shareText = buildFormattedCertificateShareText();
+  const shareText = buildCertificateShareMessage();
   const certificateLink = buildOfficialCertificateUrl();
 
   const originalHtml = triggerBtn ? triggerBtn.innerHTML : "";
@@ -351,14 +350,14 @@ async function sharePdfDownloadLinkForChrome(triggerBtn = null) {
           url: certificateLink
         });
         if (statusMsg) {
-          statusMsg.innerText = "Link PDF siap dibagikan untuk Chrome";
+          statusMsg.innerText = "Link sertifikat siap dibagikan";
           statusMsg.style.color = "#34d399";
         }
         return;
       } catch (shareErr) {
         if (shareErr && shareErr.name === "AbortError") {
           if (statusMsg) {
-            statusMsg.innerText = copied ? "Format & link disalin ke clipboard" : "Berbagi dibatalkan";
+            statusMsg.innerText = copied ? "Link sertifikat disalin" : "Berbagi dibatalkan";
             statusMsg.style.color = copied ? "#34d399" : "#fbbf24";
           }
           return;
@@ -368,24 +367,25 @@ async function sharePdfDownloadLinkForChrome(triggerBtn = null) {
 
     if (copied) {
       if (statusMsg) {
-        statusMsg.innerText = "Link PDF disalin • Tempel di Chrome";
+        statusMsg.innerText = "Link sertifikat disalin ke clipboard";
         statusMsg.style.color = "#34d399";
       }
-      alert(`${shareText}\n\nLink berhasil disalin. Buka di Chrome untuk unduh/simpan PDF.`);
+      alert(`${shareText}\n\nLink sertifikat berhasil disalin.`);
     } else {
-      prompt("Salin teks dan link sertifikat berikut untuk dibuka di Chrome:", shareText);
+      prompt("Salin teks dan link sertifikat berikut:", shareText);
     }
   } finally {
     if (triggerBtn) {
       triggerBtn.disabled = false;
-      triggerBtn.innerHTML = originalHtml || "<span>🔗</span><span>Share Link PDF (Chrome)</span>";
+      triggerBtn.innerHTML = originalHtml || "<span>🔗</span><span>Share Link Sertifikat</span>";
     }
   }
 }
 
-window.sharePdfDownloadLinkForChrome = sharePdfDownloadLinkForChrome;
-window.shareWhatsApp = sharePdfDownloadLinkForChrome;
-window.handlePrintPDF = sharePdfDownloadLinkForChrome;
+window.shareFormattedCertificateLink = shareFormattedCertificateLink;
+window.sharePdfDownloadLinkForChrome = shareFormattedCertificateLink;
+window.shareWhatsApp = shareFormattedCertificateLink;
+window.handlePrintPDF = shareFormattedCertificateLink;
 
 document.addEventListener("DOMContentLoaded", async () => {
   const statusMsg = document.getElementById("statusMessage");
@@ -500,8 +500,8 @@ window.CertificateEngine = {
   setAssetData: function(data) {
     updateCertificateUI(data);
   },
-  sharePdfLink: function() {
-    const btn = document.getElementById("sharePdfLinkChromeBtn");
-    return sharePdfDownloadLinkForChrome(btn);
+  shareCertificateLink: function() {
+    const btn = document.getElementById("shareCertificateLinkBtn");
+    return shareFormattedCertificateLink(btn);
   }
 };
