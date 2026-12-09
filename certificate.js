@@ -1,11 +1,12 @@
 /**
- * certificate.js - Real-Time Certificate Data Binding & Share Link Controller
+ * certificate.js - Real-Time Certificate Data Binding & Chrome PDF Share Link Controller
  */
 
 window.currentAuctionData = null;
 window.currentEventCertificateData = null;
 
 const CERTIFICATE_BASE_URL = "https://pibox-auction-bridge.vercel.app/certificate.html";
+let isSharingCertificateLink = false;
 
 function normalizeCertUsername(rawUser) {
   return String(rawUser || "").replace(/^@+/, "").trim();
@@ -262,19 +263,19 @@ function updateCertificateUI(data) {
   document.title = `Certificate of Authenticity - ${mergedData.title || "NFT-GM"}`;
 }
 
-function buildOfficialCertificateUrl() {
+function buildChromePdfCertificateUrl() {
   const data = window.currentAuctionData || {};
   const urlParams = new URLSearchParams(window.location.search);
   const resolvedId = String(data.id || urlParams.get("id") || "").trim();
 
   if (resolvedId) {
-    return `${CERTIFICATE_BASE_URL}?id=${encodeURIComponent(resolvedId)}`;
+    return `${CERTIFICATE_BASE_URL}?id=${encodeURIComponent(resolvedId)}&chrome_pdf=1`;
   }
 
-  return CERTIFICATE_BASE_URL;
+  return `${CERTIFICATE_BASE_URL}?chrome_pdf=1`;
 }
 
-function buildCertificateShareMessage() {
+function buildFormattedCertificateShareText() {
   const data = window.currentAuctionData || {};
   const assetName = String(data.title || data.asset_name || data.name || "Aset").trim();
   const cleanSeller = normalizeCertUsername(data.seller || data.seller_username || "Seller");
@@ -286,7 +287,7 @@ function buildCertificateShareMessage() {
       data.tx_hash ||
       (data.id ? String(data.id).substring(0, 8).toUpperCase() : "NFT-GM")
   ).trim();
-  const certificateLink = buildOfficialCertificateUrl();
+  const certificateLink = buildChromePdfCertificateUrl();
 
   return (
     `Certificate of Authenticity - NFT-GM\n\n` +
@@ -328,10 +329,31 @@ async function copyTextToClipboard(text) {
   }
 }
 
-async function shareFormattedCertificateLink(triggerBtn = null) {
+function scheduleChromePdfPrintIfRequested() {
+  const params = new URLSearchParams(window.location.search);
+  const shouldDownloadInChrome = params.get("chrome_pdf") === "1" || params.get("download") === "pdf";
+  if (!shouldDownloadInChrome) return;
+
+  const triggerPrint = () => {
+    try {
+      window.print();
+    } catch (_) {}
+  };
+
+  if (document.readyState === "complete") {
+    setTimeout(triggerPrint, 550);
+  } else {
+    window.addEventListener("load", () => setTimeout(triggerPrint, 550), { once: true });
+  }
+}
+
+async function shareChromeCertificatePdfLink(triggerBtn = null) {
+  if (isSharingCertificateLink) return;
+  isSharingCertificateLink = true;
+
   const statusMsg = document.getElementById("statusMessage");
-  const shareText = buildCertificateShareMessage();
-  const certificateLink = buildOfficialCertificateUrl();
+  const shareText = buildFormattedCertificateShareText();
+  const certificateLink = buildChromePdfCertificateUrl();
 
   const originalHtml = triggerBtn ? triggerBtn.innerHTML : "";
   if (triggerBtn) {
@@ -350,14 +372,14 @@ async function shareFormattedCertificateLink(triggerBtn = null) {
           url: certificateLink
         });
         if (statusMsg) {
-          statusMsg.innerText = "Link sertifikat siap dibagikan";
+          statusMsg.innerText = "Link PDF Chrome siap dibagikan";
           statusMsg.style.color = "#34d399";
         }
         return;
       } catch (shareErr) {
         if (shareErr && shareErr.name === "AbortError") {
           if (statusMsg) {
-            statusMsg.innerText = copied ? "Link sertifikat disalin" : "Berbagi dibatalkan";
+            statusMsg.innerText = copied ? "Link PDF Chrome disalin" : "Berbagi dibatalkan";
             statusMsg.style.color = copied ? "#34d399" : "#fbbf24";
           }
           return;
@@ -367,14 +389,15 @@ async function shareFormattedCertificateLink(triggerBtn = null) {
 
     if (copied) {
       if (statusMsg) {
-        statusMsg.innerText = "Link sertifikat disalin ke clipboard";
+        statusMsg.innerText = "Link PDF Chrome disalin ke clipboard";
         statusMsg.style.color = "#34d399";
       }
-      alert(`${shareText}\n\nLink sertifikat berhasil disalin.`);
+      alert(`${shareText}\n\nBuka link di Chrome untuk mengunduh/menyimpan PDF.`);
     } else {
-      prompt("Salin teks dan link sertifikat berikut:", shareText);
+      prompt("Salin teks dan link sertifikat untuk dibuka di Chrome:", shareText);
     }
   } finally {
+    isSharingCertificateLink = false;
     if (triggerBtn) {
       triggerBtn.disabled = false;
       triggerBtn.innerHTML = originalHtml || "<span>🔗</span><span>Share Link Sertifikat</span>";
@@ -382,10 +405,11 @@ async function shareFormattedCertificateLink(triggerBtn = null) {
   }
 }
 
-window.shareFormattedCertificateLink = shareFormattedCertificateLink;
-window.sharePdfDownloadLinkForChrome = shareFormattedCertificateLink;
-window.shareWhatsApp = shareFormattedCertificateLink;
-window.handlePrintPDF = shareFormattedCertificateLink;
+window.shareChromeCertificatePdfLink = shareChromeCertificatePdfLink;
+window.shareFormattedCertificateLink = shareChromeCertificatePdfLink;
+window.sharePdfDownloadLinkForChrome = shareChromeCertificatePdfLink;
+window.shareWhatsApp = shareChromeCertificatePdfLink;
+window.handlePrintPDF = shareChromeCertificatePdfLink;
 
 document.addEventListener("DOMContentLoaded", async () => {
   const statusMsg = document.getElementById("statusMessage");
@@ -409,6 +433,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       statusMsg.innerText = "Data lokal siap • Menunggu koneksi";
       statusMsg.style.color = "#fbbf24";
     }
+    scheduleChromePdfPrintIfRequested();
     return;
   }
 
@@ -470,6 +495,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   await loadCertificateData();
+  scheduleChromePdfPrintIfRequested();
 
   const refreshFromStorage = () => {
     const latestCached = readCachedAuctionRecord(assetId);
@@ -502,6 +528,6 @@ window.CertificateEngine = {
   },
   shareCertificateLink: function() {
     const btn = document.getElementById("shareCertificateLinkBtn");
-    return shareFormattedCertificateLink(btn);
+    return shareChromeCertificatePdfLink(btn);
   }
 };
