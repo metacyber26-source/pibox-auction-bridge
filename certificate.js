@@ -1,9 +1,11 @@
 /**
- * certificate.js - Real-Time Data Binding, PDF Link Sharing & Layout Controller
+ * certificate.js - Real-Time Data Binding, Chrome PDF Link Sharing & Layout Controller
  */
 
 window.currentAuctionData = null;
 window.currentEventCertificateData = null;
+
+const CERTIFICATE_BASE_URL = "https://pibox-auction-bridge.vercel.app/certificate.html";
 
 function normalizeCertUsername(rawUser) {
   return String(rawUser || "").replace(/^@+/, "").trim();
@@ -260,16 +262,43 @@ function updateCertificateUI(data) {
   document.title = `Certificate of Authenticity - ${mergedData.title || "NFT-GM"}`;
 }
 
-function buildChromePdfShareUrl() {
+function buildOfficialCertificateUrl() {
   const data = window.currentAuctionData || {};
-  const url = new URL(window.location.href);
-  const resolvedId = data.id || url.searchParams.get("id");
+  const urlParams = new URLSearchParams(window.location.search);
+  const resolvedId = String(data.id || urlParams.get("id") || "").trim();
+
   if (resolvedId) {
-    url.searchParams.set("id", String(resolvedId));
+    return `${CERTIFICATE_BASE_URL}?id=${encodeURIComponent(resolvedId)}`;
   }
-  url.searchParams.set("format", "pdf");
-  url.searchParams.set("browser", "chrome");
-  return url.toString();
+
+  const currentUrl = new URL(window.location.href);
+  return currentUrl.toString();
+}
+
+function buildFormattedCertificateShareText() {
+  const data = window.currentAuctionData || {};
+  const assetName = String(data.title || data.asset_name || data.name || "Aset").trim();
+  const cleanSeller = normalizeCertUsername(data.seller || data.seller_username || "Seller");
+  const cleanWinner = normalizeCertUsername(data.highest_bidder || data.winner || "Winner");
+  const refId = String(
+    data.hash ||
+      data.ref_id ||
+      data.tx_id ||
+      data.tx_hash ||
+      (data.id ? String(data.id).substring(0, 8).toUpperCase() : "NFT-GM")
+  ).trim();
+  const certificateLink = buildOfficialCertificateUrl();
+
+  return (
+    `Certificate of Authenticity - NFT-GM\n\n` +
+    `📜 Sertifikat Resmi NFT-GM\n` +
+    `🔹 Aset: ${assetName}\n` +
+    `🔹 Penjual: @${cleanSeller}\n` +
+    `🔹 Pemenang: @${cleanWinner}\n` +
+    `🔹 Ref ID: ${refId}\n\n` +
+    `🔗 Link Sertifikat Resmi:\n` +
+    `${certificateLink}`
+  );
 }
 
 async function copyTextToClipboard(text) {
@@ -301,15 +330,9 @@ async function copyTextToClipboard(text) {
 }
 
 async function sharePdfDownloadLinkForChrome(triggerBtn = null) {
-  const data = window.currentAuctionData || {};
   const statusMsg = document.getElementById("statusMessage");
-  const shareUrl = buildChromePdfShareUrl();
-  const assetTitle = data.title || "NFT-GM Certificate";
-  const refCode = data.id ? String(data.id).substring(0, 8).toUpperCase() : "NFT-GM";
-
-  const shareMessage =
-    `Certificate PDF (${assetTitle} • Ref: ${refCode})\n` +
-    `Buka di Chrome untuk unduh/simpan PDF:\n${shareUrl}`;
+  const shareText = buildFormattedCertificateShareText();
+  const certificateLink = buildOfficialCertificateUrl();
 
   const originalHtml = triggerBtn ? triggerBtn.innerHTML : "";
   if (triggerBtn) {
@@ -318,14 +341,14 @@ async function sharePdfDownloadLinkForChrome(triggerBtn = null) {
   }
 
   try {
-    const copied = await copyTextToClipboard(shareUrl);
+    const copied = await copyTextToClipboard(shareText);
 
     if (typeof navigator.share === "function") {
       try {
         await navigator.share({
-          title: `Certificate PDF - ${assetTitle}`,
-          text: `Link unduh PDF sertifikat (${assetTitle}) di Chrome:`,
-          url: shareUrl
+          title: "Certificate of Authenticity - NFT-GM",
+          text: shareText,
+          url: certificateLink
         });
         if (statusMsg) {
           statusMsg.innerText = "Link PDF siap dibagikan untuk Chrome";
@@ -335,7 +358,7 @@ async function sharePdfDownloadLinkForChrome(triggerBtn = null) {
       } catch (shareErr) {
         if (shareErr && shareErr.name === "AbortError") {
           if (statusMsg) {
-            statusMsg.innerText = copied ? "Link PDF disalin ke clipboard" : "Berbagi dibatalkan";
+            statusMsg.innerText = copied ? "Format & link disalin ke clipboard" : "Berbagi dibatalkan";
             statusMsg.style.color = copied ? "#34d399" : "#fbbf24";
           }
           return;
@@ -348,12 +371,9 @@ async function sharePdfDownloadLinkForChrome(triggerBtn = null) {
         statusMsg.innerText = "Link PDF disalin • Tempel di Chrome";
         statusMsg.style.color = "#34d399";
       }
-      alert(
-        `Link PDF untuk Chrome berhasil disalin:\n\n${shareUrl}\n\n` +
-        `Buka link di Google Chrome lalu pilih Cetak / Simpan sebagai PDF.`
-      );
+      alert(`${shareText}\n\nLink berhasil disalin. Buka di Chrome untuk unduh/simpan PDF.`);
     } else {
-      prompt("Salin link PDF berikut untuk dibuka di Chrome:", shareUrl || shareMessage);
+      prompt("Salin teks dan link sertifikat berikut untuk dibuka di Chrome:", shareText);
     }
   } finally {
     if (triggerBtn) {
