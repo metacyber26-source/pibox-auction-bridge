@@ -97,6 +97,17 @@ function readCachedAuctionRecord(assetId) {
   return null;
 }
 
+function persistCertificateCache(record) {
+  const cleanRecord = extractAuctionRecordFromPayload(record);
+  if (!cleanRecord) return;
+  try {
+    localStorage.setItem("pibox_active_certificate_data", JSON.stringify(cleanRecord));
+    if (cleanRecord.id) {
+      localStorage.setItem(`pibox_cert_asset_${String(cleanRecord.id)}`, JSON.stringify(cleanRecord));
+    }
+  } catch (_) {}
+}
+
 function readModalCertificateFallback() {
   try {
     const modalEl =
@@ -277,6 +288,7 @@ function updateCertificateUI(data) {
 
   window.currentAuctionData = mergedData;
   window.currentEventCertificateData = mergedData;
+  persistCertificateCache(mergedData);
 
   const shortId = mergedData.id
     ? String(mergedData.id).replace(/[^a-zA-Z0-9]/g, "").substring(0, 6).toUpperCase() || "NFT-GM"
@@ -353,8 +365,8 @@ function buildChromePdfCertificateUrl(overrideRecord = null) {
 function buildFormattedCertificateShareText(overrideRecord = null) {
   const data = getActiveCertificatePayload(overrideRecord);
   const assetName = String(data.title || data.asset_name || data.name || "Aset").trim();
-  const cleanSeller = normalizeCertUsername(data.seller || data.seller_username || "Seller");
-  const cleanWinner = normalizeCertUsername(data.highest_bidder || data.winner || "Winner");
+  const cleanSeller = normalizeCertUsername(data.seller || data.seller_username || "Seller") || "Seller";
+  const cleanWinner = normalizeCertUsername(data.highest_bidder || data.winner || "Winner") || "Winner";
   const refId = String(
     data.hash ||
       data.ref_id ||
@@ -416,9 +428,9 @@ function scheduleChromePdfPrintIfRequested() {
   };
 
   if (document.readyState === "complete") {
-    setTimeout(triggerPrint, 550);
+    setTimeout(triggerPrint, 600);
   } else {
-    window.addEventListener("load", () => setTimeout(triggerPrint, 550), { once: true });
+    window.addEventListener("load", () => setTimeout(triggerPrint, 600), { once: true });
   }
 }
 
@@ -443,21 +455,20 @@ async function shareChromeCertificatePdfLink(triggerBtn = null, overrideRecord =
       try {
         await navigator.share({
           title: "Certificate of Authenticity - NFT-GM",
-          text: shareText,
-          url: certificateLink
+          text: shareText
         });
         if (statusMsg) {
           statusMsg.innerText = "Link PDF Chrome siap dibagikan";
           statusMsg.style.color = "#34d399";
         }
-        return;
+        return certificateLink;
       } catch (shareErr) {
         if (shareErr && shareErr.name === "AbortError") {
           if (statusMsg) {
             statusMsg.innerText = copied ? "Link PDF Chrome disalin" : "Berbagi dibatalkan";
             statusMsg.style.color = copied ? "#34d399" : "#fbbf24";
           }
-          return;
+          return certificateLink;
         }
       }
     }
@@ -471,6 +482,7 @@ async function shareChromeCertificatePdfLink(triggerBtn = null, overrideRecord =
     } else {
       prompt("Salin teks dan link sertifikat untuk dibuka di Chrome:", shareText);
     }
+    return certificateLink;
   } finally {
     isSharingCertificateLink = false;
     if (triggerBtn) {
@@ -486,6 +498,8 @@ window.sharePdfDownloadLinkForChrome = shareChromeCertificatePdfLink;
 window.openSaveCertificateHtml = shareChromeCertificatePdfLink;
 window.shareWhatsApp = shareChromeCertificatePdfLink;
 window.handlePrintPDF = shareChromeCertificatePdfLink;
+window.buildChromePdfCertificateUrl = buildChromePdfCertificateUrl;
+window.buildFormattedCertificateShareText = buildFormattedCertificateShareText;
 
 document.addEventListener("DOMContentLoaded", async () => {
   syncShareLinkButtons();
