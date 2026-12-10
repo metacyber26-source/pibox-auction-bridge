@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Tabel Daftar Peserta & Saldo Jaminan - PiBox Bridge</title>
+  <title>Tabel Daftar Peserta &amp; Saldo Jaminan - PiBox Bridge</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://sdk.minepi.com/pi-sdk.js"></script>
@@ -21,7 +21,7 @@
     <div class="flex flex-wrap justify-between items-center gap-3 border-b border-gray-800 pb-3">
       <div>
         <h2 class="text-sm font-bold text-yellow-400">Tabel Daftar Peserta &amp; Rincian Jaminan (Patokan Penawaran Lelang)</h2>
-        <p class="text-[10px] text-gray-400">Status AKTIF = Dapat Menawar &bull; Status PENDING / Tidak Terdaftar = Ditolak Menawar &bull; Klik &#9664; / &#9654; untuk tukar kolom</p>
+        <p class="text-[10px] text-gray-400">Status AKTIF (Hanya via Admin) = Dapat Menawar &bull; Status PENDING = Tombol Penawaran Terkunci &bull; Klik &#9664; / &#9654; untuk tukar kolom</p>
       </div>
 
       <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
@@ -85,11 +85,11 @@
       </div>
 
       <div class="border border-gray-800 rounded-xl overflow-x-auto overflow-y-auto max-h-[70vh] min-h-[280px] custom-scrollbar bg-gray-950/60">
-        <table class="w-full text-left text-[11px] text-gray-300 min-w-[1320px] border-collapse">
+        <table class="w-full text-left text-[11px] text-gray-300 min-w-[1460px] border-collapse">
           <thead id="buyersTableHead" class="bg-gray-950 text-gray-400 uppercase text-[9px] border-b border-gray-800 sticky top-0 z-30 shadow-md">
           </thead>
           <tbody id="buyersTableBody" class="divide-y divide-gray-800/80">
-            <tr><td colspan="14" class="text-center py-10 text-gray-500 animate-pulse">Memuat data peserta...</td></tr>
+            <tr><td colspan="15" class="text-center py-10 text-gray-500 animate-pulse">Memuat data peserta...</td></tr>
           </tbody>
         </table>
       </div>
@@ -163,12 +163,11 @@
     const COLLATERAL_AMOUNT_PI = 35;
     const REGISTRATION_FEE_PI = 1;
     const SERVER_FEE_PER_ASSET_PI = 0.2;
-    const PASSIVE_REGISTRATION_FEE_PI = 0.8;
 
     const ADMIN_USERNAMES = ["Ful21", "s9t9munah"];
     const TREASURY_AND_OWNER_USERNAMES = ["Ful21", "SIREP74"];
 
-    const BUYERS_COL_STORAGE_KEY = "pibox_buyers_table_col_order_v3";
+    const BUYERS_COL_STORAGE_KEY = "pibox_buyers_table_col_order_v4";
 
     const DEFAULT_BUYER_COLUMNS = [
       "role",
@@ -178,6 +177,7 @@
       "buyerInitial",
       "buyerDeduction",
       "buyerFinal",
+      "shortfallTo35",
       "status",
       "refund",
       "wallet",
@@ -193,6 +193,7 @@
       buyerInitial:    { label: "Saldo Awal Buyer", align: "text-right", color: "text-emerald-300" },
       buyerDeduction:  { label: "Potongan Buyer", align: "text-right", color: "text-red-400" },
       buyerFinal:      { label: "Saldo Akhir Buyer", align: "text-right", color: "text-emerald-400" },
+      shortfallTo35:   { label: "Kurang ke 35 Pi", align: "text-right", color: "text-cyan-300" },
       status:          { label: "Status", align: "text-center", color: "text-gray-300" },
       refund:          { label: "Pengembalian Jaminan", align: "text-center", color: "text-purple-300" },
       wallet:          { label: "Wallet Pengguna", align: "text-left", color: "text-gray-300" },
@@ -218,6 +219,9 @@
       },
       mul(a, count) {
         return this.fromMicro(Math.round(this.toMicro(a) * Math.max(0, Number(count || 0))));
+      },
+      format2(val) {
+        return this.fromMicro(this.toMicro(val)).toFixed(2);
       }
     };
 
@@ -245,6 +249,55 @@
       } catch (_) {
         return null;
       }
+    }
+
+    async function callPiApiEndpointWithRetry(endpointPath, payload, maxRetries = 6) {
+      const bodyStr = JSON.stringify(payload || {});
+      for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        try {
+          const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+          const res = await fetch(endpointPath, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: bodyStr,
+            signal: controller ? controller.signal : undefined
+          });
+          if (timer) clearTimeout(timer);
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data && data.ok !== false) return { ok: true, data };
+          if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+            return { ok: false, error: data?.error || `HTTP ${res.status}` };
+          }
+        } catch (err) {
+          if (attempt === maxRetries) return { ok: false, error: err?.message || `Gagal menghubungi ${endpointPath}` };
+        }
+        await new Promise((r) => setTimeout(r, 200 * attempt));
+      }
+      return { ok: false, error: `Gagal memproses ${endpointPath}` };
+    }
+
+    async function fastApprovePiPayment(paymentId, contextMeta = {}) {
+      if (!paymentId) return { ok: false };
+      return callPiApiEndpointWithRetry("/api/pi-payment-approve", {
+        paymentId: String(paymentId),
+        amount: Number(contextMeta.amount || 0),
+        role: contextMeta.role || "refund",
+        payerUsername: String(contextMeta.username || "").trim().replace(/^@+/, ""),
+        sandbox: Boolean(IS_TESTNET)
+      }, 6);
+    }
+
+    async function fastCompletePiPayment(paymentId, txid, contextMeta = {}) {
+      if (!paymentId) return { ok: false };
+      return callPiApiEndpointWithRetry("/api/pi-payment-complete", {
+        paymentId: String(paymentId),
+        txid: String(txid || ""),
+        amount: Number(contextMeta.amount || 0),
+        role: contextMeta.role || "refund",
+        payerUsername: String(contextMeta.username || "").trim().replace(/^@+/, ""),
+        sandbox: Boolean(IS_TESTNET)
+      }, 6);
     }
 
     function loadBuyersColumnOrder() {
@@ -291,7 +344,7 @@
       },
       enforceAdminAccess(username) {
         if (!this.verifyAdminAction(username)) {
-          throw new Error("AKSES DITOLAK: Hanya Admin yang dapat mengubah status peserta.");
+          throw new Error("AKSES DITOLAK: Hanya Admin (@Ful21 / @s9t9munah) yang dapat mengubah status peserta.");
         }
         return true;
       },
@@ -386,6 +439,33 @@
         });
       },
 
+      computeDistinctFirstBidAssetsForUser(cleanUser) {
+        const lower = cleanUser.toLowerCase();
+        const assetSet = new Set();
+        (assetBidReportsCache || []).forEach(r => {
+          if (!r) return;
+          const u = String(r.username || r.bidder || "").trim().replace(/^@+/, "").toLowerCase();
+          if (u === lower) {
+            const aid = String(r.auction_id ?? r.asset_id ?? "").trim();
+            if (aid) assetSet.add(aid);
+          }
+        });
+        try {
+          const localReports = JSON.parse(localStorage.getItem("pibox_asset_bid_reports_v1") || "[]");
+          if (Array.isArray(localReports)) {
+            localReports.forEach(r => {
+              if (!r) return;
+              const u = String(r.username || r.bidder || "").trim().replace(/^@+/, "").toLowerCase();
+              if (u === lower) {
+                const aid = String(r.auction_id ?? r.asset_id ?? "").trim();
+                if (aid) assetSet.add(aid);
+              }
+            });
+          }
+        } catch (_) {}
+        return assetSet.size;
+      },
+
       mergeWithLocalLedger(dbRows) {
         const v2PrimaryMap = this.readLocalMap(this.ledgerKey);
         const v2LegacyMap = this.readLocalMap(this.legacyLedgerKey);
@@ -408,8 +488,17 @@
             rawRow.buyer_initial_balance ?? c2.buyer_initial_balance ?? rawRow.buyer_deposit_balance ?? c2.buyer_deposit_balance ?? 0
           );
 
-          const sellerDeduction = this.toExact(rawRow.seller_deduction_fee ?? c2.seller_deduction_fee ?? 0);
-          const buyerDeduction = this.toExact(rawRow.buyer_deduction_fee ?? c2.buyer_deduction_fee ?? 0);
+          const storedSellerDeduction = this.toExact(rawRow.seller_deduction_fee ?? c2.seller_deduction_fee ?? 0);
+          const sellerDeduction = rawSellerInitial > 0
+            ? Math.max(REGISTRATION_FEE_PI, storedSellerDeduction)
+            : storedSellerDeduction;
+
+          const firstBidAssetCount = this.computeDistinctFirstBidAssetsForUser(uname);
+          const expectedMinBuyerDeduction = rawBuyerInitial > 0
+            ? PiLedgerMath.add(REGISTRATION_FEE_PI, PiLedgerMath.mul(SERVER_FEE_PER_ASSET_PI, firstBidAssetCount))
+            : PiLedgerMath.mul(SERVER_FEE_PER_ASSET_PI, firstBidAssetCount);
+          const storedBuyerDeduction = this.toExact(rawRow.buyer_deduction_fee ?? c2.buyer_deduction_fee ?? 0);
+          const buyerDeduction = Math.max(storedBuyerDeduction, expectedMinBuyerDeduction);
 
           const sellerFinal = rawSellerInitial > 0
             ? PiLedgerMath.sub(rawSellerInitial, sellerDeduction)
@@ -419,8 +508,11 @@
             : this.toExact(rawRow.buyer_deposit_balance ?? 0);
           const totalFinalRefundable = PiLedgerMath.add(sellerFinal, buyerFinal);
 
-          const sellerDeficit = rawSellerInitial > 0 ? PiLedgerMath.sub(COLLATERAL_AMOUNT_PI, rawSellerInitial) : 0;
-          const buyerDeficit = rawBuyerInitial > 0 ? PiLedgerMath.sub(COLLATERAL_AMOUNT_PI, rawBuyerInitial) : 0;
+          const hasSellerRole = rawSellerInitial > 0 || sellerFinal > 0 || /penjual|seller/i.test(String(rawRow.role || c2.role || ""));
+          const hasBuyerRole = rawBuyerInitial > 0 || buyerFinal > 0 || /pembeli|buyer/i.test(String(rawRow.role || c2.role || ""));
+
+          const sellerDeficit = hasSellerRole ? PiLedgerMath.sub(COLLATERAL_AMOUNT_PI, rawSellerInitial) : 0;
+          const buyerDeficit = hasBuyerRole ? PiLedgerMath.sub(COLLATERAL_AMOUNT_PI, rawBuyerInitial) : 0;
           const totalDeficit = PiLedgerMath.add(sellerDeficit, buyerDeficit);
 
           const walletVal = (
@@ -432,23 +524,12 @@
             "-"
           ).toString().trim();
 
-          const manualApproved = Boolean(rawRow.manual_approved || c2.manual_approved);
-          const sellerQualified = rawSellerInitial > 0 && PiLedgerMath.toMicro(rawSellerInitial) >= PiLedgerMath.toMicro(COLLATERAL_AMOUNT_PI);
-          const buyerQualified = rawBuyerInitial > 0 && PiLedgerMath.toMicro(rawBuyerInitial) >= PiLedgerMath.toMicro(COLLATERAL_AMOUNT_PI);
+          // ATURAN BARU: Semua peserta default PENDING. Hanya berubah AKTIF jika di-approve eksplisit oleh Admin.
           const normalizedDbStatus = String(rawRow.status || c2.status || "pending").toLowerCase().trim();
-          const isExplicitManualPending = (rawRow.manual_approved === false && normalizedDbStatus === "pending");
+          const isExplicitAdminApproved = Boolean(rawRow.manual_approved === true || c2.manual_approved === true) &&
+            ["approved", "aktif", "active"].includes(normalizedDbStatus);
 
-          const effectiveStatus = (!isExplicitManualPending && (
-            sellerQualified ||
-            buyerQualified ||
-            manualApproved ||
-            normalizedDbStatus === "approved" ||
-            normalizedDbStatus === "aktif" ||
-            normalizedDbStatus === "active"
-          )) ? "approved" : "pending";
-
-          const hasSellerRole = rawSellerInitial > 0 || sellerFinal > 0 || /penjual|seller/i.test(String(rawRow.role || c2.role || ""));
-          const hasBuyerRole = rawBuyerInitial > 0 || buyerFinal > 0 || /pembeli|buyer/i.test(String(rawRow.role || c2.role || ""));
+          const effectiveStatus = isExplicitAdminApproved ? "approved" : "pending";
 
           mapByUser.set(k, {
             ...c1,
@@ -467,6 +548,7 @@
             seller_topup_needed: sellerDeficit,
             buyer_topup_needed: buyerDeficit,
             total_topup_needed: totalDeficit,
+            manual_approved: isExplicitAdminApproved,
             status: effectiveStatus,
             wallet_address: walletVal
           });
@@ -489,7 +571,6 @@
           }
         });
 
-        // Rekonsiliasi penawar yang tercatat di auction_bidder_frequencies / asset_bid_reports jika belum ada di buyers
         (bidderFrequenciesCache || []).forEach(f => {
           const uname = (f.username || "").toString().trim().replace(/^@+/, "");
           if (!uname) return;
@@ -505,6 +586,7 @@
               buyer_deduction_fee: 0,
               buyer_deposit_balance: 0,
               deposit_balance: 0,
+              manual_approved: false,
               status: "pending"
             }, k);
           }
@@ -525,6 +607,7 @@
               buyer_deduction_fee: 0,
               buyer_deposit_balance: 0,
               deposit_balance: 0,
+              manual_approved: false,
               status: "pending"
             }, k);
           }
@@ -552,7 +635,7 @@
         if (supabaseClient) {
           try {
             this.channel = supabaseClient
-              .channel("buyers-table-live-sync-v6")
+              .channel("buyers-table-live-sync-v7")
               .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => fetchBuyersList())
@@ -574,7 +657,7 @@
           supabaseClient.from("buyers").select("*").order("username", { ascending: true }),
           supabaseClient.from("auctions").select("id, seller, highest_bidder, status"),
           supabaseClient.from("auction_bidder_frequencies").select("username, ok_clicks"),
-          supabaseClient.from("asset_bid_reports").select("username, bid_round"),
+          supabaseClient.from("asset_bid_reports").select("username, auction_id, bid_round"),
           supabaseClient.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle()
         ]);
 
@@ -651,7 +734,6 @@
       const isAdmin = _BuyersAccessGuardian.verifyAdminAction(currentUsr);
       const isTreasuryOrOwner = _BuyersAccessGuardian.verifyTreasuryOrOwner(currentUsr);
 
-      // Update KPI Keuangan Real-Time
       let activeCnt = 0;
       let pendingCnt = 0;
       let sumInitial = 0;
@@ -709,6 +791,8 @@
         const buyerFinal = _BuyersTableSyncGuardian.toExact(b.buyer_deposit_balance ?? 0);
 
         const totalRefundable = PiLedgerMath.add(sellerFinal, buyerFinal);
+        const sellerDeficit = _BuyersTableSyncGuardian.toExact(b.seller_topup_needed ?? 0);
+        const buyerDeficit = _BuyersTableSyncGuardian.toExact(b.buyer_topup_needed ?? 0);
         const topUpNeeded = _BuyersTableSyncGuardian.toExact(b.total_topup_needed ?? 0);
 
         const status = (b.status || "pending").toLowerCase();
@@ -719,9 +803,14 @@
         const isActive = status === "approved" || status === "aktif" || status === "active";
         const statusBadge = isActive
           ? `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">AKTIF</span>`
-          : topUpNeeded > 0
-            ? `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">PENDING (KURANG ${topUpNeeded.toFixed(2)} Pi)</span>`
-            : `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">PENDING</span>`;
+          : `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">PENDING</span>`;
+
+        const deficitParts = [];
+        if (sellerDeficit > 0) deficitParts.push(`S: ${sellerDeficit.toFixed(2)} Pi`);
+        if (buyerDeficit > 0) deficitParts.push(`B: ${buyerDeficit.toFixed(2)} Pi`);
+        const shortfallCellHtml = topUpNeeded > 0
+          ? `<span class="font-mono font-bold text-amber-300" title="${escapeHtmlAttr(deficitParts.join(' | '))}">${topUpNeeded.toFixed(2)} Pi</span>`
+          : `<span class="font-mono text-emerald-400">0.00 Pi</span>`;
 
         let refundCellHtml = `<span class="font-mono font-bold text-gray-400">${totalRefundable.toFixed(2)} Pi</span>`;
         if (totalRefundable > 0 && isTreasuryOrOwner) {
@@ -758,6 +847,7 @@
           buyerInitial: `<td class="p-2.5 text-right font-mono text-emerald-200">${buyerInitial.toFixed(2)} Pi</td>`,
           buyerDeduction: `<td class="p-2.5 text-right font-mono text-red-400">-${buyerDeduction.toFixed(2)} Pi</td>`,
           buyerFinal: `<td class="p-2.5 text-right font-mono text-emerald-400 font-extrabold">${buyerFinal.toFixed(2)} Pi</td>`,
+          shortfallTo35: `<td class="p-2.5 text-right whitespace-nowrap">${shortfallCellHtml}</td>`,
           status: `<td class="p-2.5 text-center">${statusBadge}</td>`,
           refund: `<td class="p-2.5 text-center">${refundCellHtml}</td>`,
           wallet: `
@@ -790,9 +880,6 @@
       tbody.innerHTML = htmlChunks.join("");
     }
 
-    // =========================================================================
-    // HARD-RESET KEUANGAN 0 PI & RESET SELURUH DATA TAWARAN
-    // =========================================================================
     async function executeHardResetZeroFinancialsAndBids(skipConfirm = false) {
       if (auctionResetInFlight) return;
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
@@ -802,9 +889,9 @@
           _BuyersAccessGuardian.enforceTreasuryAccess(currentUsr);
           const ok = confirm(
             "RESET KEUANGAN & DATA TAWARAN KE 0.00 PI?\n\n" +
-            "1. Semua saldo awal, semua jenis potongan, dan saldo akhir peserta direset menjadi 0.00 Pi (tanpa sisa dana Pi).\n" +
-            "2. Seluruh data penawaran (auction_bids, asset_bid_reports, auction_bidder_frequencies, log keuangan) direset bersih ke nol.\n" +
-            "3. Status seluruh peserta disetel ke PENDING sampai jaminan baru disetor.\n\nLanjutkan?"
+            "1. Semua saldo awal, semua jenis potongan, dan saldo akhir peserta direset menjadi 0.00 Pi.\n" +
+            "2. Seluruh data penawaran direset bersih ke nol.\n" +
+            "3. Status seluruh peserta disetel ke PENDING.\n\nLanjutkan?"
           );
           if (!ok) return;
         }
@@ -819,7 +906,6 @@
         const nowIso = new Date().toISOString();
         const nowMs = Date.now();
 
-        // 1. Bersihkan semua storage lokal keuangan & tawaran
         [
           "pibox_collateral_ledger_v2",
           "pibox_agi_collateral_ledger_v2",
@@ -838,7 +924,6 @@
           localStorage.setItem("pibox_ledger_report_feed_v1", JSON.stringify([]));
         } catch (_) {}
 
-        // Pertahankan daftar username peserta yang sudah tercatat dengan saldo & potongan 0.00 Pi
         const zeroedParticipants = (buyersList || []).map(b => {
           const uname = (b.username || "").toString().trim().replace(/^@+/, "");
           const zeroRec = {
@@ -865,7 +950,6 @@
         }).filter(r => r.username);
 
         if (supabaseClient) {
-          // Reset semua baris di buyers menjadi 0.00 Pi & pending
           await supabaseClient
             .from("buyers")
             .update({
@@ -884,7 +968,6 @@
             })
             .neq("username", "");
 
-          // Reset seluruh tabel tawaran & log keuangan Pi
           await Promise.all([
             supabaseClient.from("auction_bids").delete().neq("bidder", ""),
             supabaseClient.from("asset_bid_reports").delete().neq("username", ""),
@@ -893,7 +976,6 @@
             supabaseClient.from("pi_payments").delete().neq("payment_id", "")
           ]);
 
-          // Reset highest_bid & highest_bidder pada semua aset lelang kembali ke harga awal
           const { data: allAuctions } = await supabaseClient.from("auctions").select("id, reserve_price");
           if (Array.isArray(allAuctions)) {
             for (const auc of allAuctions) {
@@ -1019,7 +1101,7 @@
           return;
         }
 
-        const { username, sellerFinal, buyerFinal, totalRefund } = pendingTreasuryRefundTarget;
+        const { username, totalRefund } = pendingTreasuryRefundTarget;
         const piInstance = ensurePiSdkReady();
         if (!piInstance || typeof piInstance.createPayment !== "function") {
           feedbackEl.innerText = "Pi SDK tidak tersedia di browser ini. Buka melalui Pi Browser.";
@@ -1031,15 +1113,28 @@
         if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.innerText = "Memproses Pi SDK..."; }
 
         const txResult = await new Promise((resolve, reject) => {
+          let settled = false;
+          let approvedPid = "";
+          const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+          const fail = (e) => { if (!settled) { settled = true; reject(e); } };
+
           piInstance.createPayment({
             amount: totalRefund,
             memo: `PIBOX-REFUND-${totalRefund.toFixed(2)}PI-TO:@${username}`,
             metadata: { type: "collateral_refund", recipientUsername: username, recipientWallet: targetWallet, totalRefund }
           }, {
-            onReadyForServerApproval: () => {},
-            onReadyForServerCompletion: (pid, txid) => resolve({ txid: txid || pid }),
-            onCancel: () => reject(new Error("Pengembalian jaminan dibatalkan.")),
-            onError: (e) => reject(new Error(e?.message || "Pi SDK error"))
+            onReadyForServerApproval: (pid) => {
+              approvedPid = pid;
+              fastApprovePiPayment(pid, { username, role: "refund", amount: totalRefund }).catch(() => {});
+            },
+            onReadyForServerCompletion: async (pid, txid) => {
+              const finalPid = pid || approvedPid;
+              await fastApprovePiPayment(finalPid, { username, role: "refund", amount: totalRefund }).catch(() => {});
+              const comp = await fastCompletePiPayment(finalPid, txid, { username, role: "refund", amount: totalRefund });
+              done({ txid: txid || comp?.data?.payment?.transaction?.txid || finalPid });
+            },
+            onCancel: () => fail(new Error("Pengembalian jaminan dibatalkan.")),
+            onError: (e) => fail(new Error(e?.message || "Pi SDK error"))
           });
         });
 
@@ -1054,6 +1149,7 @@
           buyer_deduction_fee: 0,
           buyer_deposit_balance: 0,
           deposit_balance: 0,
+          manual_approved: false,
           status: "pending",
           updated_at: nowIso
         };
@@ -1137,6 +1233,16 @@
           updated_at: nowIso,
           ts: Date.now()
         });
+
+        try {
+          if (typeof BroadcastChannel !== "undefined") {
+            ["pibox_collateral_claim_channel", "pibox_collateral_unified_sync_v1", "pibox_global_state_sync_v1"].forEach((chName) => {
+              const bc = new BroadcastChannel(chName);
+              bc.postMessage({ type: "status_updated", username, status: isApproved ? "approved" : "pending", ts: Date.now() });
+              bc.close();
+            });
+          }
+        } catch (_) {}
 
         await fetchBuyersList();
       } catch (err) {
