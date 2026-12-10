@@ -83,7 +83,6 @@
       },
 
       evaluateRoleStatusByBalance(initialBalancePi, manualOverride = false) {
-        // Default selalu PENDING; hanya AKTIF jika di-approve secara eksplisit oleh Admin
         if (manualOverride === true) {
           return 'active';
         }
@@ -242,6 +241,25 @@
           .join('');
       }
       return text;
+    }
+
+    // Helper: Update row safely even if a schema cache lacks `updated_at`
+    async function safeTableUpdate(tableName, payload, matchColumn, matchValue) {
+      if (!supabaseClient) return { error: new Error('Supabase client unavailable') };
+      let res = await supabaseClient
+        .from(tableName)
+        .update(payload)
+        .eq(matchColumn, matchValue);
+
+      if (res.error && /updated_at/i.test(String(res.error.message || ''))) {
+        const sanitized = { ...(payload || {}) };
+        delete sanitized.updated_at;
+        res = await supabaseClient
+          .from(tableName)
+          .update(sanitized)
+          .eq(matchColumn, matchValue);
+      }
+      return res;
     }
 
     // =========================================================================
@@ -511,7 +529,6 @@
           el.textContent = evalState.isOpen ? `Sisa: ${evalState.countdownText}` : evalState.badgeText;
         });
 
-        // Otomatis aktifkan / nonaktifkan tombol "Tawar Sekarang" saat status waktu lelang berubah
         if (prevOpen !== Boolean(evalState.isOpen)) {
           if (typeof renderGallery === 'function') renderGallery();
           if (typeof syncDetailModalBidButtonState === 'function') syncDetailModalBidButtonState();
@@ -561,26 +578,6 @@
       REGISTRATION_FEE_PI: 1,
       FIRST_BID_SERVER_FEE_PI: 0.2,
       SELLER_SERVER_FEE_PI: 0.2,
-      SETTLED_SESSIONS_KEY: 'pibox_settled_auction_sessions_v1',
-      USER_LEDGER_SUMMARY_KEY: 'pibox_user_settlement_summary_v1',
-      REPORT_FEED_KEY: 'pibox_ledger_report_feed_v1',
-      SELLER_SERVER_FEES_KEY: 'pibox_seller_server_fees_v1',
-      CHANNEL_NAME: 'pibox_ledger_settlement_bus_v1',
-
-      readJson(key, fallback) {
-        try {
-          const raw = localStorage.getItem(key);
-          return raw ? JSON.parse(raw) : fallback;
-        } catch (_) {
-          return fallback;
-        }
-      },
-
-      writeJson(key, val) {
-        try {
-          localStorage.setItem(key, JSON.stringify(val));
-        } catch (_) {}
-      },
 
       normalizeUser(u) {
         return (u || '').toString().trim().replace(/^@+/, '').toLowerCase();
@@ -632,7 +629,6 @@
         const buyerShortfall = hasBuyerRole ? PiPrecisionMath.sub(this.BASE_COLLATERAL_PI, buyerInitial) : 0;
         const sellerShortfall = hasSellerRole ? PiPrecisionMath.sub(this.BASE_COLLATERAL_PI, sellerInitial) : 0;
 
-        // ATURAN LOGIKA #1 & #3: Status default PENDING. Hanya AKTIF jika manual_approved === true oleh Admin.
         const normStatus = String(rec.status || 'pending').toLowerCase().trim();
         const isManualApproved = Boolean(rec.manual_approved === true);
         const isActiveInTable = isManualApproved && ['approved', 'aktif', 'active'].includes(normStatus);
@@ -723,9 +719,6 @@
 
     window.PiLedgerSettlementEngine = PiLedgerSettlementEngine;
 
-    // =========================================================================
-    // LOGIKA #2, #3, #4, #6: PENJAGA KELAYAKAN PENAWARAN & TOMBOL LIST ASET
-    // =========================================================================
     const AuctionBidEligibilityGuard = {
       evaluateSnapshot(username) {
         const cleanUser = normalizeIdentityHandle(username);
@@ -812,7 +805,7 @@
             const { data, error } = await supabaseClient
               .from('buyers')
               .select('*')
-              .ilike('username', cleanUser)
+              .ilike('username', escapeSqlLikePattern(cleanUser))
               .maybeSingle();
             if (!error && data) {
               dbRecord = data;
@@ -1309,9 +1302,6 @@
       if (modal) modal.classList.add('hidden');
     }
 
-    // =========================================================================
-    // LOGIKA #5: TOMBOL SERTIFIKAT HANYA DAPAT DIAKSES OLEH ADMIN
-    // =========================================================================
     const CertificateSystemGuardian = {
       certificatePageBaseUrl: 'https://pibox-auction-bridge.vercel.app/certificate.html',
 
@@ -1424,7 +1414,7 @@
           title: auctionData?.title || 'Untitled Asset',
           seller: auctionData?.seller || '-',
           highestBidder: auctionData?.highest_bidder || auctionData?.highestBidder || '-',
-          highest_bidder: auctionData?.highest_bidder || auctionData?.highestBidder || '-',
+          highest_bid_user: auctionData?.highest_bidder || auctionData?.highestBidder || '-',
           category: auctionData?.category || '-',
           hash: auctionData?.hash || auctionData?.tx_hash || auctionData?.tx_id || '-',
           pricePi: auctionData?.pricePi || PiPrecisionMath.formatPi(auctionData?.highest_bid || auctionData?.reserve_price || 0),
@@ -1773,7 +1763,6 @@
         <div id="userLedgerSlot" class="min-w-0 flex-1"></div>
 
         <div class="flex flex-col gap-1 w-32 flex-shrink-0">
-          <!-- LOGIKA #2: Nonaktif jika username tidak terdaftar di buyers-table.html -->
           <button type="button" id="btnHeaderCreate" disabled onclick="handleOpenCreateModal()" title="Wajib terdaftar di buyers-table.html untuk mengakses + List Aset/Barang" class="w-full text-center text-[10px] bg-gray-800 text-gray-500 border border-gray-700 font-extrabold px-2 py-1 rounded-lg transition flex items-center justify-center cursor-not-allowed opacity-75">
             <span class="truncate" data-i18n="releaseAssetBtn">&#128274; + List Aset/Barang</span>
           </button>
@@ -2224,16 +2213,13 @@
             const { data: dbExisting } = await supabaseClient
               .from(this.tableName)
               .select('id, sequence_number, ok_clicks')
-              .ilike('username', cleanUser)
+              .ilike('username', escapeSqlLikePattern(cleanUser))
               .maybeSingle();
 
             if (dbExisting) {
               recordPayload.sequence_number = parseInt(dbExisting.sequence_number, 10) || nextSequence;
               recordPayload.ok_clicks = (parseInt(dbExisting.ok_clicks, 10) || 0) + 1;
-              await supabaseClient
-                .from(this.tableName)
-                .update(recordPayload)
-                .eq('id', dbExisting.id);
+              await safeTableUpdate(this.tableName, recordPayload, 'id', dbExisting.id);
             } else {
               await supabaseClient
                 .from(this.tableName)
@@ -2317,7 +2303,7 @@
               .from(this.tableName)
               .select('bid_round')
               .eq('auction_id', cleanAuctionId)
-              .ilike('username', cleanUser)
+              .ilike('username', escapeSqlLikePattern(cleanUser))
               .maybeSingle();
             if (!error && data) {
               return Math.max(localRound, parseInt(data.bid_round, 10) || 0);
@@ -2516,7 +2502,6 @@
         } catch (_) {}
       },
 
-      // LOGIKA #2: Sinkronisasi status tombol "+ List Aset/Barang"
       syncCreateAssetButtonAccess() {
         const createBtn = document.getElementById('btnHeaderCreate');
         if (!createBtn) return;
@@ -2582,7 +2567,6 @@
         }
       },
 
-      // LOGIKA #1: Username HANYA dicatat ke buyers-table.html SETELAH pembayaran jaminan 35 Pi via Pi SDK berhasil.
       async persistSingleCollateralPayment(username, roleType, txRef, paidAmountPi) {
         const cleanUser = normalizeIdentityHandle(username);
         const cleanRole = String(roleType || '').toLowerCase() === 'seller' ? 'seller' : 'buyer';
@@ -2615,7 +2599,6 @@
         const nextBuyerFinal = nextBuyerInitial > 0 ? PiPrecisionMath.sub(nextBuyerInitial, buyerDeduction) : 0;
         const nextTotalRefundable = PiPrecisionMath.add(nextSellerFinal, nextBuyerFinal);
 
-        // Status selalu PENDING sampai diaktifkan oleh Admin (@Ful21 / @s9t9munah)
         const keepApproved = Boolean(existingRow?.manual_approved === true) &&
           ['approved', 'aktif', 'active'].includes(String(existingRow?.status || '').toLowerCase().trim());
 
@@ -2654,11 +2637,11 @@
             const { data: existingDb } = await supabaseClient
               .from('buyers')
               .select('id')
-              .ilike('username', cleanUser)
+              .ilike('username', escapeSqlLikePattern(cleanUser))
               .maybeSingle();
 
             if (existingDb && existingDb.id) {
-              await supabaseClient.from('buyers').update(ledgerPatch).eq('id', existingDb.id);
+              await safeTableUpdate('buyers', ledgerPatch, 'id', existingDb.id);
             } else {
               await supabaseClient.from('buyers').insert([ledgerPatch]);
             }
@@ -2917,9 +2900,6 @@
       window.print();
     }
 
-    // =========================================================================
-    // LOGIKA #2: PROTEKSI KETAT TOMBOL "+ List Aset/Barang"
-    // =========================================================================
     function handleOpenCreateModal() {
       const currentUsr = HomeCollateralBridge.resolveActiveUsername();
       if (!currentUsr) {
@@ -3117,10 +3097,9 @@
             .from('buyers')
             .update({
               wallet_address: walletVal,
-              has_requested_withdrawal: true,
-              updated_at: nowIso
+              has_requested_withdrawal: true
             })
-            .ilike('username', curUsr);
+            .ilike('username', escapeSqlLikePattern(curUsr));
         } catch (_) {}
       }
 
@@ -3198,9 +3177,6 @@
       return filteredAuctionsList;
     }
 
-    // =========================================================================
-    // LOGIKA #3, #4, #5, #6: RENDER GALERI DENGAN KONTROL TOMBOL "TAWAR SEKARANG" & "SERTIFIKAT"
-    // =========================================================================
     function renderGallery() {
       const container = document.getElementById('mainContent');
       if (!container) return;
@@ -3238,11 +3214,6 @@
         const imageUrl = String(item.image_url || '').trim();
 
         const isItemActive = itemStatus === 'active';
-        // Tombol "Tawar Sekarang" HANYA aktif jika:
-        // 1. Akun terdaftar di buyers-table.html
-        // 2. Status akun di buyers-table.html = AKTIF (bukan pending)
-        // 3. Waktu lelang sedang berlangsung (evalSched.isOpen === true)
-        // 4. Item lelang berstatus active
         const canClickBidNow = Boolean(eligibility.allowed && isItemActive);
 
         let bidBtnLabel = 'Tawar Sekarang';
@@ -3268,7 +3239,6 @@
           ? `<button type="button" onclick="openDetailModal('${safeIdAttr}')" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] py-2 px-2.5 rounded-xl transition shadow cursor-pointer">${bidBtnLabel}</button>`
           : `<button type="button" disabled title="${SecureShield.sanitizeStrict(bidBtnTitle)}" class="flex-1 bg-gray-800 text-gray-500 border border-gray-700 font-extrabold text-[11px] py-2 px-2.5 rounded-xl cursor-not-allowed opacity-75">${bidBtnLabel}</button>`;
 
-        // LOGIKA #5: Tombol "Sertifikat" HANYA aktif untuk Admin (@Ful21 / @s9t9munah)
         const certButtonHtml = isAdmin
           ? `<button type="button" onclick="CertificateSystemGuardian.handleCardCertificateClick('${safeIdAttr}')" class="bg-amber-600/25 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 font-bold text-[10px] py-2 px-2.5 rounded-xl transition cursor-pointer">Sertifikat</button>`
           : `<button type="button" disabled title="Hanya Admin yang dapat mengakses Sertifikat" class="bg-gray-900 text-gray-600 border border-gray-800 font-bold text-[10px] py-2 px-2.5 rounded-xl cursor-not-allowed opacity-60">Sertifikat</button>`;
@@ -3493,7 +3463,6 @@
       }
 
       try {
-        // Re-validasi status aktif & waktu lelang tepat sebelum menulis ke database
         const recheck = await AuctionBidEligibilityGuard.verifyCanBid(username);
         if (!recheck.allowed) {
           alert(recheck.reason);
@@ -3502,68 +3471,93 @@
 
         const nowIso = new Date().toISOString();
         const cleanAuctionId = String(auction.id);
+        let usedAtomicRpc = false;
 
-        if (bidRound === 1) {
-          const ledger = PiLedgerSettlementEngine.getParticipantLedgerFromTable(username);
-          const curDeduction = ledger ? ledger.buyerDeduction : 1;
-          const curInitial = ledger ? ledger.buyerInitial : 35;
-          const nextDeduction = PiPrecisionMath.add(curDeduction, 0.2);
-          const nextBuyerFinal = PiPrecisionMath.sub(curInitial, nextDeduction);
-          const sellerFinal = ledger ? ledger.sellerFinal : 0;
-          const nextTotalDeposit = PiPrecisionMath.add(sellerFinal, nextBuyerFinal);
-
-          HomeCollateralBridge.writeLedgerRecord(username, {
-            buyer_deduction_fee: nextDeduction,
-            buyer_deposit_balance: nextBuyerFinal,
-            deposit_balance: nextTotalDeposit,
-            updated_at: nowIso
+        if (supabaseClient) {
+          const { data: rpcData, error: rpcErr } = await supabaseClient.rpc('submit_auction_bid_atomic', {
+            p_auction_id: cleanAuctionId,
+            p_bidder: username,
+            p_bid_amount: bidAmount
           });
 
-          if (supabaseClient) {
-            await supabaseClient
-              .from('buyers')
-              .update({
+          if (!rpcErr && rpcData && rpcData.ok !== false) {
+            usedAtomicRpc = true;
+          } else if (rpcErr && !/function public\.submit_auction_bid_atomic/i.test(String(rpcErr.message || ''))) {
+            throw rpcErr;
+          }
+        }
+
+        if (!usedAtomicRpc) {
+          if (bidRound === 1) {
+            const ledger = PiLedgerSettlementEngine.getParticipantLedgerFromTable(username);
+            const curDeduction = ledger ? ledger.buyerDeduction : 1;
+            const curInitial = ledger ? ledger.buyerInitial : 35;
+            const nextDeduction = PiPrecisionMath.add(curDeduction, 0.2);
+            const nextBuyerFinal = PiPrecisionMath.sub(curInitial, nextDeduction);
+            const sellerFinal = ledger ? ledger.sellerFinal : 0;
+            const nextTotalDeposit = PiPrecisionMath.add(sellerFinal, nextBuyerFinal);
+
+            HomeCollateralBridge.writeLedgerRecord(username, {
+              buyer_deduction_fee: nextDeduction,
+              buyer_deposit_balance: nextBuyerFinal,
+              deposit_balance: nextTotalDeposit,
+              updated_at: nowIso
+            });
+
+            if (supabaseClient) {
+              const { error: buyerErr } = await safeTableUpdate('buyers', {
                 buyer_deduction_fee: nextDeduction,
                 buyer_deposit_balance: nextBuyerFinal,
                 deposit_balance: nextTotalDeposit,
                 updated_at: nowIso
-              })
-              .ilike('username', username);
+              }, 'username', username);
+              if (buyerErr) throw buyerErr;
+            }
           }
-        }
 
-        if (supabaseClient) {
-          const { error: aucErr } = await supabaseClient
-            .from('auctions')
-            .update({
+          if (supabaseClient) {
+            const { error: aucErr } = await safeTableUpdate('auctions', {
               highest_bid: bidAmount,
               highest_bidder: username,
               updated_at: nowIso
-            })
-            .eq('id', cleanAuctionId);
-          if (aucErr) throw aucErr;
+            }, 'id', cleanAuctionId);
+            if (aucErr) throw aucErr;
 
-          await supabaseClient.from('auction_bids').insert([{
-            auction_id: cleanAuctionId,
-            bidder: username,
-            bid_amount: bidAmount,
-            created_at: nowIso
-          }]);
+            const { error: bidInsertErr } = await supabaseClient.from('auction_bids').insert([{
+              auction_id: cleanAuctionId,
+              bidder: username,
+              bid_amount: bidAmount,
+              created_at: nowIso
+            }]);
+            if (bidInsertErr) throw bidInsertErr;
+          }
+
+          await AssetBidReportSync.upsertAssetBidReport({
+            auctionId: cleanAuctionId,
+            assetTitle: auction.title,
+            username,
+            bidRound,
+            bidAmount,
+            serverFeePaid: bidRound === 1
+          });
+
+          await BidderFrequencySupabaseSync.recordOkClickToSupabase(username, bidAmount, cleanAuctionId);
+        } else {
+          await Promise.all([
+            AssetBidReportSync.upsertAssetBidReport({
+              auctionId: cleanAuctionId,
+              assetTitle: auction.title,
+              username,
+              bidRound,
+              bidAmount,
+              serverFeePaid: bidRound === 1
+            }),
+            BidderFrequencySupabaseSync.fetchFromSupabase()
+          ]);
         }
 
-        await AssetBidReportSync.upsertAssetBidReport({
-          auctionId: cleanAuctionId,
-          assetTitle: auction.title,
-          username,
-          bidRound,
-          bidAmount,
-          serverFeePaid: bidRound === 1
-        });
-
-        await BidderFrequencySupabaseSync.recordOkClickToSupabase(username, bidAmount, cleanAuctionId);
-
         closeDetailModal();
-        await Promise.all([fetchBuyersList(), fetchActiveAuctions()]);
+        await Promise.all([fetchBuyersList(), fetchActiveAuctions(), BidderFrequencySupabaseSync.fetchFromSupabase()]);
         alert(`Penawaran ${PiPrecisionMath.formatPi(bidAmount)} Pi berhasil dicatat dan tersinkronisasi ke Auction Bid Report!`);
       } catch (err) {
         alert('Gagal mencatat penawaran: ' + (err?.message || 'Error'));
@@ -3621,9 +3615,21 @@
       const container = document.getElementById('mainContent');
       try {
         if (!supabaseClient) throw new Error("Koneksi Supabase tidak siap");
-        const { data, error } = await supabaseClient.from('auctions').select('*').order('created_at', { ascending: false }).limit(200);
-        if (error) throw error;
-        activeAuctionsList = Array.isArray(data) ? data : [];
+        let queryRes = await supabaseClient
+          .from('auctions')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(200);
+
+        if (queryRes.error && /created_at/i.test(String(queryRes.error.message || ''))) {
+          queryRes = await supabaseClient
+            .from('auctions')
+            .select('*')
+            .limit(200);
+        }
+
+        if (queryRes.error) throw queryRes.error;
+        activeAuctionsList = Array.isArray(queryRes.data) ? queryRes.data : [];
         _SystemAutonomousGuardian.normalizeAuctionPrices(activeAuctionsList);
         try { localStorage.setItem('nusantara_cached_auctions', JSON.stringify(activeAuctionsList)); } catch(_) {}
         updateActiveSellersCounter(activeAuctionsList);
