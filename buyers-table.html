@@ -73,13 +73,13 @@
       </div>
     </div>
 
-    <!-- SEARCH & BATCH RESET KEUANGAN 0 PI -->
+    <!-- SEARCH & RESET ALL DATA -->
     <div class="space-y-3 text-xs">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <input type="text" id="searchBuyerInput" oninput="renderBuyersTable()" placeholder="Cari username peserta atau alamat wallet..." class="flex-1 min-w-[220px] bg-gray-950 border border-gray-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-yellow-500">
         <div id="treasuryStartAuctionResetContainer" class="flex flex-wrap items-center justify-end gap-2 ml-auto">
-          <button type="button" id="btnHardResetZeroFinancials" onclick="executeHardResetZeroFinancialsAndBids()" class="bg-red-600 hover:bg-red-500 text-white font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
-            Reset Keuangan &amp; Tawaran (0 Pi)
+          <button type="button" id="btnResetAllData" onclick="executeResetAllData()" class="bg-red-600 hover:bg-red-500 text-white font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
+            Reset Semua Data
           </button>
           <button type="button" id="btnResetForNewAuction" onclick="resetForNewAuction()" class="bg-amber-600 hover:bg-amber-500 text-gray-950 font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
             Reset untuk Memulai Lelang
@@ -171,6 +171,12 @@
     const TREASURY_AND_OWNER_USERNAMES = ["Ful21", "SIREP74"];
 
     const BUYERS_COL_STORAGE_KEY = "pibox_buyers_table_col_order_v4";
+    const SYNC_CHANNELS = [
+      "pibox_collateral_claim_channel",
+      "pibox_collateral_unified_sync_v1",
+      "pibox_global_state_sync_v1",
+      "pibox_asset_bid_report_sync_v1"
+    ];
 
     const DEFAULT_BUYER_COLUMNS = [
       "role",
@@ -238,10 +244,24 @@
     let fetchSequenceId = 0;
     let pendingTreasuryRefundTarget = null;
     let treasuryRefundInFlight = false;
-    let auctionResetInFlight = false;
+    let resetAllDataInFlight = false;
+    let statusMutationInFlight = new Set();
+    let deleteMutationInFlight = new Set();
 
     function normalizeHandle(raw) {
       return String(raw || "").trim().replace(/^@+/, "");
+    }
+
+    function broadcastSyncEvent(payload) {
+      try {
+        if (typeof BroadcastChannel === "undefined") return;
+        const msg = { ...payload, ts: payload?.ts || Date.now() };
+        SYNC_CHANNELS.forEach((chName) => {
+          const bc = new BroadcastChannel(chName);
+          bc.postMessage(msg);
+          bc.close();
+        });
+      } catch (_) {}
     }
 
     function navigateToHomePage() {
@@ -271,9 +291,9 @@
     async function callPiApiEndpointWithRetry(endpointPath, payload, maxRetries = 6) {
       const bodyStr = JSON.stringify(payload || {});
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
         try {
-          const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-          const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
           const res = await fetch(endpointPath, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -287,6 +307,7 @@
             return { ok: false, error: data?.error || `HTTP ${res.status}` };
           }
         } catch (err) {
+          if (timer) clearTimeout(timer);
           if (attempt === maxRetries) return { ok: false, error: err?.message || `Gagal menghubungi ${endpointPath}` };
         }
         await new Promise((r) => setTimeout(r, 150 * attempt));
@@ -359,15 +380,24 @@
         const clean = normalizeHandle(username).toLowerCase();
         return TREASURY_AND_OWNER_USERNAMES.some(authUser => authUser.toLowerCase() === clean);
       },
+      verifyAdminOrTreasury(username) {
+        return this.verifyAdminAction(username) || this.verifyTreasuryOrOwner(username);
+      },
       enforceAdminAccess(username) {
         if (!this.verifyAdminAction(username)) {
-          throw new Error("AKSES DITOLAK: Hanya Admin (@Ful21 / @s9t9munah) yang dapat mengubah status peserta.");
+          throw new Error("AKSES DITOLAK: Hanya Admin (@Ful21 / @s9t9munah) yang dapat mengubah status atau menghapus peserta.");
         }
         return true;
       },
       enforceTreasuryAccess(username) {
         if (!this.verifyTreasuryOrOwner(username)) {
           throw new Error("AKSES DITOLAK: Fitur ini hanya dapat diakses oleh Bendahara dan Owner.");
+        }
+        return true;
+      },
+      enforceResetAllAccess(username) {
+        if (!this.verifyAdminOrTreasury(username)) {
+          throw new Error("AKSES DITOLAK: Hanya Admin, Bendahara, atau Owner yang dapat mereset seluruh data.");
         }
         return true;
       }
@@ -443,25 +473,49 @@
       },
 
       writeLocalRecord(usernameKey, record) {
+        const cleanKey = String(usernameKey || "").toLowerCase().trim();
+        if (!cleanKey) return;
         [this.ledgerKey, this.legacyLedgerKey, this.fallbackKey, this.cacheKey].forEach((storageKey) => {
           try {
             const currentMap = this.readLocalMap(storageKey);
-            currentMap[usernameKey] = { ...(currentMap[usernameKey] || {}), ...record };
+            currentMap[cleanKey] = { ...(currentMap[cleanKey] || {}), ...record };
             localStorage.setItem(storageKey, JSON.stringify(currentMap));
           } catch (_) {}
         });
       },
 
       removeLocalRecord(usernameKey) {
+        const cleanKey = String(usernameKey || "").toLowerCase().trim();
+        if (!cleanKey) return;
         [this.ledgerKey, this.legacyLedgerKey, this.fallbackKey, this.cacheKey].forEach((storageKey) => {
           try {
             const currentMap = this.readLocalMap(storageKey);
-            if (currentMap && Object.prototype.hasOwnProperty.call(currentMap, usernameKey)) {
-              delete currentMap[usernameKey];
+            if (currentMap && Object.prototype.hasOwnProperty.call(currentMap, cleanKey)) {
+              delete currentMap[cleanKey];
               localStorage.setItem(storageKey, JSON.stringify(currentMap));
             }
           } catch (_) {}
         });
+      },
+
+      wipeAllLocalLedgerMaps() {
+        [
+          this.ledgerKey,
+          this.legacyLedgerKey,
+          this.fallbackKey,
+          this.cacheKey,
+          "pibox_seller_server_fees_v1",
+          "pibox_session_asset_bid_map_v1",
+          "pibox_user_settlement_summary_v1",
+          "pibox_settled_auction_sessions_v1"
+        ].forEach((k) => this.writeLocalMap(k, {}));
+
+        try {
+          localStorage.setItem("pibox_asset_bid_reports_v1", JSON.stringify([]));
+          localStorage.setItem("pibox_bidder_frequency_cache_v1", JSON.stringify([]));
+          localStorage.setItem("pibox_bid_history_cache_v1", JSON.stringify([]));
+          localStorage.setItem("pibox_ledger_report_feed_v1", JSON.stringify([]));
+        } catch (_) {}
       },
 
       computeDistinctFirstBidAssetsForUser(cleanUser) {
@@ -549,7 +603,7 @@
             "-"
           ).toString().trim();
 
-          // ATURAN LOGIKA #1: Status default selalu PENDING. Hanya AKTIF jika manual_approved === true oleh Admin.
+          // Default status is PENDING unless explicitly manual_approved === true by Admin.
           const sourceStatus = isFromDb
             ? String(rawRow.status || "pending").toLowerCase().trim()
             : String(rawRow.status || c2.status || "pending").toLowerCase().trim();
@@ -615,9 +669,16 @@
 
         try {
           if (typeof BroadcastChannel !== "undefined") {
-            ["pibox_collateral_claim_channel", "pibox_collateral_unified_sync_v1", "pibox_global_state_sync_v1", "pibox_asset_bid_report_sync_v1"].forEach(ch => {
+            SYNC_CHANNELS.forEach(ch => {
               const bc = new BroadcastChannel(ch);
-              bc.onmessage = () => fetchBuyersList();
+              bc.onmessage = (ev) => {
+                if (ev?.data?.type === "reset_all_data") {
+                  _BuyersTableSyncGuardian.wipeAllLocalLedgerMaps();
+                  buyersList = [];
+                  renderBuyersTable();
+                }
+                fetchBuyersList();
+              };
             });
           }
         } catch (_) {}
@@ -625,7 +686,7 @@
         if (supabaseClient) {
           try {
             this.channel = supabaseClient
-              .channel("buyers-table-live-sync-v8")
+              .channel("buyers-table-live-sync-v9")
               .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => fetchBuyersList())
@@ -662,7 +723,7 @@
         buyersList = _BuyersTableSyncGuardian.mergeWithLocalLedger(dbBuyers);
         renderBuyersTable();
       } catch (err) {
-        console.error("Failed to load buyers list:", err.message);
+        console.error("Failed to load buyers list:", err?.message || err);
       }
     }
 
@@ -772,6 +833,7 @@
       const htmlChunks = filtered.map((b) => {
         const username = (b.username || "Unknown").toString();
         const safeUsernameAttr = escapeHtmlAttr(username);
+        const lowerUser = username.toLowerCase();
 
         const sellerInitial = _BuyersTableSyncGuardian.toExact(b.seller_initial_balance ?? 0);
         const sellerDeduction = _BuyersTableSyncGuardian.toExact(b.seller_deduction_fee ?? 0);
@@ -818,14 +880,20 @@
 
         let actionButtons = `<span class="text-gray-600 text-[10px]">Hanya Admin</span>`;
         if (isAdmin) {
+          const isStatusBusy = statusMutationInFlight.has(lowerUser);
+          const isDeleteBusy = deleteMutationInFlight.has(lowerUser);
           const nextStatus = isActive ? "pending" : "approved";
-          const btnText = nextStatus === "approved" ? "Set Aktif" : "Set Pending";
-          const btnClass = nextStatus === "approved" ? "bg-emerald-600 hover:bg-emerald-500 text-white" : "bg-amber-600 hover:bg-amber-500 text-white";
+          const btnText = isStatusBusy
+            ? "Memproses..."
+            : (nextStatus === "approved" ? "Aktifkan" : "Pending");
+          const btnClass = nextStatus === "approved"
+            ? "bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white"
+            : "bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white";
 
           actionButtons = `
             <div class="flex flex-nowrap gap-1 justify-end">
-              <button type="button" data-username="${safeUsernameAttr}" data-next-status="${escapeHtmlAttr(nextStatus)}" onclick="updateBuyerStatus(this.dataset.username, this.dataset.nextStatus)" class="${btnClass} font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap">${btnText}</button>
-              <button type="button" data-username="${safeUsernameAttr}" onclick="deleteBuyerRecord(this.dataset.username)" class="bg-red-600 hover:bg-red-500 text-white font-bold px-2 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap">Hapus</button>
+              <button type="button" ${isStatusBusy || isDeleteBusy ? "disabled" : ""} data-username="${safeUsernameAttr}" data-next-status="${escapeHtmlAttr(nextStatus)}" onclick="updateBuyerStatus(this.dataset.username, this.dataset.nextStatus)" class="${btnClass} font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap">${btnText}</button>
+              <button type="button" ${isStatusBusy || isDeleteBusy ? "disabled" : ""} data-username="${safeUsernameAttr}" onclick="deleteBuyerRecord(this.dataset.username)" class="bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold px-2 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap">${isDeleteBusy ? "Menghapus..." : "Hapus"}</button>
             </div>
           `;
         }
@@ -871,94 +939,39 @@
       tbody.innerHTML = htmlChunks.join("");
     }
 
-    async function executeHardResetZeroFinancialsAndBids(skipConfirm = false) {
-      if (auctionResetInFlight) return;
+    async function executeResetAllData(skipConfirm = false) {
+      if (resetAllDataInFlight) return;
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
 
       try {
         if (!skipConfirm) {
-          _BuyersAccessGuardian.enforceTreasuryAccess(currentUsr);
+          _BuyersAccessGuardian.enforceResetAllAccess(currentUsr);
           const ok = confirm(
-            "RESET KEUANGAN & DATA TAWARAN KE 0.00 PI?\n\n" +
-            "1. Semua saldo awal, semua jenis potongan, dan saldo akhir peserta direset menjadi 0.00 Pi.\n" +
-            "2. Seluruh data penawaran direset bersih ke nol.\n" +
-            "3. Status seluruh peserta disetel ke PENDING.\n\nLanjutkan?"
+            "RESET SEMUA DATA SEKARANG?\n\n" +
+            "Tindakan ini akan membersihkan seluruh data peserta, saldo & potongan (0.00 Pi), " +
+            "seluruh riwayat tawaran/lelang, serta menyetel status peserta menjadi PENDING.\n\nLanjutkan?"
           );
           if (!ok) return;
         }
 
-        auctionResetInFlight = true;
-        const btn = document.getElementById("btnHardResetZeroFinancials");
+        resetAllDataInFlight = true;
+        const btn = document.getElementById("btnResetAllData");
         if (btn) {
           btn.disabled = true;
-          btn.innerText = "Mereset 0.00 Pi...";
+          btn.innerText = "Mereset Semua Data...";
         }
 
         const nowIso = new Date().toISOString();
         const nowMs = Date.now();
 
-        [
-          "pibox_collateral_ledger_v2",
-          "pibox_agi_collateral_ledger_v2",
-          "pibox_collateral_ledger_v1",
-          "pibox_collateral_cache_v1",
-          "pibox_seller_server_fees_v1",
-          "pibox_session_asset_bid_map_v1",
-          "pibox_user_settlement_summary_v1",
-          "pibox_settled_auction_sessions_v1"
-        ].forEach(k => _BuyersTableSyncGuardian.writeLocalMap(k, {}));
-
-        try {
-          localStorage.setItem("pibox_asset_bid_reports_v1", JSON.stringify([]));
-          localStorage.setItem("pibox_bidder_frequency_cache_v1", JSON.stringify([]));
-          localStorage.setItem("pibox_bid_history_cache_v1", JSON.stringify([]));
-          localStorage.setItem("pibox_ledger_report_feed_v1", JSON.stringify([]));
-        } catch (_) {}
-
-        const zeroedParticipants = (buyersList || []).map(b => {
-          const uname = normalizeHandle(b.username || "");
-          const zeroRec = {
-            username: uname,
-            wallet_address: (b.wallet_address && b.wallet_address !== "-") ? b.wallet_address : null,
-            role: b.role || "Belum Ditentukan",
-            seller_initial_balance: 0,
-            seller_deduction_fee: 0,
-            seller_deposit_balance: 0,
-            buyer_initial_balance: 0,
-            buyer_deduction_fee: 0,
-            buyer_deposit_balance: 0,
-            deposit_balance: 0,
-            has_requested_withdrawal: false,
-            carryover_next_session: false,
-            manual_approved: false,
-            status: "pending",
-            updated_at: nowIso
-          };
-          if (uname) {
-            _BuyersTableSyncGuardian.writeLocalRecord(uname.toLowerCase(), { ...zeroRec, isReset: true, ts: nowMs });
-          }
-          return zeroRec;
-        }).filter(r => r.username);
+        _BuyersTableSyncGuardian.wipeAllLocalLedgerMaps();
+        buyersList = [];
+        activeAuctionsCache = [];
+        bidderFrequenciesCache = [];
+        assetBidReportsCache = [];
+        renderBuyersTable();
 
         if (supabaseClient) {
-          await supabaseClient
-            .from("buyers")
-            .update({
-              seller_initial_balance: 0,
-              seller_deduction_fee: 0,
-              seller_deposit_balance: 0,
-              buyer_initial_balance: 0,
-              buyer_deduction_fee: 0,
-              buyer_deposit_balance: 0,
-              deposit_balance: 0,
-              has_requested_withdrawal: false,
-              carryover_next_session: false,
-              manual_approved: false,
-              status: "pending",
-              updated_at: nowIso
-            })
-            .neq("username", "");
-
           await Promise.all([
             supabaseClient.from("auction_bids").delete().neq("bidder", ""),
             supabaseClient.from("asset_bid_reports").delete().neq("username", ""),
@@ -966,6 +979,8 @@
             supabaseClient.from("auction_deposits_log").delete().neq("username", ""),
             supabaseClient.from("pi_payments").delete().neq("payment_id", "")
           ]);
+
+          await supabaseClient.from("buyers").delete().neq("username", "");
 
           const { data: allAuctions } = await supabaseClient.from("auctions").select("id, reserve_price");
           if (Array.isArray(allAuctions)) {
@@ -982,31 +997,23 @@
           }
         }
 
-        buyersList = _BuyersTableSyncGuardian.mergeWithLocalLedger(zeroedParticipants);
-        renderBuyersTable();
+        const selectAllEl = document.getElementById("selectAllBuyers");
+        if (selectAllEl) selectAllEl.checked = false;
 
-        try {
-          if (typeof BroadcastChannel !== "undefined") {
-            ["pibox_collateral_claim_channel", "pibox_collateral_unified_sync_v1", "pibox_global_state_sync_v1", "pibox_asset_bid_report_sync_v1"].forEach((chName) => {
-              const bc = new BroadcastChannel(chName);
-              bc.postMessage({ type: "hard_reset_zero_financials", ts: nowMs });
-              bc.close();
-            });
-          }
-        } catch (_) {}
-
+        broadcastSyncEvent({ type: "reset_all_data", ts: nowMs });
         await fetchBuyersList();
+
         if (!skipConfirm) {
-          alert("Reset berhasil! Seluruh saldo, semua jenis potongan, dan seluruh data tawaran telah direset ke 0.00 Pi.");
+          alert("Reset semua data berhasil dilakukan.");
         }
       } catch (err) {
-        if (!skipConfirm) alert(err.message || "Gagal mereset data keuangan & tawaran.");
+        if (!skipConfirm) alert(err?.message || "Gagal mereset semua data.");
       } finally {
-        auctionResetInFlight = false;
-        const btn = document.getElementById("btnHardResetZeroFinancials");
+        resetAllDataInFlight = false;
+        const btn = document.getElementById("btnResetAllData");
         if (btn) {
           btn.disabled = false;
-          btn.innerText = "Reset Keuangan & Tawaran (0 Pi)";
+          btn.innerText = "Reset Semua Data";
         }
       }
     }
@@ -1057,6 +1064,12 @@
       document.getElementById("refundModalSellerFinal").innerText = `${sellerFinal.toFixed(2)} Pi`;
       document.getElementById("refundModalBuyerFinal").innerText = `${buyerFinal.toFixed(2)} Pi`;
       document.getElementById("refundModalTotalAmount").innerText = `${totalRefund.toFixed(2)} Pi`;
+
+      const feedbackEl = document.getElementById("refundModalFeedback");
+      if (feedbackEl) {
+        feedbackEl.innerText = "";
+        feedbackEl.classList.add("hidden");
+      }
 
       const walletInput = document.getElementById("refundModalWalletInput");
       walletInput.value = validAutoWallet;
@@ -1163,7 +1176,7 @@
     }
 
     async function resetForNewAuction() {
-      await executeHardResetZeroFinancialsAndBids(false);
+      await executeResetAllData(false);
     }
 
     async function resetCollateralBalanceByTreasury(username) {
@@ -1192,6 +1205,7 @@
         if (supabaseClient) {
           await supabaseClient.from("buyers").update(zeroRec).ilike("username", cleanUser);
         }
+        broadcastSyncEvent({ type: "balance_reset", username: cleanUser });
         await fetchBuyersList();
       } catch (err) {
         alert(err.message);
@@ -1199,61 +1213,91 @@
     }
 
     async function updateBuyerStatus(username, newStatus) {
+      const cleanUser = normalizeHandle(username);
+      const lowerUser = cleanUser.toLowerCase();
+      if (!cleanUser || statusMutationInFlight.has(lowerUser)) return;
+
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
       try {
         _BuyersAccessGuardian.enforceAdminAccess(currentUsr);
-        if (!supabaseClient) throw new Error("Database tidak terhubung.");
+
+        statusMutationInFlight.add(lowerUser);
+        renderBuyersTable();
 
         const isApproved = newStatus === "approved";
         const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
 
-        const { error } = await supabaseClient
-          .from("buyers")
-          .update({
-            status: isApproved ? "approved" : "pending",
-            manual_approved: isApproved,
-            updated_at: nowIso
-          })
-          .ilike("username", username);
+        if (supabaseClient) {
+          const { error } = await supabaseClient
+            .from("buyers")
+            .update({
+              status: isApproved ? "approved" : "pending",
+              manual_approved: isApproved,
+              updated_at: nowIso
+            })
+            .ilike("username", cleanUser);
 
-        if (error) throw error;
+          if (error) throw error;
+        }
 
-        _BuyersTableSyncGuardian.writeLocalRecord(username.toLowerCase(), {
+        _BuyersTableSyncGuardian.writeLocalRecord(lowerUser, {
+          username: cleanUser,
           status: isApproved ? "approved" : "pending",
           manual_approved: isApproved,
           updated_at: nowIso,
-          ts: Date.now()
+          ts: nowMs
         });
 
-        try {
-          if (typeof BroadcastChannel !== "undefined") {
-            ["pibox_collateral_claim_channel", "pibox_collateral_unified_sync_v1", "pibox_global_state_sync_v1"].forEach((chName) => {
-              const bc = new BroadcastChannel(chName);
-              bc.postMessage({ type: "status_updated", username, status: isApproved ? "approved" : "pending", ts: Date.now() });
-              bc.close();
-            });
-          }
-        } catch (_) {}
+        broadcastSyncEvent({
+          type: "status_updated",
+          username: cleanUser,
+          status: isApproved ? "approved" : "pending",
+          manual_approved: isApproved,
+          ts: nowMs
+        });
 
         await fetchBuyersList();
       } catch (err) {
-        alert("Gagal memperbarui status: " + err.message);
+        alert("Gagal memperbarui status: " + (err?.message || err));
+      } finally {
+        statusMutationInFlight.delete(lowerUser);
+        renderBuyersTable();
       }
     }
 
     async function deleteBuyerRecord(username) {
+      const cleanUser = normalizeHandle(username);
+      const lowerUser = cleanUser.toLowerCase();
+      if (!cleanUser || deleteMutationInFlight.has(lowerUser)) return;
+
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
       try {
         _BuyersAccessGuardian.enforceAdminAccess(currentUsr);
-        const cleanUser = normalizeHandle(username);
-        if (!cleanUser || !confirm(`Hapus data peserta @${cleanUser}?`)) return;
-        if (!supabaseClient) throw new Error("Database tidak terhubung.");
+        if (!confirm(`Hapus data peserta @${cleanUser}?`)) return;
 
-        await supabaseClient.from("buyers").delete().ilike("username", cleanUser);
-        _BuyersTableSyncGuardian.removeLocalRecord(cleanUser.toLowerCase());
+        deleteMutationInFlight.add(lowerUser);
+        renderBuyersTable();
+
+        if (supabaseClient) {
+          const { error } = await supabaseClient
+            .from("buyers")
+            .delete()
+            .ilike("username", cleanUser);
+          if (error) throw error;
+        }
+
+        _BuyersTableSyncGuardian.removeLocalRecord(lowerUser);
+        buyersList = buyersList.filter(b => normalizeHandle(b.username || "").toLowerCase() !== lowerUser);
+        renderBuyersTable();
+
+        broadcastSyncEvent({ type: "buyer_deleted", username: cleanUser });
         await fetchBuyersList();
       } catch (err) {
-        alert("Gagal menghapus peserta: " + err.message);
+        alert("Gagal menghapus peserta: " + (err?.message || err));
+      } finally {
+        deleteMutationInFlight.delete(lowerUser);
+        renderBuyersTable();
       }
     }
 
@@ -1283,8 +1327,8 @@
       await fetchBuyersList();
 
       const params = new URLSearchParams(window.location.search);
-      if (params.get("hard_reset_zero") === "1" && _BuyersAccessGuardian.verifyTreasuryOrOwner(authenticatedPiUser?.username || "")) {
-        await executeHardResetZeroFinancialsAndBids(true);
+      if (params.get("reset_all") === "1" && _BuyersAccessGuardian.verifyAdminOrTreasury(authenticatedPiUser?.username || "")) {
+        await executeResetAllData(true);
       }
     });
   </script>
