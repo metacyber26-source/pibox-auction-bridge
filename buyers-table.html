@@ -560,6 +560,10 @@
           const c1 = v1Map[k] || {};
           const cc = cacheMap[k] || {};
 
+          const localTs = Number(c2.ts || cc.ts || c1.ts || 0);
+          const dbTs = rawRow?.updated_at ? Date.parse(rawRow.updated_at) : 0;
+          const preferLocalStatus = isFromDb && localTs > 0 && (dbTs === 0 || localTs >= dbTs - 2000);
+
           const rawSellerInitial = this.toExact(
             rawRow.seller_initial_balance ?? c2.seller_initial_balance ?? rawRow.seller_deposit_balance ?? c2.seller_deposit_balance ?? 0
           );
@@ -603,13 +607,17 @@
             "-"
           ).toString().trim();
 
-          // Default status is PENDING unless explicitly manual_approved === true by Admin.
-          const sourceStatus = isFromDb
-            ? String(rawRow.status || "pending").toLowerCase().trim()
-            : String(rawRow.status || c2.status || "pending").toLowerCase().trim();
-          const sourceManualApproved = isFromDb
-            ? Boolean(rawRow.manual_approved === true)
-            : Boolean(rawRow.manual_approved === true || c2.manual_approved === true);
+          // Status toggles between AKTIF (manual_approved === true && approved/aktif/active) and PENDING.
+          const sourceStatus = preferLocalStatus
+            ? String(c2.status ?? rawRow.status ?? "pending").toLowerCase().trim()
+            : isFromDb
+              ? String(rawRow.status || "pending").toLowerCase().trim()
+              : String(rawRow.status || c2.status || "pending").toLowerCase().trim();
+          const sourceManualApproved = preferLocalStatus
+            ? Boolean(c2.manual_approved === true)
+            : isFromDb
+              ? Boolean(rawRow.manual_approved === true)
+              : Boolean(rawRow.manual_approved === true || c2.manual_approved === true);
 
           const isExplicitAdminApproved = sourceManualApproved && ["approved", "aktif", "active"].includes(sourceStatus);
           const effectiveStatus = isExplicitAdminApproved ? "approved" : "pending";
@@ -633,7 +641,8 @@
             total_topup_needed: totalDeficit,
             manual_approved: isExplicitAdminApproved,
             status: effectiveStatus,
-            wallet_address: walletVal
+            wallet_address: walletVal,
+            ts: preferLocalStatus ? localTs : (dbTs || localTs || Date.now())
           };
 
           this.writeLocalRecord(k, mergedRecord);
@@ -676,6 +685,17 @@
                   _BuyersTableSyncGuardian.wipeAllLocalLedgerMaps();
                   buyersList = [];
                   renderBuyersTable();
+                } else if (ev?.data?.type === "status_updated" && ev.data.username) {
+                  const targetKey = normalizeHandle(ev.data.username).toLowerCase();
+                  const isAct = Boolean(ev.data.manual_approved === true) && ev.data.status === "approved";
+                  _BuyersTableSyncGuardian.writeLocalRecord(targetKey, {
+                    username: normalizeHandle(ev.data.username),
+                    status: isAct ? "approved" : "pending",
+                    manual_approved: isAct,
+                    ts: ev.data.ts || Date.now()
+                  });
+                  buyersList = this.mergeWithLocalLedger(buyersList);
+                  renderBuyersTable();
                 }
                 fetchBuyersList();
               };
@@ -686,7 +706,7 @@
         if (supabaseClient) {
           try {
             this.channel = supabaseClient
-              .channel("buyers-table-live-sync-v9")
+              .channel("buyers-table-live-sync-v10")
               .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => fetchBuyersList())
@@ -1222,17 +1242,36 @@
         _BuyersAccessGuardian.enforceAdminAccess(currentUsr);
 
         statusMutationInFlight.add(lowerUser);
-        renderBuyersTable();
-
-        const isApproved = newStatus === "approved";
+        const isApproved = String(newStatus || "").toLowerCase().trim() === "approved";
+        const resolvedStatus = isApproved ? "approved" : "pending";
         const nowIso = new Date().toISOString();
         const nowMs = Date.now();
+
+        _BuyersTableSyncGuardian.writeLocalRecord(lowerUser, {
+          username: cleanUser,
+          status: resolvedStatus,
+          manual_approved: isApproved,
+          updated_at: nowIso,
+          ts: nowMs
+        });
+
+        buyersList = buyersList.map((row) => {
+          if (normalizeHandle(row.username || "").toLowerCase() !== lowerUser) return row;
+          return {
+            ...row,
+            status: resolvedStatus,
+            manual_approved: isApproved,
+            updated_at: nowIso,
+            ts: nowMs
+          };
+        });
+        renderBuyersTable();
 
         if (supabaseClient) {
           const { error } = await supabaseClient
             .from("buyers")
             .update({
-              status: isApproved ? "approved" : "pending",
+              status: resolvedStatus,
               manual_approved: isApproved,
               updated_at: nowIso
             })
@@ -1241,24 +1280,17 @@
           if (error) throw error;
         }
 
-        _BuyersTableSyncGuardian.writeLocalRecord(lowerUser, {
-          username: cleanUser,
-          status: isApproved ? "approved" : "pending",
-          manual_approved: isApproved,
-          updated_at: nowIso,
-          ts: nowMs
-        });
-
         broadcastSyncEvent({
           type: "status_updated",
           username: cleanUser,
-          status: isApproved ? "approved" : "pending",
+          status: resolvedStatus,
           manual_approved: isApproved,
           ts: nowMs
         });
 
         await fetchBuyersList();
       } catch (err) {
+        await fetchBuyersList();
         alert("Gagal memperbarui status: " + (err?.message || err));
       } finally {
         statusMutationInFlight.delete(lowerUser);
