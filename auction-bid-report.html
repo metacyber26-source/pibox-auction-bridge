@@ -27,9 +27,14 @@
     <div class="flex items-center gap-2">
       <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
       <span class="text-xs font-extrabold text-amber-400 tracking-wide uppercase">Auction Bid Report</span>
+      <span id="reportActiveUserBadge" class="text-[10px] font-mono bg-gray-900 border border-gray-700 text-yellow-400 px-2 py-0.5 rounded-lg">User: Guest</span>
     </div>
 
     <div class="flex items-center justify-end gap-2 flex-wrap ml-auto">
+      <button type="button" onclick="AuctionBidReportEngine.openBuyersTable()" class="bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/40 font-bold text-xs px-3 py-2 rounded-xl transition cursor-pointer">
+        Buyers Table
+      </button>
+
       <button type="button" onclick="AuctionBidReportEngine.resetColumnOrder()" class="bg-gray-900 hover:bg-gray-800 text-gray-300 border border-gray-700 font-bold text-xs px-3 py-2 rounded-xl transition cursor-pointer">
         &#8634; Reset Kolom
       </button>
@@ -46,9 +51,9 @@
         Save / Print PDF
       </button>
 
-      <a href="index.html" class="bg-gray-900 hover:bg-gray-800 text-gray-200 border border-gray-700 font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center gap-1.5">
+      <button type="button" onclick="AuctionBidReportEngine.backToAuction()" class="bg-gray-900 hover:bg-gray-800 text-gray-200 border border-gray-700 font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer">
         &larr; Back to Auction
-      </a>
+      </button>
     </div>
   </div>
 
@@ -122,7 +127,7 @@
   <script>
     const REPORT_SUPABASE_URL = "https://lgxvdqveblueuadocimv.supabase.co";
     const REPORT_SUPABASE_KEY = "sb_publishable_TBKKXJkwiqMmAYJKqAdwgw__nqQA8xJ";
-    const REPORT_ADMIN_LIST = ["Ful21", "s9t9munah", "Muhammadefendi123", "SIREP74", "jokocahyono23"];
+    const REPORT_ADMIN_LIST = ["Ful21", "s9t9munah"];
 
     let reportSupabase = null;
     try {
@@ -195,17 +200,35 @@
 
       resolveCurrentUser() {
         const params = new URLSearchParams(window.location.search);
-        const urlUser = (params.get("user") || "").trim().replace(/^@/, "");
-        if (urlUser) return urlUser;
+        const urlUser = this.normalizeUsername(params.get("user") || "");
+        if (urlUser) {
+          try {
+            const sessStr = JSON.stringify({ username: urlUser, updatedAt: Date.now() });
+            localStorage.setItem("pibox_active_session_v1", sessStr);
+            sessionStorage.setItem("pibox_active_session_v1", sessStr);
+            localStorage.setItem("pibox_active_pi_username", urlUser);
+          } catch (_) {}
+          return urlUser;
+        }
 
         try {
           const rawSession = localStorage.getItem("pibox_active_session_v1") || sessionStorage.getItem("pibox_active_session_v1");
           if (rawSession) {
             const parsed = JSON.parse(rawSession);
-            if (parsed && parsed.username) return String(parsed.username).trim().replace(/^@/, "");
+            if (parsed && parsed.username) return this.normalizeUsername(parsed.username);
           }
         } catch (_) {}
-        return "";
+        return this.normalizeUsername(localStorage.getItem("pibox_active_pi_username") || "");
+      },
+
+      openBuyersTable() {
+        const q = this.activeUser ? `?user=${encodeURIComponent(this.activeUser)}` : "";
+        window.location.href = `buyers-table.html${q}`;
+      },
+
+      backToAuction() {
+        const q = this.activeUser ? `?user=${encodeURIComponent(this.activeUser)}` : "";
+        window.location.href = `index.html${q}`;
       },
 
       isAdminUser(username) {
@@ -216,6 +239,10 @@
 
       checkAdminVisibility() {
         this.activeUser = this.resolveCurrentUser();
+        const badge = document.getElementById("reportActiveUserBadge");
+        if (badge) {
+          badge.innerText = this.activeUser ? `User: @${this.activeUser}` : "User: Guest";
+        }
         const isAdmin = this.isAdminUser(this.activeUser);
         const shareBtn = document.getElementById("btnAdminShareReportLink");
         if (shareBtn) shareBtn.classList.toggle("hidden", !isAdmin);
@@ -238,13 +265,20 @@
             timeStr: "00:00 WIB to 23:59 WIB"
           };
         }
-        const dateObj = new Date(`${sched.startDate}T${sched.startHour || "00:00:00"}`);
+        const startTimeStr = sched.startTimeHms || sched.startHour || "00:00:00";
+        const [yy, mm, dd] = String(sched.startDate).split("-").map(n => parseInt(n, 10));
+        const [hh, min, ss] = String(startTimeStr).split(":").map(n => parseInt(n, 10) || 0);
+        const startEpochMs = Date.UTC(yy, (mm || 1) - 1, dd || 1, hh || 0, min || 0, ss || 0) - (7 * 60 * 60 * 1000);
         const durationMin = parseInt(sched.durationMinutes, 10) || ((parseInt(sched.durationHours, 10) || 1) * 60);
-        const endObj = new Date(dateObj.getTime() + durationMin * 60 * 1000);
+        const endEpochMs = startEpochMs + durationMin * 60 * 1000;
+
+        const wibStart = new Date(startEpochMs + 7 * 60 * 60 * 1000);
+        const wibEnd = new Date(endEpochMs + 7 * 60 * 60 * 1000);
         const pad = (n) => String(n).padStart(2, "0");
+
         return {
-          dateStr: isNaN(dateObj.getTime()) ? sched.startDate : dateObj.toLocaleDateString("en-US", { day: "2-digit", month: "long", year: "numeric" }),
-          timeStr: `${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())} WIB to ${pad(endObj.getHours())}:${pad(endObj.getMinutes())} WIB`
+          dateStr: sched.startDate,
+          timeStr: `${pad(wibStart.getUTCHours())}:${pad(wibStart.getUTCMinutes())}:${pad(wibStart.getUTCSeconds())} WIB to ${pad(wibEnd.getUTCHours())}:${pad(wibEnd.getUTCMinutes())}:${pad(wibEnd.getUTCSeconds())} WIB`
         };
       },
 
@@ -346,7 +380,7 @@
         const logMax = new Map();
         this.bids.forEach((row) => {
           if (!matchesAsset(row)) return;
-          const cleanUser = this.normalizeUsername(row.bidder ?? row.username);
+          const cleanUser = this.normalizeUsername(row.bidder ?? row.bidder_username ?? row.username);
           const amount = parseFloat(row.bid_amount ?? row.amount ?? 0) || 0;
           if (!cleanUser || amount <= 0) return;
           const key = cleanUser.toLowerCase();
@@ -558,12 +592,13 @@
       setupRealtimeSync() {
         if (!reportSupabase) return;
         this.realtimeChannel = reportSupabase
-          .channel("auction-bid-report-live-v3")
+          .channel("auction-bid-report-live-v4")
           .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => this.loadAllData())
           .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => this.loadAllData())
           .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => this.loadAllData())
           .on("postgres_changes", { event: "*", schema: "public", table: "auction_bids" }, () => this.loadAllData())
           .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => this.loadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, () => this.loadAllData())
           .subscribe();
       },
 
@@ -575,7 +610,7 @@
 
         try {
           if (typeof BroadcastChannel !== "undefined") {
-            ["pibox_asset_bid_report_sync_v1", "pibox_collateral_unified_sync_v1"].forEach(ch => {
+            ["pibox_asset_bid_report_sync_v1", "pibox_collateral_unified_sync_v1", "pibox_auction_schedule_sync_v1", "pibox_global_state_sync_v1"].forEach(ch => {
               const bc = new BroadcastChannel(ch);
               bc.onmessage = () => this.loadAllData();
             });
