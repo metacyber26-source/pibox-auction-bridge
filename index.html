@@ -1457,7 +1457,7 @@
           title: auctionData?.title || 'Untitled Asset',
           seller: auctionData?.seller || '-',
           highestBidder: auctionData?.highest_bidder || auctionData?.highestBidder || '-',
-          highest_bid_user: auctionData?.highest_bidder || auctionData?.highestBidder || '-',
+          highest_bid_user: auctionData?.highest_bid_der || auctionData?.highestBidder || '-',
           category: auctionData?.category || '-',
           hash: auctionData?.hash || auctionData?.tx_hash || auctionData?.tx_id || '-',
           pricePi: auctionData?.pricePi || PiPrecisionMath.formatPi(auctionData?.highest_bid || auctionData?.reserve_price || 0),
@@ -2768,13 +2768,20 @@
     }
 
     async function handleOpenCreateModal() {
-      const curUser = HomeCollateralBridge.resolveActiveUsername();
+      let curUser = HomeCollateralBridge.resolveActiveUsername();
       if (!curUser) {
         await authenticatePiUser(false);
-        return;
+        curUser = HomeCollateralBridge.resolveActiveUsername();
+        if (!curUser) return;
       }
+
+      let ledger = PiLedgerSettlementEngine.getParticipantLedgerFromTable(curUser);
+      if ((!ledger || !ledger.isActiveInTable) && typeof fetchBuyersList === 'function') {
+        await fetchBuyersList();
+        ledger = PiLedgerSettlementEngine.getParticipantLedgerFromTable(curUser);
+      }
+
       const isAdmin = _SystemRoleDepositGuardian.isEffectiveAdmin(curUser);
-      const ledger = PiLedgerSettlementEngine.getParticipantLedgerFromTable(curUser);
       if (!isAdmin && (!ledger || !ledger.isActiveInTable)) {
         alert(
           `Akses + List Aset/Barang terkunci untuk @${curUser}.\n` +
@@ -2782,7 +2789,9 @@
         );
         return;
       }
-      window.location.href = `create-asset.html?user=${encodeURIComponent(curUser)}`;
+
+      SessionGuard.writeSession(curUser);
+      window.location.href = `release-asset.html?user=${encodeURIComponent(curUser)}`;
     }
 
     function requestDepositWithdrawal() {
@@ -3006,7 +3015,6 @@
         let usedAtomicRpc = false;
 
         if (supabaseClient) {
-          // Pastikan baris peserta tersedia di tabel buyers Supabase sebelum RPC dipanggil
           const localLedger = PiLedgerSettlementEngine.getParticipantLedgerFromTable(cleanUser);
           if (localLedger && localLedger.isRegistered) {
             await AuctionBidEligibilityGuard.ensureBuyerRowSyncedInDb(cleanUser, localLedger);
@@ -3018,7 +3026,6 @@
             p_bid_amount: exactBid
           });
 
-          // Self-healing jika DB belum tersinkron pada percobaan pertama
           if (!rpcErr && rpcData && rpcData.ok === false && rpcData.code === 'UNREGISTERED_BUYER' && localLedger && localLedger.isRegistered) {
             await AuctionBidEligibilityGuard.ensureBuyerRowSyncedInDb(cleanUser, localLedger);
             const retryRes = await supabaseClient.rpc('submit_auction_bid_atomic', {
@@ -3305,7 +3312,7 @@
             try {
               ['pibox_collateral_ledger_v2', 'pibox_collateral_ledger_v1', 'pibox_collateral_cache_v1'].forEach((k) => {
                 const map = JSON.parse(localStorage.getItem(k) || '{}');
-                map[lowerU] = { ...(map[lowerUser] || {}), ...b, username: cleanU, ts: Date.now() };
+                map[lowerU] = { ...(map[lowerU] || {}), ...b, username: cleanU, ts: Date.now() };
                 localStorage.setItem(k, JSON.stringify(map));
               });
             } catch (_) {}
