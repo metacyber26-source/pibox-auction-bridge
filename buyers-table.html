@@ -21,7 +21,7 @@
     <div class="flex flex-wrap justify-between items-center gap-3 border-b border-gray-800 pb-3">
       <div>
         <h2 class="text-sm font-bold text-yellow-400">Tabel Daftar Peserta &amp; Rincian Jaminan (Patokan Penawaran &amp; Rilis Aset)</h2>
-        <p class="text-[10px] text-gray-400">Status AKTIF (Hanya via Admin) = Dapat Menawar &amp; Akses + List Aset &bull; Status PENDING = Tombol Terkunci &bull; Klik &#9664; / &#9654; untuk tukar kolom</p>
+        <p class="text-[10px] text-gray-400">Jaminan Pembeli 35.00 Pi = Otomatis PENDING &bull; AKTIF (Hanya via Admin / Owner) = Dapat Menawar &amp; Akses + List Aset &bull; Klik &#9664; / &#9654; untuk tukar kolom</p>
       </div>
 
       <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
@@ -73,15 +73,18 @@
       </div>
     </div>
 
-    <!-- SEARCH & RESET ALL DATA -->
+    <!-- SEARCH, MASS PENDING & RESET ALL DATA -->
     <div class="space-y-3 text-xs">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <input type="text" id="searchBuyerInput" oninput="renderBuyersTable()" placeholder="Cari username peserta atau alamat wallet..." class="flex-1 min-w-[220px] bg-gray-950 border border-gray-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-yellow-500">
         <div id="treasuryStartAuctionResetContainer" class="flex flex-wrap items-center justify-end gap-2 ml-auto">
-          <button type="button" id="btnResetAllData" onclick="executeResetAllData()" class="bg-red-600 hover:bg-red-500 text-white font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
+          <button type="button" id="btnBatchPendingStatus" onclick="executeBatchPendingStatus()" class="bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
+            Pending Massal
+          </button>
+          <button type="button" id="btnResetAllData" onclick="executeResetAllData()" class="bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
             Reset Semua Data
           </button>
-          <button type="button" id="btnResetForNewAuction" onclick="resetForNewAuction()" class="bg-amber-600 hover:bg-amber-500 text-gray-950 font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
+          <button type="button" id="btnResetForNewAuction" onclick="resetForNewAuction()" class="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-gray-950 font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
             Reset untuk Memulai Lelang
           </button>
         </div>
@@ -168,6 +171,7 @@
     const SERVER_FEE_PER_ASSET_PI = 0.2;
 
     const ADMIN_USERNAMES = ["Ful21", "s9t9munah"];
+    const OWNER_USERNAMES = ["Ful21", "SIREP74"];
     const TREASURY_AND_OWNER_USERNAMES = ["Ful21", "SIREP74"];
 
     const BUYERS_COL_STORAGE_KEY = "pibox_buyers_table_col_order_v4";
@@ -245,8 +249,10 @@
     let pendingTreasuryRefundTarget = null;
     let treasuryRefundInFlight = false;
     let resetAllDataInFlight = false;
+    let batchPendingInFlight = false;
     let statusMutationInFlight = new Set();
     let deleteMutationInFlight = new Set();
+    let selectedBuyerKeys = new Set();
 
     function normalizeHandle(raw) {
       return String(raw || "").trim().replace(/^@+/, "");
@@ -379,6 +385,14 @@
         const clean = normalizeHandle(username).toLowerCase();
         return ADMIN_USERNAMES.some(admin => admin.toLowerCase() === clean);
       },
+      verifyOwnerAction(username) {
+        if (!username) return false;
+        const clean = normalizeHandle(username).toLowerCase();
+        return OWNER_USERNAMES.some(owner => owner.toLowerCase() === clean);
+      },
+      verifyAdminOrOwner(username) {
+        return this.verifyAdminAction(username) || this.verifyOwnerAction(username);
+      },
       verifyTreasuryOrOwner(username) {
         if (!username) return false;
         const clean = normalizeHandle(username).toLowerCase();
@@ -388,8 +402,14 @@
         return this.verifyAdminAction(username) || this.verifyTreasuryOrOwner(username);
       },
       enforceAdminAccess(username) {
-        if (!this.verifyAdminAction(username)) {
-          throw new Error("AKSES DITOLAK: Hanya Admin (@Ful21 / @s9t9munah) yang dapat mengubah status atau menghapus peserta.");
+        if (!this.verifyAdminOrOwner(username)) {
+          throw new Error("AKSES DITOLAK: Hanya Admin (@Ful21 / @s9t9munah) dan Owner (@Ful21 / @SIREP74) yang dapat mengubah status atau menghapus peserta.");
+        }
+        return true;
+      },
+      enforceBatchPendingAccess(username) {
+        if (!this.verifyAdminOrOwner(username)) {
+          throw new Error("AKSES DITOLAK: Tombol Pending Massal hanya dapat digunakan oleh Admin dan Owner.");
         }
         return true;
       },
@@ -452,6 +472,44 @@
       return resolvedUsername ? { username: resolvedUsername } : null;
     }
 
+    /**
+     * Enforces mandatory PENDING state on fresh 35.00 Pi buyer collateral deposits
+     * so newly paid buyer collateral never auto-activates without Admin/Owner approval.
+     */
+    function enforceBuyerCollateralPendingPolicy(record, isFromDb = false) {
+      if (!record || typeof record !== "object") return record;
+      const buyerInit = PiLedgerMath.fromMicro(PiLedgerMath.toMicro(record.buyer_initial_balance ?? record.buyer_deposit_balance ?? 0));
+      const buyerDep = PiLedgerMath.fromMicro(PiLedgerMath.toMicro(record.buyer_deposit_balance ?? 0));
+      const totalDep = PiLedgerMath.fromMicro(PiLedgerMath.toMicro(record.deposit_balance ?? 0));
+      const has35PiBuyerCollateral =
+        Math.abs(buyerInit - COLLATERAL_AMOUNT_PI) < 0.0001 ||
+        Math.abs(buyerDep - COLLATERAL_AMOUNT_PI) < 0.0001 ||
+        Math.abs(totalDep - COLLATERAL_AMOUNT_PI) < 0.0001;
+
+      const explicitManualApproved = record.manual_approved === true;
+      const rawStatusLower = String(record.status || "").toLowerCase().trim();
+      const hasExplicitAdminOrOwnerApproval =
+        explicitManualApproved && ["approved", "aktif", "active"].includes(rawStatusLower);
+
+      const hasPriorUpdateMarker = Boolean(
+        record.status_updated_by ||
+        record.approved_by ||
+        record.admin_approved_at ||
+        record.batch_pending_at ||
+        record.updated_at
+      );
+
+      if (has35PiBuyerCollateral && !hasExplicitAdminOrOwnerApproval && (!isFromDb || !hasPriorUpdateMarker)) {
+        return {
+          ...record,
+          status: "pending",
+          manual_approved: false
+        };
+      }
+
+      return record;
+    }
+
     const _BuyersTableSyncGuardian = {
       channel: null,
       ledgerKey: "pibox_collateral_ledger_v2",
@@ -479,10 +537,15 @@
       writeLocalRecord(usernameKey, record) {
         const cleanKey = normalizeHandle(usernameKey).toLowerCase();
         if (!cleanKey) return;
+        const guardedRecord = enforceBuyerCollateralPendingPolicy(record, false);
         [this.ledgerKey, this.legacyLedgerKey, this.fallbackKey, this.cacheKey].forEach((storageKey) => {
           try {
             const currentMap = this.readLocalMap(storageKey);
-            currentMap[cleanKey] = { ...(currentMap[cleanKey] || {}), ...record, username: normalizeHandle(record.username || usernameKey) };
+            currentMap[cleanKey] = {
+              ...(currentMap[cleanKey] || {}),
+              ...guardedRecord,
+              username: normalizeHandle(guardedRecord.username || usernameKey)
+            };
             localStorage.setItem(storageKey, JSON.stringify(currentMap));
           } catch (_) {}
         });
@@ -611,25 +674,33 @@
             "-"
           ).toString().trim();
 
+          const candidateRec = enforceBuyerCollateralPendingPolicy({
+            ...c1,
+            ...cc,
+            ...c2,
+            ...rawRow,
+            buyer_initial_balance: rawBuyerInitial,
+            buyer_deposit_balance: buyerFinal,
+            deposit_balance: totalFinalRefundable
+          }, isFromDb);
+
           const sourceStatus = preferLocalStatus
-            ? String(c2.status ?? rawRow.status ?? "pending").toLowerCase().trim()
+            ? String(c2.status ?? candidateRec.status ?? "pending").toLowerCase().trim()
             : isFromDb
-              ? String(rawRow.status || "pending").toLowerCase().trim()
-              : String(rawRow.status || c2.status || "pending").toLowerCase().trim();
+              ? String(candidateRec.status || "pending").toLowerCase().trim()
+              : String(candidateRec.status || c2.status || "pending").toLowerCase().trim();
+
           const sourceManualApproved = preferLocalStatus
             ? Boolean(c2.manual_approved === true)
             : isFromDb
-              ? Boolean(rawRow.manual_approved === true)
-              : Boolean(rawRow.manual_approved === true || c2.manual_approved === true);
+              ? Boolean(candidateRec.manual_approved === true)
+              : Boolean(candidateRec.manual_approved === true || c2.manual_approved === true);
 
           const isExplicitAdminApproved = sourceManualApproved && ["approved", "aktif", "active"].includes(sourceStatus);
           const effectiveStatus = isExplicitAdminApproved ? "approved" : "pending";
 
           const mergedRecord = {
-            ...c1,
-            ...cc,
-            ...c2,
-            ...rawRow,
+            ...candidateRec,
             username: uname,
             role: resolveRoleLabel(hasSellerRole, hasBuyerRole, rawRow.role || c2.role),
             seller_initial_balance: rawSellerInitial,
@@ -684,6 +755,7 @@
           try {
             const cleanUser = normalizeHandle(rec.username);
             if (!cleanUser) continue;
+            const isApproved = Boolean(rec.manual_approved === true) && rec.status === "approved";
             await supabaseClient.from("buyers").insert([{
               username: cleanUser,
               role: rec.role || "Belum Ditentukan",
@@ -694,8 +766,8 @@
               buyer_deduction_fee: this.toExact(rec.buyer_deduction_fee),
               buyer_deposit_balance: this.toExact(rec.buyer_deposit_balance),
               deposit_balance: this.toExact(rec.deposit_balance),
-              status: rec.manual_approved ? "approved" : "pending",
-              manual_approved: Boolean(rec.manual_approved),
+              status: isApproved ? "approved" : "pending",
+              manual_approved: isApproved,
               wallet_address: rec.wallet_address || "-",
               updated_at: new Date().toISOString()
             }]);
@@ -717,7 +789,22 @@
               bc.onmessage = (ev) => {
                 if (ev?.data?.type === "reset_all_data") {
                   _BuyersTableSyncGuardian.wipeAllLocalLedgerMaps();
+                  selectedBuyerKeys.clear();
                   buyersList = [];
+                  renderBuyersTable();
+                } else if (ev?.data?.type === "batch_status_updated" && Array.isArray(ev.data.usernames)) {
+                  const isAct = Boolean(ev.data.manual_approved === true) && ev.data.status === "approved";
+                  ev.data.usernames.forEach((rawU) => {
+                    const cleanU = normalizeHandle(rawU);
+                    if (!cleanU) return;
+                    _BuyersTableSyncGuardian.writeLocalRecord(cleanU.toLowerCase(), {
+                      username: cleanU,
+                      status: isAct ? "approved" : "pending",
+                      manual_approved: isAct,
+                      ts: ev.data.ts || Date.now()
+                    });
+                  });
+                  buyersList = this.mergeWithLocalLedger(buyersList);
                   renderBuyersTable();
                 } else if (ev?.data?.type === "status_updated" && ev.data.username) {
                   const targetKey = normalizeHandle(ev.data.username).toLowerCase();
@@ -740,7 +827,7 @@
         if (supabaseClient) {
           try {
             this.channel = supabaseClient
-              .channel("buyers-table-live-sync-v11")
+              .channel("buyers-table-live-sync-v12")
               .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => fetchBuyersList())
@@ -828,6 +915,26 @@
       `;
     }
 
+    function updateBatchPendingButtonState(canUseBatchPending, visibleCount, selectedCount) {
+      const btn = document.getElementById("btnBatchPendingStatus");
+      if (!btn) return;
+      if (!canUseBatchPending) {
+        btn.classList.add("hidden");
+        return;
+      }
+      btn.classList.remove("hidden");
+      btn.disabled = batchPendingInFlight || resetAllDataInFlight;
+      if (batchPendingInFlight) {
+        btn.innerText = "Memproses Pending...";
+      } else if (selectedCount > 0) {
+        btn.innerText = `Pending Massal (${selectedCount})`;
+      } else if (visibleCount > 0) {
+        btn.innerText = `Pending Massal (${visibleCount})`;
+      } else {
+        btn.innerText = "Pending Massal";
+      }
+    }
+
     function renderBuyersTable() {
       renderBuyersTableHeader();
       const tbody = document.getElementById("buyersTableBody");
@@ -837,7 +944,7 @@
       if (!tbody) return;
 
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
-      const isAdmin = _BuyersAccessGuardian.verifyAdminAction(currentUsr);
+      const isAdminOrOwner = _BuyersAccessGuardian.verifyAdminOrOwner(currentUsr);
       const isTreasuryOrOwner = _BuyersAccessGuardian.verifyTreasuryOrOwner(currentUsr);
 
       let activeCnt = 0;
@@ -880,7 +987,17 @@
         (b.wallet_address || "").toLowerCase().includes(query)
       );
 
+      const visibleKeys = new Set(filtered.map(b => normalizeHandle(b.username || "").toLowerCase()).filter(Boolean));
+      const activeSelectedVisible = Array.from(selectedBuyerKeys).filter(k => visibleKeys.has(k));
+
+      updateBatchPendingButtonState(isAdminOrOwner, filtered.length, activeSelectedVisible.length);
+
       if (filtered.length === 0) {
+        const masterCb = document.getElementById("selectAllBuyers");
+        if (masterCb) {
+          masterCb.checked = false;
+          masterCb.indeterminate = false;
+        }
         tbody.innerHTML = `<tr><td colspan="${buyerColumnOrder.length + 2}" class="text-center py-8 text-gray-500">Tidak ada data peserta ditemukan.</td></tr>`;
         return;
       }
@@ -889,6 +1006,7 @@
         const username = normalizeHandle(b.username || "Unknown");
         const safeUsernameAttr = escapeHtmlAttr(username);
         const lowerUser = username.toLowerCase();
+        const isChecked = selectedBuyerKeys.has(lowerUser);
 
         const sellerInitial = _BuyersTableSyncGuardian.toExact(b.seller_initial_balance ?? 0);
         const sellerDeduction = _BuyersTableSyncGuardian.toExact(b.seller_deduction_fee ?? 0);
@@ -933,12 +1051,12 @@
           ? `<button type="button" data-username="${safeUsernameAttr}" onclick="resetCollateralBalanceByTreasury(this.dataset.username)" class="bg-rose-700 hover:bg-rose-600 text-white font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap shadow">Reset Saldo</button>`
           : `<span class="text-gray-600 text-[10px]">Terkunci</span>`;
 
-        let actionButtons = `<span class="text-gray-600 text-[10px]">Hanya Admin</span>`;
-        if (isAdmin) {
-          const isStatusBusy = statusMutationInFlight.has(lowerUser);
+        let actionButtons = `<span class="text-gray-600 text-[10px]">Hanya Admin / Owner</span>`;
+        if (isAdminOrOwner) {
+          const isStatusBusy = statusMutationInFlight.has(lowerUser) || batchPendingInFlight;
           const isDeleteBusy = deleteMutationInFlight.has(lowerUser);
           const nextStatus = isActive ? "pending" : "approved";
-          const btnText = isStatusBusy
+          const btnText = statusMutationInFlight.has(lowerUser)
             ? "Memproses..."
             : (nextStatus === "approved" ? "Aktifkan" : "Pending");
           const btnClass = nextStatus === "approved"
@@ -981,7 +1099,7 @@
         return `
           <tr class="hover:bg-gray-900/50 transition">
             <td class="p-2.5 text-center w-8 bg-gray-950 sticky left-0 z-20 border-r border-gray-800">
-              <input type="checkbox" class="buyer-checkbox accent-yellow-500 cursor-pointer" value="${safeUsernameAttr}">
+              <input type="checkbox" ${isChecked ? "checked" : ""} onchange="handleBuyerRowSelectionChange(this.value, this.checked)" class="buyer-checkbox accent-yellow-500 cursor-pointer" value="${safeUsernameAttr}">
             </td>
             <td class="p-2.5 font-mono text-yellow-400 bg-gray-950 sticky left-8 z-20 border-r border-gray-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)] whitespace-nowrap">
               @${escapeHtmlAttr(username)}
@@ -992,6 +1110,183 @@
       });
 
       tbody.innerHTML = htmlChunks.join("");
+
+      const masterCb = document.getElementById("selectAllBuyers");
+      if (masterCb) {
+        masterCb.checked = filtered.length > 0 && activeSelectedVisible.length === filtered.length;
+        masterCb.indeterminate = activeSelectedVisible.length > 0 && activeSelectedVisible.length < filtered.length;
+      }
+    }
+
+    function handleBuyerRowSelectionChange(username, checked) {
+      const key = normalizeHandle(username).toLowerCase();
+      if (!key) return;
+      if (checked) selectedBuyerKeys.add(key);
+      else selectedBuyerKeys.delete(key);
+
+      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
+      const isAdminOrOwner = _BuyersAccessGuardian.verifyAdminOrOwner(currentUsr);
+      const query = (document.getElementById("searchBuyerInput")?.value || "").toLowerCase().trim();
+      const filtered = buyersList.filter(b =>
+        (b.username || "").toLowerCase().includes(query) ||
+        (b.wallet_address || "").toLowerCase().includes(query)
+      );
+      const visibleKeys = new Set(filtered.map(b => normalizeHandle(b.username || "").toLowerCase()).filter(Boolean));
+      const activeSelectedVisible = Array.from(selectedBuyerKeys).filter(k => visibleKeys.has(k));
+
+      updateBatchPendingButtonState(isAdminOrOwner, filtered.length, activeSelectedVisible.length);
+
+      const masterCb = document.getElementById("selectAllBuyers");
+      if (masterCb) {
+        masterCb.checked = filtered.length > 0 && activeSelectedVisible.length === filtered.length;
+        masterCb.indeterminate = activeSelectedVisible.length > 0 && activeSelectedVisible.length < filtered.length;
+      }
+    }
+
+    async function executeBatchPendingStatus() {
+      if (batchPendingInFlight || resetAllDataInFlight) return;
+      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
+
+      try {
+        _BuyersAccessGuardian.enforceBatchPendingAccess(currentUsr);
+
+        const query = (document.getElementById("searchBuyerInput")?.value || "").toLowerCase().trim();
+        const visibleRows = buyersList.filter(b =>
+          (b.username || "").toLowerCase().includes(query) ||
+          (b.wallet_address || "").toLowerCase().includes(query)
+        );
+        const visibleKeySet = new Set(visibleRows.map(b => normalizeHandle(b.username || "").toLowerCase()).filter(Boolean));
+
+        const chosenKeys = Array.from(selectedBuyerKeys).filter(k => visibleKeySet.has(k));
+        const targetRows = chosenKeys.length > 0
+          ? visibleRows.filter(r => chosenKeys.includes(normalizeHandle(r.username || "").toLowerCase()))
+          : visibleRows;
+
+        if (!targetRows.length) {
+          alert("Tidak ada data peserta yang dapat diubah menjadi PENDING.");
+          return;
+        }
+
+        const scopeLabel = chosenKeys.length > 0
+          ? `${targetRows.length} peserta terpilih`
+          : `semua ${targetRows.length} peserta tampil`;
+
+        const ok = confirm(
+          `UBAH STATUS MENJADI PENDING MASSAL?\n\n` +
+          `Target: ${scopeLabel}.\n` +
+          `Status akan disetel menjadi PENDING dan hanya Admin / Owner yang dapat mengaktifkannya kembali.\n\nLanjutkan?`
+        );
+        if (!ok) return;
+
+        batchPendingInFlight = true;
+        renderBuyersTable();
+
+        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        const cleanUsernames = [];
+
+        for (const row of targetRows) {
+          const cleanUser = normalizeHandle(row.username || "");
+          const lowerUser = cleanUser.toLowerCase();
+          if (!cleanUser) continue;
+          cleanUsernames.push(cleanUser);
+
+          const pendingPayload = {
+            username: cleanUser,
+            role: row.role || "Belum Ditentukan",
+            seller_initial_balance: _BuyersTableSyncGuardian.toExact(row.seller_initial_balance ?? 0),
+            seller_deduction_fee: _BuyersTableSyncGuardian.toExact(row.seller_deduction_fee ?? 0),
+            seller_deposit_balance: _BuyersTableSyncGuardian.toExact(row.seller_deposit_balance ?? 0),
+            buyer_initial_balance: _BuyersTableSyncGuardian.toExact(row.buyer_initial_balance ?? 0),
+            buyer_deduction_fee: _BuyersTableSyncGuardian.toExact(row.buyer_deduction_fee ?? 0),
+            buyer_deposit_balance: _BuyersTableSyncGuardian.toExact(row.buyer_deposit_balance ?? 0),
+            deposit_balance: _BuyersTableSyncGuardian.toExact(row.deposit_balance ?? 0),
+            wallet_address: row.wallet_address || "-",
+            status: "pending",
+            manual_approved: false,
+            batch_pending_at: nowIso,
+            updated_at: nowIso,
+            ts: nowMs
+          };
+
+          _BuyersTableSyncGuardian.writeLocalRecord(lowerUser, pendingPayload);
+        }
+
+        const targetKeySet = new Set(cleanUsernames.map(u => u.toLowerCase()));
+        buyersList = buyersList.map((row) => {
+          const k = normalizeHandle(row.username || "").toLowerCase();
+          if (!targetKeySet.has(k)) return row;
+          return {
+            ...row,
+            status: "pending",
+            manual_approved: false,
+            batch_pending_at: nowIso,
+            updated_at: nowIso,
+            ts: nowMs
+          };
+        });
+        renderBuyersTable();
+
+        if (supabaseClient && cleanUsernames.length > 0) {
+          for (const cleanUser of cleanUsernames) {
+            const { data: existingRows, error: selectErr } = await supabaseClient
+              .from("buyers")
+              .select("id")
+              .ilike("username", escapeSqlLikePattern(cleanUser));
+            if (selectErr) throw selectErr;
+
+            if (Array.isArray(existingRows) && existingRows.length > 0) {
+              const { error: updateErr } = await supabaseClient
+                .from("buyers")
+                .update({
+                  status: "pending",
+                  manual_approved: false,
+                  updated_at: nowIso
+                })
+                .in("id", existingRows.map(r => r.id));
+              if (updateErr) throw updateErr;
+            } else {
+              const matchedRow = buyersList.find(r => normalizeHandle(r.username || "").toLowerCase() === cleanUser.toLowerCase()) || {};
+              const { error: insertErr } = await supabaseClient
+                .from("buyers")
+                .insert([{
+                  username: cleanUser,
+                  role: matchedRow.role || "Belum Ditentukan",
+                  seller_initial_balance: _BuyersTableSyncGuardian.toExact(matchedRow.seller_initial_balance ?? 0),
+                  seller_deduction_fee: _BuyersTableSyncGuardian.toExact(matchedRow.seller_deduction_fee ?? 0),
+                  seller_deposit_balance: _BuyersTableSyncGuardian.toExact(matchedRow.seller_deposit_balance ?? 0),
+                  buyer_initial_balance: _BuyersTableSyncGuardian.toExact(matchedRow.buyer_initial_balance ?? 0),
+                  buyer_deduction_fee: _BuyersTableSyncGuardian.toExact(matchedRow.buyer_deduction_fee ?? 0),
+                  buyer_deposit_balance: _BuyersTableSyncGuardian.toExact(matchedRow.buyer_deposit_balance ?? 0),
+                  deposit_balance: _BuyersTableSyncGuardian.toExact(matchedRow.deposit_balance ?? 0),
+                  wallet_address: matchedRow.wallet_address || "-",
+                  status: "pending",
+                  manual_approved: false,
+                  updated_at: nowIso
+                }]);
+              if (insertErr) throw insertErr;
+            }
+          }
+        }
+
+        selectedBuyerKeys.clear();
+        broadcastSyncEvent({
+          type: "batch_status_updated",
+          usernames: cleanUsernames,
+          status: "pending",
+          manual_approved: false,
+          ts: nowMs
+        });
+
+        await fetchBuyersList();
+        alert(`Status ${cleanUsernames.length} peserta berhasil diubah menjadi PENDING.`);
+      } catch (err) {
+        await fetchBuyersList();
+        alert(err?.message || "Gagal memproses pending massal.");
+      } finally {
+        batchPendingInFlight = false;
+        renderBuyersTable();
+      }
     }
 
     async function executeResetAllData(skipConfirm = false) {
@@ -1020,6 +1315,7 @@
         const nowMs = Date.now();
 
         _BuyersTableSyncGuardian.wipeAllLocalLedgerMaps();
+        selectedBuyerKeys.clear();
         buyersList = [];
         activeAuctionsCache = [];
         bidderFrequenciesCache = [];
@@ -1053,7 +1349,10 @@
         }
 
         const selectAllEl = document.getElementById("selectAllBuyers");
-        if (selectAllEl) selectAllEl.checked = false;
+        if (selectAllEl) {
+          selectAllEl.checked = false;
+          selectAllEl.indeterminate = false;
+        }
 
         broadcastSyncEvent({ type: "reset_all_data", ts: nowMs });
         await fetchBuyersList();
@@ -1070,6 +1369,7 @@
           btn.disabled = false;
           btn.innerText = "Reset Semua Data";
         }
+        renderBuyersTable();
       }
     }
 
@@ -1090,7 +1390,29 @@
     }
 
     function toggleSelectAllBuyers(masterCheckbox) {
-      document.querySelectorAll(".buyer-checkbox").forEach(cb => cb.checked = masterCheckbox.checked);
+      const query = (document.getElementById("searchBuyerInput")?.value || "").toLowerCase().trim();
+      const visibleRows = buyersList.filter(b =>
+        (b.username || "").toLowerCase().includes(query) ||
+        (b.wallet_address || "").toLowerCase().includes(query)
+      );
+
+      visibleRows.forEach((row) => {
+        const key = normalizeHandle(row.username || "").toLowerCase();
+        if (!key) return;
+        if (masterCheckbox.checked) selectedBuyerKeys.add(key);
+        else selectedBuyerKeys.delete(key);
+      });
+
+      document.querySelectorAll(".buyer-checkbox").forEach(cb => {
+        cb.checked = masterCheckbox.checked;
+      });
+      masterCheckbox.indeterminate = false;
+
+      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
+      const isAdminOrOwner = _BuyersAccessGuardian.verifyAdminOrOwner(currentUsr);
+      const visibleKeys = new Set(visibleRows.map(b => normalizeHandle(b.username || "").toLowerCase()).filter(Boolean));
+      const activeSelectedVisible = Array.from(selectedBuyerKeys).filter(k => visibleKeys.has(k));
+      updateBatchPendingButtonState(isAdminOrOwner, visibleRows.length, activeSelectedVisible.length);
     }
 
     function openTreasuryRefundModal(username) {
@@ -1297,6 +1619,7 @@
           wallet_address: currentRow.wallet_address || "-",
           status: resolvedStatus,
           manual_approved: isApproved,
+          status_updated_by: normalizeHandle(currentUsr),
           updated_at: nowIso
         };
 
@@ -1336,7 +1659,21 @@
           } else {
             const { error: insertErr } = await supabaseClient
               .from("buyers")
-              .insert([updatedPayload]);
+              .insert([{
+                username: updatedPayload.username,
+                role: updatedPayload.role,
+                seller_initial_balance: updatedPayload.seller_initial_balance,
+                seller_deduction_fee: updatedPayload.seller_deduction_fee,
+                seller_deposit_balance: updatedPayload.seller_deposit_balance,
+                buyer_initial_balance: updatedPayload.buyer_initial_balance,
+                buyer_deduction_fee: updatedPayload.buyer_deduction_fee,
+                buyer_deposit_balance: updatedPayload.buyer_deposit_balance,
+                deposit_balance: updatedPayload.deposit_balance,
+                wallet_address: updatedPayload.wallet_address,
+                status: resolvedStatus,
+                manual_approved: isApproved,
+                updated_at: nowIso
+              }]);
             if (insertErr) throw insertErr;
           }
         }
@@ -1381,6 +1718,7 @@
         }
 
         _BuyersTableSyncGuardian.removeLocalRecord(lowerUser);
+        selectedBuyerKeys.delete(lowerUser);
         buyersList = buyersList.filter(b => normalizeHandle(b.username || "").toLowerCase() !== lowerUser);
         renderBuyersTable();
 
