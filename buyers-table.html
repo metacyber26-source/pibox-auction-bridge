@@ -252,6 +252,10 @@
       return String(raw || "").trim().replace(/^@+/, "");
     }
 
+    function escapeSqlLikePattern(raw) {
+      return String(raw || "").replace(/[%_\\]/g, "\\$&");
+    }
+
     function broadcastSyncEvent(payload) {
       try {
         if (typeof BroadcastChannel === "undefined") return;
@@ -473,19 +477,19 @@
       },
 
       writeLocalRecord(usernameKey, record) {
-        const cleanKey = String(usernameKey || "").toLowerCase().trim();
+        const cleanKey = normalizeHandle(usernameKey).toLowerCase();
         if (!cleanKey) return;
         [this.ledgerKey, this.legacyLedgerKey, this.fallbackKey, this.cacheKey].forEach((storageKey) => {
           try {
             const currentMap = this.readLocalMap(storageKey);
-            currentMap[cleanKey] = { ...(currentMap[cleanKey] || {}), ...record };
+            currentMap[cleanKey] = { ...(currentMap[cleanKey] || {}), ...record, username: normalizeHandle(record.username || usernameKey) };
             localStorage.setItem(storageKey, JSON.stringify(currentMap));
           } catch (_) {}
         });
       },
 
       removeLocalRecord(usernameKey) {
-        const cleanKey = String(usernameKey || "").toLowerCase().trim();
+        const cleanKey = normalizeHandle(usernameKey).toLowerCase();
         if (!cleanKey) return;
         [this.ledgerKey, this.legacyLedgerKey, this.fallbackKey, this.cacheKey].forEach((storageKey) => {
           try {
@@ -607,7 +611,6 @@
             "-"
           ).toString().trim();
 
-          // Status toggles between AKTIF (manual_approved === true && approved/aktif/active) and PENDING.
           const sourceStatus = preferLocalStatus
             ? String(c2.status ?? rawRow.status ?? "pending").toLowerCase().trim()
             : isFromDb
@@ -669,6 +672,37 @@
         return Array.from(mapByUser.values()).sort((a, b) => (a.username || "").localeCompare(b.username || ""));
       },
 
+      async ensureLocalRecordsSyncedToDb(dbRows) {
+        if (!supabaseClient) return;
+        const dbSet = new Set(
+          (dbRows || []).map(r => normalizeHandle(r.username || "").toLowerCase()).filter(Boolean)
+        );
+        const missingInDb = (buyersList || []).filter(
+          b => b && b.username && !dbSet.has(normalizeHandle(b.username).toLowerCase())
+        );
+        for (const rec of missingInDb) {
+          try {
+            const cleanUser = normalizeHandle(rec.username);
+            if (!cleanUser) continue;
+            await supabaseClient.from("buyers").insert([{
+              username: cleanUser,
+              role: rec.role || "Belum Ditentukan",
+              seller_initial_balance: this.toExact(rec.seller_initial_balance),
+              seller_deduction_fee: this.toExact(rec.seller_deduction_fee),
+              seller_deposit_balance: this.toExact(rec.seller_deposit_balance),
+              buyer_initial_balance: this.toExact(rec.buyer_initial_balance),
+              buyer_deduction_fee: this.toExact(rec.buyer_deduction_fee),
+              buyer_deposit_balance: this.toExact(rec.buyer_deposit_balance),
+              deposit_balance: this.toExact(rec.deposit_balance),
+              status: rec.manual_approved ? "approved" : "pending",
+              manual_approved: Boolean(rec.manual_approved),
+              wallet_address: rec.wallet_address || "-",
+              updated_at: new Date().toISOString()
+            }]);
+          } catch (_) {}
+        }
+      },
+
       initLiveSync() {
         window.addEventListener("storage", () => {
           buyersList = this.mergeWithLocalLedger(buyersList);
@@ -706,7 +740,7 @@
         if (supabaseClient) {
           try {
             this.channel = supabaseClient
-              .channel("buyers-table-live-sync-v10")
+              .channel("buyers-table-live-sync-v11")
               .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => fetchBuyersList())
@@ -742,6 +776,7 @@
         const dbBuyers = (!buyersRes.error && Array.isArray(buyersRes.data)) ? buyersRes.data : [];
         buyersList = _BuyersTableSyncGuardian.mergeWithLocalLedger(dbBuyers);
         renderBuyersTable();
+        await _BuyersTableSyncGuardian.ensureLocalRecordsSyncedToDb(dbBuyers);
       } catch (err) {
         console.error("Failed to load buyers list:", err?.message || err);
       }
@@ -851,7 +886,7 @@
       }
 
       const htmlChunks = filtered.map((b) => {
-        const username = (b.username || "Unknown").toString();
+        const username = normalizeHandle(b.username || "Unknown");
         const safeUsernameAttr = escapeHtmlAttr(username);
         const lowerUser = username.toLowerCase();
 
@@ -1063,7 +1098,7 @@
       try { _BuyersAccessGuardian.enforceTreasuryAccess(currentUsr); } catch (err) { alert(err.message); return; }
 
       const cleanUser = normalizeHandle(username);
-      const targetRow = buyersList.find(b => (b.username || "").toLowerCase() === cleanUser.toLowerCase());
+      const targetRow = buyersList.find(b => normalizeHandle(b.username).toLowerCase() === cleanUser.toLowerCase());
       if (!targetRow) return;
 
       const sellerFinal = _BuyersTableSyncGuardian.toExact(targetRow.seller_deposit_balance ?? 0);
@@ -1180,7 +1215,7 @@
 
         _BuyersTableSyncGuardian.writeLocalRecord(username.toLowerCase(), refundedRecord);
         if (supabaseClient) {
-          await supabaseClient.from("buyers").update(refundedRecord).ilike("username", username);
+          await supabaseClient.from("buyers").update(refundedRecord).ilike("username", escapeSqlLikePattern(username));
         }
 
         closeTreasuryRefundModal();
@@ -1223,7 +1258,7 @@
 
         _BuyersTableSyncGuardian.writeLocalRecord(cleanUser.toLowerCase(), zeroRec);
         if (supabaseClient) {
-          await supabaseClient.from("buyers").update(zeroRec).ilike("username", cleanUser);
+          await supabaseClient.from("buyers").update(zeroRec).ilike("username", escapeSqlLikePattern(cleanUser));
         }
         broadcastSyncEvent({ type: "balance_reset", username: cleanUser });
         await fetchBuyersList();
@@ -1247,11 +1282,26 @@
         const nowIso = new Date().toISOString();
         const nowMs = Date.now();
 
-        _BuyersTableSyncGuardian.writeLocalRecord(lowerUser, {
+        const currentRow = buyersList.find(r => normalizeHandle(r.username || "").toLowerCase() === lowerUser) || {};
+
+        const updatedPayload = {
           username: cleanUser,
+          role: currentRow.role || "Belum Ditentukan",
+          seller_initial_balance: _BuyersTableSyncGuardian.toExact(currentRow.seller_initial_balance ?? 0),
+          seller_deduction_fee: _BuyersTableSyncGuardian.toExact(currentRow.seller_deduction_fee ?? 0),
+          seller_deposit_balance: _BuyersTableSyncGuardian.toExact(currentRow.seller_deposit_balance ?? 0),
+          buyer_initial_balance: _BuyersTableSyncGuardian.toExact(currentRow.buyer_initial_balance ?? 0),
+          buyer_deduction_fee: _BuyersTableSyncGuardian.toExact(currentRow.buyer_deduction_fee ?? 0),
+          buyer_deposit_balance: _BuyersTableSyncGuardian.toExact(currentRow.buyer_deposit_balance ?? 0),
+          deposit_balance: _BuyersTableSyncGuardian.toExact(currentRow.deposit_balance ?? 0),
+          wallet_address: currentRow.wallet_address || "-",
           status: resolvedStatus,
           manual_approved: isApproved,
-          updated_at: nowIso,
+          updated_at: nowIso
+        };
+
+        _BuyersTableSyncGuardian.writeLocalRecord(lowerUser, {
+          ...updatedPayload,
           ts: nowMs
         });
 
@@ -1259,25 +1309,36 @@
           if (normalizeHandle(row.username || "").toLowerCase() !== lowerUser) return row;
           return {
             ...row,
-            status: resolvedStatus,
-            manual_approved: isApproved,
-            updated_at: nowIso,
+            ...updatedPayload,
             ts: nowMs
           };
         });
         renderBuyersTable();
 
         if (supabaseClient) {
-          const { error } = await supabaseClient
+          const { data: existingRows, error: selectErr } = await supabaseClient
             .from("buyers")
-            .update({
-              status: resolvedStatus,
-              manual_approved: isApproved,
-              updated_at: nowIso
-            })
-            .ilike("username", cleanUser);
+            .select("id")
+            .ilike("username", escapeSqlLikePattern(cleanUser));
 
-          if (error) throw error;
+          if (selectErr) throw selectErr;
+
+          if (Array.isArray(existingRows) && existingRows.length > 0) {
+            const { error: updateErr } = await supabaseClient
+              .from("buyers")
+              .update({
+                status: resolvedStatus,
+                manual_approved: isApproved,
+                updated_at: nowIso
+              })
+              .in("id", existingRows.map(r => r.id));
+            if (updateErr) throw updateErr;
+          } else {
+            const { error: insertErr } = await supabaseClient
+              .from("buyers")
+              .insert([updatedPayload]);
+            if (insertErr) throw insertErr;
+          }
         }
 
         broadcastSyncEvent({
@@ -1315,7 +1376,7 @@
           const { error } = await supabaseClient
             .from("buyers")
             .delete()
-            .ilike("username", cleanUser);
+            .ilike("username", escapeSqlLikePattern(cleanUser));
           if (error) throw error;
         }
 
