@@ -73,15 +73,24 @@
       </div>
     </div>
 
-    <!-- SEARCH, MODE ON-OFF & RESET ALL DATA -->
+    <!-- SEARCH, ADMIN ON-OFF SWITCH & RESET ALL DATA -->
     <div class="space-y-3 text-xs">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <input type="text" id="searchBuyerInput" oninput="renderBuyersTable()" placeholder="Cari username peserta atau alamat wallet..." class="flex-1 min-w-[220px] bg-gray-950 border border-gray-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-yellow-500">
         <div id="treasuryStartAuctionResetContainer" class="flex flex-wrap items-center justify-end gap-2 ml-auto">
-          <button type="button" id="btnToggleAutoLogicMode" onclick="toggleAutoLogicMode()" aria-pressed="true" class="hidden bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-gray-950 font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer flex items-center gap-2">
-            <span id="autoLogicModeDot" class="inline-block w-2.5 h-2.5 rounded-full bg-gray-950"></span>
-            <span id="autoLogicModeLabel">Mode: ON</span>
-          </button>
+          <div id="adminBuyerAutoModeControl" class="hidden items-center gap-2 bg-gray-950 border border-gray-800 px-3 py-1.5 rounded-xl">
+            <span id="buyerAutoModeLabel" class="text-[10px] font-bold uppercase tracking-wider text-gray-300">Mode: ON</span>
+            <button
+              type="button"
+              id="btnBuyerAutoModeToggle"
+              role="switch"
+              aria-checked="true"
+              onclick="toggleBuyerAutoMode()"
+              class="relative inline-flex h-6 w-12 shrink-0 cursor-pointer items-center rounded-full border border-transparent bg-emerald-600 transition-colors duration-200 focus:outline-none disabled:opacity-50"
+            >
+              <span id="buyerAutoModeThumb" class="pointer-events-none inline-block h-4 w-4 translate-x-7 rounded-full bg-white shadow transition-transform duration-200"></span>
+            </button>
+          </div>
           <button type="button" id="btnResetAllData" onclick="executeResetAllData()" class="bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer">
             Reset Semua Data
           </button>
@@ -176,8 +185,9 @@
     const TREASURY_AND_OWNER_USERNAMES = ["Ful21", "SIREP74"];
 
     const BUYERS_COL_STORAGE_KEY = "pibox_buyers_table_col_order_v4";
-    const AUTO_LOGIC_MODE_STORAGE_KEY = "pibox_buyers_auto_logic_mode_v1";
-    const AUTO_LOGIC_SETTING_KEY = "buyers_auto_logic_mode";
+    const BUYER_AUTO_MODE_STORAGE_KEY = "pibox_buyer_table_auto_mode_v1";
+    const BUYER_AUTO_MODE_SETTING_KEY = "buyer_table_auto_mode";
+
     const SYNC_CHANNELS = [
       "pibox_collateral_claim_channel",
       "pibox_collateral_unified_sync_v1",
@@ -252,18 +262,12 @@
     let pendingTreasuryRefundTarget = null;
     let treasuryRefundInFlight = false;
     let resetAllDataInFlight = false;
-    let modeToggleInFlight = false;
+    let autoModeToggleInFlight = false;
     let statusMutationInFlight = new Set();
     let deleteMutationInFlight = new Set();
     let selectedBuyerKeys = new Set();
-
-    /**
-     * Auto logic mode state:
-     * true  = ON  (existing automatic logic applies; Admin/Owner manual status updates are respected)
-     * false = OFF (all existing and newly arriving buyer table rows default/force to pending until Admin/Owner changes status)
-     */
-    let isAutoLogicModeOn = true;
-    let autoLogicModeUpdatedAt = 0;
+    let buyerAutoModeEnabled = true;
+    let buyerAutoModeUpdatedAt = 0;
 
     function normalizeHandle(raw) {
       return String(raw || "").trim().replace(/^@+/, "");
@@ -271,6 +275,34 @@
 
     function escapeSqlLikePattern(raw) {
       return String(raw || "").replace(/[%_\\]/g, "\\$&");
+    }
+
+    function readLocalAutoModeState() {
+      try {
+        const raw = localStorage.getItem(BUYER_AUTO_MODE_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.enabled === "boolean") {
+          return {
+            enabled: parsed.enabled,
+            updatedAt: Number(parsed.updatedAt || 0)
+          };
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function writeLocalAutoModeState(enabled, updatedAt = Date.now()) {
+      const cleanEnabled = Boolean(enabled);
+      const cleanTs = Number(updatedAt || Date.now());
+      buyerAutoModeEnabled = cleanEnabled;
+      buyerAutoModeUpdatedAt = cleanTs;
+      try {
+        localStorage.setItem(BUYER_AUTO_MODE_STORAGE_KEY, JSON.stringify({
+          enabled: cleanEnabled,
+          updatedAt: cleanTs
+        }));
+      } catch (_) {}
     }
 
     function broadcastSyncEvent(payload) {
@@ -283,56 +315,6 @@
           bc.close();
         });
       } catch (_) {}
-    }
-
-    function readStoredAutoLogicMode() {
-      try {
-        const raw = localStorage.getItem(AUTO_LOGIC_MODE_STORAGE_KEY);
-        if (!raw) return { enabled: true, updatedAt: 0 };
-        const parsed = JSON.parse(raw);
-        if (typeof parsed === "boolean") {
-          return { enabled: parsed, updatedAt: 0 };
-        }
-        if (parsed && typeof parsed === "object") {
-          return {
-            enabled: parsed.enabled !== false,
-            updatedAt: Number(parsed.updatedAt || 0)
-          };
-        }
-      } catch (_) {}
-      return { enabled: true, updatedAt: 0 };
-    }
-
-    function writeStoredAutoLogicMode(enabled, updatedAt = Date.now()) {
-      const normalized = Boolean(enabled);
-      const ts = Number(updatedAt || Date.now());
-      isAutoLogicModeOn = normalized;
-      autoLogicModeUpdatedAt = Math.max(autoLogicModeUpdatedAt, ts);
-      try {
-        localStorage.setItem(AUTO_LOGIC_MODE_STORAGE_KEY, JSON.stringify({
-          enabled: normalized,
-          updatedAt: autoLogicModeUpdatedAt
-        }));
-      } catch (_) {}
-    }
-
-    function applyRemoteAutoLogicSetting(rawValue) {
-      if (!rawValue || typeof rawValue !== "object") return false;
-      const remoteEnabled = rawValue.enabled !== false;
-      const remoteTs = Number(rawValue.updatedAt || (rawValue.updated_at ? Date.parse(rawValue.updated_at) : 0) || 0);
-      if (remoteTs > 0 && autoLogicModeUpdatedAt > 0 && remoteTs < autoLogicModeUpdatedAt - 1000) {
-        return false;
-      }
-      const changed = isAutoLogicModeOn !== remoteEnabled;
-      isAutoLogicModeOn = remoteEnabled;
-      autoLogicModeUpdatedAt = Math.max(autoLogicModeUpdatedAt, remoteTs || Date.now());
-      try {
-        localStorage.setItem(AUTO_LOGIC_MODE_STORAGE_KEY, JSON.stringify({
-          enabled: isAutoLogicModeOn,
-          updatedAt: autoLogicModeUpdatedAt
-        }));
-      } catch (_) {}
-      return changed;
     }
 
     function navigateToHomePage() {
@@ -468,11 +450,24 @@
         }
         return true;
       },
-      enforceModeToggleAccess(username) {
-        if (!this.verifyAdminOrOwner(username)) {
-          throw new Error("AKSES DITOLAK: Tombol ON-OFF hanya dapat diakses oleh Admin dan Owner.");
+      enforceAutoModeToggleAccess(username) {
+        if (!this.verifyAdminAction(username)) {
+          throw new Error("AKSES DITOLAK: Tombol ON-OFF hanya dapat diakses oleh Admin (@Ful21 / @s9t9munah).");
         }
         return true;
+      },
+      enforceStatusMutationUnderMode(username, targetStatus) {
+        const normalizedTarget = String(targetStatus || "").toLowerCase().trim();
+        if (!buyerAutoModeEnabled) {
+          if (!this.verifyAdminAction(username)) {
+            throw new Error("AKSES DITOLAK: Saat mode OFF, hanya Admin yang dapat mengubah status menjadi AKTIF atau PENDING.");
+          }
+          return true;
+        }
+        if (normalizedTarget === "approved") {
+          return this.enforceAdminAccess(username);
+        }
+        return this.enforceAdminAccess(username);
       },
       enforceTreasuryAccess(username) {
         if (!this.verifyTreasuryOrOwner(username)) {
@@ -508,6 +503,46 @@
       }
     }
 
+    function updateAdminAutoModeSwitchUI() {
+      const controlWrap = document.getElementById("adminBuyerAutoModeControl");
+      const toggleBtn = document.getElementById("btnBuyerAutoModeToggle");
+      const thumbEl = document.getElementById("buyerAutoModeThumb");
+      const labelEl = document.getElementById("buyerAutoModeLabel");
+      if (!controlWrap || !toggleBtn || !thumbEl || !labelEl) return;
+
+      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
+      const isAdmin = _BuyersAccessGuardian.verifyAdminAction(currentUsr);
+
+      if (!isAdmin && buyerAutoModeEnabled) {
+        controlWrap.classList.add("hidden");
+        controlWrap.classList.remove("inline-flex");
+        return;
+      }
+
+      controlWrap.classList.remove("hidden");
+      controlWrap.classList.add("inline-flex");
+
+      const isOn = Boolean(buyerAutoModeEnabled);
+      toggleBtn.disabled = !isAdmin || autoModeToggleInFlight || resetAllDataInFlight;
+      toggleBtn.setAttribute("aria-checked", isOn ? "true" : "false");
+
+      if (isOn) {
+        toggleBtn.classList.remove("bg-gray-700");
+        toggleBtn.classList.add("bg-emerald-600");
+        thumbEl.classList.remove("translate-x-1");
+        thumbEl.classList.add("translate-x-7");
+        labelEl.textContent = isAdmin ? "Mode: ON" : "Mode: ON (Admin)";
+        labelEl.className = "text-[10px] font-bold uppercase tracking-wider text-emerald-400";
+      } else {
+        toggleBtn.classList.remove("bg-emerald-600");
+        toggleBtn.classList.add("bg-gray-700");
+        thumbEl.classList.remove("translate-x-7");
+        thumbEl.classList.add("translate-x-1");
+        labelEl.textContent = isAdmin ? "Mode: OFF" : "Mode: OFF (Admin)";
+        labelEl.className = "text-[10px] font-bold uppercase tracking-wider text-amber-400";
+      }
+    }
+
     function resolveInitialAuthenticatedUser() {
       const urlParams = new URLSearchParams(window.location.search);
       const queryUser = normalizeHandle(urlParams.get("user") || "");
@@ -535,18 +570,10 @@
 
     /**
      * Enforces mandatory PENDING state on fresh 35.00 Pi buyer collateral deposits
-     * when automatic logic is active and no explicit Admin/Owner approval exists.
+     * and whenever buyerAutoModeEnabled is OFF for newly arriving or unapproved records.
      */
     function enforceBuyerCollateralPendingPolicy(record, isFromDb = false) {
       if (!record || typeof record !== "object") return record;
-      if (!isAutoLogicModeOn) {
-        return {
-          ...record,
-          status: "pending",
-          manual_approved: false
-        };
-      }
-
       const buyerInit = PiLedgerMath.fromMicro(PiLedgerMath.toMicro(record.buyer_initial_balance ?? record.buyer_deposit_balance ?? 0));
       const buyerDep = PiLedgerMath.fromMicro(PiLedgerMath.toMicro(record.buyer_deposit_balance ?? 0));
       const totalDep = PiLedgerMath.fromMicro(PiLedgerMath.toMicro(record.deposit_balance ?? 0));
@@ -564,9 +591,21 @@
         record.status_updated_by ||
         record.approved_by ||
         record.admin_approved_at ||
-        record.batch_pending_at ||
         record.updated_at
       );
+
+      if (!buyerAutoModeEnabled) {
+        const recordTs = record.ts ? Number(record.ts) : (record.updated_at ? Date.parse(record.updated_at) : 0);
+        const isSetAfterModeOff = recordTs > 0 && buyerAutoModeUpdatedAt > 0 && recordTs >= buyerAutoModeUpdatedAt;
+        const isNewUnapprovedEntry = !isFromDb || !hasPriorUpdateMarker || isSetAfterModeOff;
+        if (isNewUnapprovedEntry && !hasExplicitAdminOrOwnerApproval) {
+          return {
+            ...record,
+            status: "pending",
+            manual_approved: false
+          };
+        }
+      }
 
       if (has35PiBuyerCollateral && !hasExplicitAdminOrOwnerApproval && (!isFromDb || !hasPriorUpdateMarker)) {
         return {
@@ -765,7 +804,7 @@
               ? Boolean(candidateRec.manual_approved === true)
               : Boolean(candidateRec.manual_approved === true || c2.manual_approved === true);
 
-          const isExplicitAdminApproved = isAutoLogicModeOn && sourceManualApproved && ["approved", "aktif", "active"].includes(sourceStatus);
+          const isExplicitAdminApproved = sourceManualApproved && ["approved", "aktif", "active"].includes(sourceStatus);
           const effectiveStatus = isExplicitAdminApproved ? "approved" : "pending";
 
           const mergedRecord = {
@@ -824,7 +863,7 @@
           try {
             const cleanUser = normalizeHandle(rec.username);
             if (!cleanUser) continue;
-            const isApproved = isAutoLogicModeOn && Boolean(rec.manual_approved === true) && rec.status === "approved";
+            const isApproved = Boolean(rec.manual_approved === true) && rec.status === "approved";
             await supabaseClient.from("buyers").insert([{
               username: cleanUser,
               role: rec.role || "Belum Ditentukan",
@@ -845,12 +884,13 @@
       },
 
       initLiveSync() {
-        window.addEventListener("storage", (ev) => {
-          if (ev?.key === AUTO_LOGIC_MODE_STORAGE_KEY) {
-            const stored = readStoredAutoLogicMode();
-            isAutoLogicModeOn = stored.enabled;
-            autoLogicModeUpdatedAt = Math.max(autoLogicModeUpdatedAt, stored.updatedAt);
+        window.addEventListener("storage", () => {
+          const localMode = readLocalAutoModeState();
+          if (localMode && localMode.updatedAt >= buyerAutoModeUpdatedAt) {
+            buyerAutoModeEnabled = localMode.enabled;
+            buyerAutoModeUpdatedAt = localMode.updatedAt;
           }
+          updateAdminAutoModeSwitchUI();
           buyersList = this.mergeWithLocalLedger(buyersList);
           renderBuyersTable();
           fetchBuyersList();
@@ -866,34 +906,17 @@
                   selectedBuyerKeys.clear();
                   buyersList = [];
                   renderBuyersTable();
-                } else if (ev?.data?.type === "auto_logic_mode_changed") {
-                  writeStoredAutoLogicMode(ev.data.enabled !== false, ev.data.ts || Date.now());
-                  if (!isAutoLogicModeOn) {
-                    buyersList = buyersList.map((r) => ({
-                      ...r,
-                      status: "pending",
-                      manual_approved: false
-                    }));
+                } else if (ev?.data?.type === "buyer_auto_mode_updated" && typeof ev.data.enabled === "boolean") {
+                  const incomingTs = Number(ev.data.ts || Date.now());
+                  if (incomingTs >= buyerAutoModeUpdatedAt) {
+                    writeLocalAutoModeState(ev.data.enabled, incomingTs);
+                    updateAdminAutoModeSwitchUI();
+                    buyersList = this.mergeWithLocalLedger(buyersList);
+                    renderBuyersTable();
                   }
-                  buyersList = this.mergeWithLocalLedger(buyersList);
-                  renderBuyersTable();
-                } else if (ev?.data?.type === "batch_status_updated" && Array.isArray(ev.data.usernames)) {
-                  const isAct = isAutoLogicModeOn && Boolean(ev.data.manual_approved === true) && ev.data.status === "approved";
-                  ev.data.usernames.forEach((rawU) => {
-                    const cleanU = normalizeHandle(rawU);
-                    if (!cleanU) return;
-                    _BuyersTableSyncGuardian.writeLocalRecord(cleanU.toLowerCase(), {
-                      username: cleanU,
-                      status: isAct ? "approved" : "pending",
-                      manual_approved: isAct,
-                      ts: ev.data.ts || Date.now()
-                    });
-                  });
-                  buyersList = this.mergeWithLocalLedger(buyersList);
-                  renderBuyersTable();
                 } else if (ev?.data?.type === "status_updated" && ev.data.username) {
                   const targetKey = normalizeHandle(ev.data.username).toLowerCase();
-                  const isAct = isAutoLogicModeOn && Boolean(ev.data.manual_approved === true) && ev.data.status === "approved";
+                  const isAct = Boolean(ev.data.manual_approved === true) && ev.data.status === "approved";
                   _BuyersTableSyncGuardian.writeLocalRecord(targetKey, {
                     username: normalizeHandle(ev.data.username),
                     status: isAct ? "approved" : "pending",
@@ -917,35 +940,37 @@
               .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => fetchBuyersList())
               .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => fetchBuyersList())
-              .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, (payload) => {
-                const rowKey = payload?.new?.key || payload?.old?.key;
-                if (rowKey === AUTO_LOGIC_SETTING_KEY && payload?.new?.value) {
-                  applyRemoteAutoLogicSetting(payload.new.value);
-                  buyersList = this.mergeWithLocalLedger(buyersList);
-                  renderBuyersTable();
-                }
-                fetchBuyersList();
-              })
+              .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, () => fetchBuyersList())
               .subscribe();
           } catch (_) {}
         }
       }
     };
 
+    function syncAutoModeFromSettingsValue(rawVal) {
+      if (!rawVal || typeof rawVal !== "object") return;
+      if (typeof rawVal.enabled !== "boolean") return;
+      const remoteTs = rawVal.updatedAt ? Number(rawVal.updatedAt) : (rawVal.updated_at ? Date.parse(rawVal.updated_at) : 0);
+      if (remoteTs >= buyerAutoModeUpdatedAt) {
+        writeLocalAutoModeState(rawVal.enabled, remoteTs || Date.now());
+      }
+    }
+
     async function fetchBuyersList() {
       const currentReqId = ++fetchSequenceId;
+      updateAdminAutoModeSwitchUI();
       buyersList = _BuyersTableSyncGuardian.mergeWithLocalLedger(buyersList);
       renderBuyersTable();
 
       if (!supabaseClient) return;
       try {
-        const [buyersRes, auctionsRes, freqRes, reportsRes, scheduleRes, modeSettingRes] = await Promise.all([
+        const [buyersRes, auctionsRes, freqRes, reportsRes, scheduleRes, autoModeRes] = await Promise.all([
           supabaseClient.from("buyers").select("*").order("username", { ascending: true }),
           supabaseClient.from("auctions").select("id, seller, highest_bidder, status"),
           supabaseClient.from("auction_bidder_frequencies").select("username, ok_clicks"),
           supabaseClient.from("asset_bid_reports").select("username, auction_id, bid_round"),
           supabaseClient.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle(),
-          supabaseClient.from("app_settings").select("value").eq("key", AUTO_LOGIC_SETTING_KEY).maybeSingle()
+          supabaseClient.from("app_settings").select("value").eq("key", BUYER_AUTO_MODE_SETTING_KEY).maybeSingle()
         ]);
 
         if (currentReqId !== fetchSequenceId) return;
@@ -954,9 +979,11 @@
         if (!freqRes.error && Array.isArray(freqRes.data)) bidderFrequenciesCache = freqRes.data;
         if (!reportsRes.error && Array.isArray(reportsRes.data)) assetBidReportsCache = reportsRes.data;
         if (!scheduleRes.error && scheduleRes.data && scheduleRes.data.value) currentScheduleCache = scheduleRes.data.value;
-        if (!modeSettingRes.error && modeSettingRes.data && modeSettingRes.data.value) {
-          applyRemoteAutoLogicSetting(modeSettingRes.data.value);
+        if (!autoModeRes.error && autoModeRes.data && autoModeRes.data.value) {
+          syncAutoModeFromSettingsValue(autoModeRes.data.value);
         }
+
+        updateAdminAutoModeSwitchUI();
 
         const dbBuyers = (!buyersRes.error && Array.isArray(buyersRes.data)) ? buyersRes.data : [];
         buyersList = _BuyersTableSyncGuardian.mergeWithLocalLedger(dbBuyers);
@@ -964,6 +991,95 @@
         await _BuyersTableSyncGuardian.ensureLocalRecordsSyncedToDb(dbBuyers);
       } catch (err) {
         console.error("Failed to load buyers list:", err?.message || err);
+      }
+    }
+
+    async function toggleBuyerAutoMode() {
+      if (autoModeToggleInFlight || resetAllDataInFlight) return;
+      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
+
+      try {
+        _BuyersAccessGuardian.enforceAutoModeToggleAccess(currentUsr);
+
+        const nextEnabled = !buyerAutoModeEnabled;
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+
+        autoModeToggleInFlight = true;
+        writeLocalAutoModeState(nextEnabled, nowMs);
+        updateAdminAutoModeSwitchUI();
+
+        if (!nextEnabled) {
+          buyersList = buyersList.map((row) => {
+            const st = String(row.status || "pending").toLowerCase().trim();
+            const isAlreadyApproved = Boolean(row.manual_approved === true) && ["approved", "aktif", "active"].includes(st);
+            if (isAlreadyApproved) return row;
+            const cleanUser = normalizeHandle(row.username || "");
+            if (cleanUser) {
+              _BuyersTableSyncGuardian.writeLocalRecord(cleanUser.toLowerCase(), {
+                ...row,
+                status: "pending",
+                manual_approved: false,
+                updated_at: nowIso,
+                ts: nowMs
+              });
+            }
+            return {
+              ...row,
+              status: "pending",
+              manual_approved: false,
+              updated_at: nowIso,
+              ts: nowMs
+            };
+          });
+          renderBuyersTable();
+        }
+
+        if (supabaseClient) {
+          const settingPayload = {
+            key: BUYER_AUTO_MODE_SETTING_KEY,
+            value: {
+              enabled: nextEnabled,
+              updatedBy: normalizeHandle(currentUsr),
+              updatedAt: nowMs,
+              updated_at: nowIso
+            }
+          };
+
+          const { data: existingSetting, error: selErr } = await supabaseClient
+            .from("app_settings")
+            .select("key")
+            .eq("key", BUYER_AUTO_MODE_SETTING_KEY)
+            .maybeSingle();
+
+          if (!selErr && existingSetting) {
+            const { error: updErr } = await supabaseClient
+              .from("app_settings")
+              .update({ value: settingPayload.value })
+              .eq("key", BUYER_AUTO_MODE_SETTING_KEY);
+            if (updErr) throw updErr;
+          } else {
+            const { error: insErr } = await supabaseClient
+              .from("app_settings")
+              .insert([settingPayload]);
+            if (insErr) throw insErr;
+          }
+        }
+
+        broadcastSyncEvent({
+          type: "buyer_auto_mode_updated",
+          enabled: nextEnabled,
+          updatedBy: normalizeHandle(currentUsr),
+          ts: nowMs
+        });
+
+        await fetchBuyersList();
+      } catch (err) {
+        await fetchBuyersList();
+        alert(err?.message || "Gagal mengubah mode ON-OFF.");
+      } finally {
+        autoModeToggleInFlight = false;
+        updateAdminAutoModeSwitchUI();
       }
     }
 
@@ -1013,166 +1129,9 @@
       `;
     }
 
-    function updateAutoLogicModeButton(canUseModeToggle) {
-      const btn = document.getElementById("btnToggleAutoLogicMode");
-      const dot = document.getElementById("autoLogicModeDot");
-      const label = document.getElementById("autoLogicModeLabel");
-      if (!btn || !dot || !label) return;
-
-      if (!canUseModeToggle) {
-        btn.classList.add("hidden");
-        return;
-      }
-
-      btn.classList.remove("hidden");
-      btn.disabled = modeToggleInFlight || resetAllDataInFlight;
-      btn.setAttribute("aria-pressed", isAutoLogicModeOn ? "true" : "false");
-
-      if (modeToggleInFlight) {
-        btn.className = "bg-gray-700 text-gray-200 font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer flex items-center gap-2";
-        dot.className = "inline-block w-2.5 h-2.5 rounded-full bg-yellow-400 animate-pulse";
-        label.innerText = "Mode: Memproses...";
-        return;
-      }
-
-      if (isAutoLogicModeOn) {
-        btn.className = "bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-gray-950 font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer flex items-center gap-2";
-        dot.className = "inline-block w-2.5 h-2.5 rounded-full bg-gray-950";
-        label.innerText = "Mode: ON";
-      } else {
-        btn.className = "bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 font-extrabold text-[11px] px-4 py-2 rounded-xl transition shadow cursor-pointer flex items-center gap-2";
-        dot.className = "inline-block w-2.5 h-2.5 rounded-full bg-red-700";
-        label.innerText = "Mode: OFF";
-      }
-    }
-
-    async function persistAutoLogicModeToDb(enabled, updatedBy, nowIso, nowMs) {
-      if (!supabaseClient) return;
-      const settingPayload = {
-        enabled: Boolean(enabled),
-        updated_by: normalizeHandle(updatedBy || ""),
-        updated_at: nowIso,
-        updatedAt: nowMs
-      };
-
-      const { data: existingRow, error: selectErr } = await supabaseClient
-        .from("app_settings")
-        .select("key")
-        .eq("key", AUTO_LOGIC_SETTING_KEY)
-        .maybeSingle();
-      if (selectErr) throw selectErr;
-
-      if (existingRow) {
-        const { error: updateErr } = await supabaseClient
-          .from("app_settings")
-          .update({ value: settingPayload })
-          .eq("key", AUTO_LOGIC_SETTING_KEY);
-        if (updateErr) throw updateErr;
-      } else {
-        const { error: insertErr } = await supabaseClient
-          .from("app_settings")
-          .insert([{ key: AUTO_LOGIC_SETTING_KEY, value: settingPayload }]);
-        if (insertErr) throw insertErr;
-      }
-    }
-
-    async function toggleAutoLogicMode() {
-      if (modeToggleInFlight || resetAllDataInFlight) return;
-      const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
-
-      try {
-        _BuyersAccessGuardian.enforceModeToggleAccess(currentUsr);
-
-        const nextEnabled = !isAutoLogicModeOn;
-        if (!nextEnabled) {
-          const ok = confirm(
-            "MATIKAN MODE OTOMATIS (SET KE OFF)?\n\n" +
-            "Seluruh data yang sudah ada maupun yang baru masuk ke buyer table akan otomatis berstatus PENDING.\n" +
-            "Hanya Admin / Owner yang dapat mengubah status menjadi AKTIF atau PENDING.\n\nLanjutkan?"
-          );
-          if (!ok) return;
-        }
-
-        modeToggleInFlight = true;
-        renderBuyersTable();
-
-        const nowIso = new Date().toISOString();
-        const nowMs = Date.now();
-        writeStoredAutoLogicMode(nextEnabled, nowMs);
-
-        if (!nextEnabled) {
-          const allTargets = Array.isArray(buyersList) ? buyersList : [];
-          for (const row of allTargets) {
-            const cleanUser = normalizeHandle(row.username || "");
-            const lowerUser = cleanUser.toLowerCase();
-            if (!cleanUser) continue;
-
-            _BuyersTableSyncGuardian.writeLocalRecord(lowerUser, {
-              username: cleanUser,
-              role: row.role || "Belum Ditentukan",
-              seller_initial_balance: _BuyersTableSyncGuardian.toExact(row.seller_initial_balance ?? 0),
-              seller_deduction_fee: _BuyersTableSyncGuardian.toExact(row.seller_deduction_fee ?? 0),
-              seller_deposit_balance: _BuyersTableSyncGuardian.toExact(row.seller_deposit_balance ?? 0),
-              buyer_initial_balance: _BuyersTableSyncGuardian.toExact(row.buyer_initial_balance ?? 0),
-              buyer_deduction_fee: _BuyersTableSyncGuardian.toExact(row.buyer_deduction_fee ?? 0),
-              buyer_deposit_balance: _BuyersTableSyncGuardian.toExact(row.buyer_deposit_balance ?? 0),
-              deposit_balance: _BuyersTableSyncGuardian.toExact(row.deposit_balance ?? 0),
-              wallet_address: row.wallet_address || "-",
-              status: "pending",
-              manual_approved: false,
-              mode_off_at: nowIso,
-              updated_at: nowIso,
-              ts: nowMs
-            });
-          }
-
-          buyersList = buyersList.map((row) => ({
-            ...row,
-            status: "pending",
-            manual_approved: false,
-            mode_off_at: nowIso,
-            updated_at: nowIso,
-            ts: nowMs
-          }));
-        }
-
-        renderBuyersTable();
-
-        if (supabaseClient) {
-          await persistAutoLogicModeToDb(nextEnabled, currentUsr, nowIso, nowMs);
-
-          if (!nextEnabled) {
-            const { error: batchUpdateErr } = await supabaseClient
-              .from("buyers")
-              .update({
-                status: "pending",
-                manual_approved: false,
-                updated_at: nowIso
-              })
-              .neq("username", "");
-            if (batchUpdateErr) throw batchUpdateErr;
-          }
-        }
-
-        broadcastSyncEvent({
-          type: "auto_logic_mode_changed",
-          enabled: nextEnabled,
-          updatedBy: normalizeHandle(currentUsr),
-          ts: nowMs
-        });
-
-        await fetchBuyersList();
-      } catch (err) {
-        await fetchBuyersList();
-        alert(err?.message || "Gagal mengubah mode ON-OFF.");
-      } finally {
-        modeToggleInFlight = false;
-        renderBuyersTable();
-      }
-    }
-
     function renderBuyersTable() {
       renderBuyersTableHeader();
+      updateAdminAutoModeSwitchUI();
       const tbody = document.getElementById("buyersTableBody");
       const searchInput = document.getElementById("searchBuyerInput");
       const query = (searchInput?.value || "").toLowerCase().trim();
@@ -1180,10 +1139,9 @@
       if (!tbody) return;
 
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
+      const isAdmin = _BuyersAccessGuardian.verifyAdminAction(currentUsr);
       const isAdminOrOwner = _BuyersAccessGuardian.verifyAdminOrOwner(currentUsr);
       const isTreasuryOrOwner = _BuyersAccessGuardian.verifyTreasuryOrOwner(currentUsr);
-
-      updateAutoLogicModeButton(isAdminOrOwner);
 
       let activeCnt = 0;
       let pendingCnt = 0;
@@ -1193,7 +1151,7 @@
 
       (buyersList || []).forEach(b => {
         const st = String(b.status || "pending").toLowerCase();
-        const isAct = isAutoLogicModeOn && Boolean(b.manual_approved === true) && (st === "approved" || st === "aktif" || st === "active");
+        const isAct = Boolean(b.manual_approved === true) && (st === "approved" || st === "aktif" || st === "active");
         if (isAct) activeCnt++;
         else pendingCnt++;
 
@@ -1262,7 +1220,7 @@
         const walletAddress = (b.wallet_address || b.wallet || "-").toString();
         const safeWalletAttr = escapeHtmlAttr(walletAddress);
 
-        const isActive = isAutoLogicModeOn && Boolean(b.manual_approved === true) && (status === "approved" || status === "aktif" || status === "active");
+        const isActive = Boolean(b.manual_approved === true) && (status === "approved" || status === "aktif" || status === "active");
         const statusBadge = isActive
           ? `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">AKTIF</span>`
           : `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">PENDING</span>`;
@@ -1288,8 +1246,10 @@
           : `<span class="text-gray-600 text-[10px]">Terkunci</span>`;
 
         let actionButtons = `<span class="text-gray-600 text-[10px]">Hanya Admin / Owner</span>`;
+        const canMutateStatus = buyerAutoModeEnabled ? isAdminOrOwner : isAdmin;
+
         if (isAdminOrOwner) {
-          const isStatusBusy = statusMutationInFlight.has(lowerUser) || modeToggleInFlight;
+          const isStatusBusy = statusMutationInFlight.has(lowerUser) || autoModeToggleInFlight;
           const isDeleteBusy = deleteMutationInFlight.has(lowerUser);
           const nextStatus = isActive ? "pending" : "approved";
           const btnText = statusMutationInFlight.has(lowerUser)
@@ -1299,9 +1259,13 @@
             ? "bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white"
             : "bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white";
 
+          const statusBtnHtml = canMutateStatus
+            ? `<button type="button" ${isStatusBusy || isDeleteBusy ? "disabled" : ""} data-username="${safeUsernameAttr}" data-next-status="${escapeHtmlAttr(nextStatus)}" onclick="updateBuyerStatus(this.dataset.username, this.dataset.nextStatus)" class="${btnClass} font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap">${btnText}</button>`
+            : `<span class="text-amber-400/80 text-[10px] px-2 py-1">Hanya Admin</span>`;
+
           actionButtons = `
-            <div class="flex flex-nowrap gap-1 justify-end">
-              <button type="button" ${isStatusBusy || isDeleteBusy ? "disabled" : ""} data-username="${safeUsernameAttr}" data-next-status="${escapeHtmlAttr(nextStatus)}" onclick="updateBuyerStatus(this.dataset.username, this.dataset.nextStatus)" class="${btnClass} font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap">${btnText}</button>
+            <div class="flex flex-nowrap gap-1 justify-end items-center">
+              ${statusBtnHtml}
               <button type="button" ${isStatusBusy || isDeleteBusy ? "disabled" : ""} data-username="${safeUsernameAttr}" onclick="deleteBuyerRecord(this.dataset.username)" class="bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold px-2 py-1 rounded-lg text-[10px] transition cursor-pointer whitespace-nowrap">${isDeleteBusy ? "Menghapus..." : "Hapus"}</button>
             </div>
           `;
@@ -1391,6 +1355,7 @@
         }
 
         resetAllDataInFlight = true;
+        updateAdminAutoModeSwitchUI();
         const btn = document.getElementById("btnResetAllData");
         if (btn) {
           btn.disabled = true;
@@ -1455,6 +1420,7 @@
           btn.disabled = false;
           btn.innerText = "Reset Semua Data";
         }
+        updateAdminAutoModeSwitchUI();
         renderBuyersTable();
       }
     }
@@ -1676,12 +1642,11 @@
 
       const currentUsr = authenticatedPiUser ? authenticatedPiUser.username : "";
       try {
-        _BuyersAccessGuardian.enforceAdminAccess(currentUsr);
+        const isApproved = String(newStatus || "").toLowerCase().trim() === "approved";
+        const resolvedStatus = isApproved ? "approved" : "pending";
+        _BuyersAccessGuardian.enforceStatusMutationUnderMode(currentUsr, resolvedStatus);
 
         statusMutationInFlight.add(lowerUser);
-        const requestedApproved = String(newStatus || "").toLowerCase().trim() === "approved";
-        const isApproved = requestedApproved && isAutoLogicModeOn;
-        const resolvedStatus = isApproved ? "approved" : "pending";
         const nowIso = new Date().toISOString();
         const nowMs = Date.now();
 
@@ -1833,11 +1798,14 @@
     document.addEventListener("DOMContentLoaded", async () => {
       ensurePiSdkReady();
       loadBuyersColumnOrder();
-      const storedMode = readStoredAutoLogicMode();
-      isAutoLogicModeOn = storedMode.enabled;
-      autoLogicModeUpdatedAt = storedMode.updatedAt;
+      const savedMode = readLocalAutoModeState();
+      if (savedMode) {
+        buyerAutoModeEnabled = savedMode.enabled;
+        buyerAutoModeUpdatedAt = savedMode.updatedAt;
+      }
       authenticatedPiUser = resolveInitialAuthenticatedUser();
       updateUserBadge();
+      updateAdminAutoModeSwitchUI();
       _BuyersTableSyncGuardian.initLiveSync();
       await fetchBuyersList();
 
