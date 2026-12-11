@@ -490,7 +490,7 @@
       }
     }
 
-    function showInlineStatusNotice(message, tone = "info") {
+    function showInlineStatusNotice(message, tone = "info", durationMs = 10000) {
       const container = document.querySelector(".w-full.max-w-md");
       if (!container || !message) return;
 
@@ -523,7 +523,7 @@
       }
       statusBannerTimer = setTimeout(() => {
         if (noticeEl) noticeEl.classList.add("hidden");
-      }, 6500);
+      }, durationMs);
     }
 
     function normalizeUsername(rawVal) {
@@ -1781,6 +1781,7 @@
         server_fee_settlement: "seller_collateral_deduction",
         status: "pending",
         created_at: nowIso,
+        updated_at: nowIso,
         ends_at: calculatedEndsAt
       };
     }
@@ -1794,12 +1795,13 @@
       const sanitizedPayload = { ...payloadWithMedia };
       if (fallbackMediaUrl) {
         sanitizedPayload.image_url = fallbackMediaUrl;
+        sanitizedPayload.primary_image_url = sanitizedPayload.primary_image_url || fallbackMediaUrl;
       }
 
       for (let attempt = 1; attempt <= BACKGROUND_GUARD_CONFIG.galleryInsertRetries; attempt++) {
         let { error } = await supabaseClient.from("auctions").insert([sanitizedPayload]);
 
-        if (error && /schema cache|column|unknown field|invalid input/i.test(String(error.message || ""))) {
+        if (error) {
           const minimalPayload = {
             category: sanitizedPayload.category,
             title: sanitizedPayload.title,
@@ -1813,7 +1815,7 @@
             creator_account: sanitizedPayload.creator_account,
             image_url: sanitizedPayload.image_url,
             primary_image_url: sanitizedPayload.primary_image_url || sanitizedPayload.image_url,
-            extra_image_url: sanitizedPayload.extra_image_url || null,
+            extra_image_url: sanitizedPayload.extra_image_url || DEFAULT_EXTRA_SAMPLE_URL,
             status: "pending",
             created_at: sanitizedPayload.created_at,
             ends_at: sanitizedPayload.ends_at
@@ -1844,6 +1846,11 @@
       }
 
       if (isSubmittingAsset) return;
+
+      if (!supabaseClient) {
+        showInlineStatusNotice("Koneksi database Supabase belum siap. Periksa konfigurasi SDK.", "error");
+        return;
+      }
 
       const mainImageFile = document.getElementById("imageFileInput")?.files?.[0];
       const extraImageFile = document.getElementById("extraImageFileInput")?.files?.[0];
@@ -1897,7 +1904,8 @@
       });
 
       const draft = buildValidatedAuctionDraft();
-      if (!draft || (!mainImageFile && !cachedOptimizedImagePayload)) {
+      const fallbackDraftImage = String(cachedDraft?.draftPayload?.image_url || "").trim();
+      if (!draft || (!mainImageFile && !cachedOptimizedImagePayload && !fallbackDraftImage)) {
         showInlineStatusNotice(
           "Lengkapi seluruh data aset (termasuk SS utama & kesamaan On-chain Time) serta centang pernyataan hukum terlebih dahulu.",
           "warning"
@@ -1914,18 +1922,16 @@
       applyAssetReleaseLockState();
 
       try {
-        if (supabaseClient) {
-          const { count, error: countError } = await supabaseClient
-            .from("auctions")
-            .select("id", { count: "exact", head: true })
-            .eq("seller", draft.seller)
-            .in("status", ["pending", "active"]);
+        const { count, error: countError } = await supabaseClient
+          .from("auctions")
+          .select("id", { count: "exact", head: true })
+          .eq("seller", draft.seller)
+          .in("status", ["pending", "active"]);
 
-          if (!countError && typeof count === "number" && count >= MAX_ACTIVE_LISTINGS_PER_USER) {
-            throw new Error(
-              `Batas maksimum ${MAX_ACTIVE_LISTINGS_PER_USER} listing aktif per username telah tercapai.`
-            );
-          }
+        if (!countError && typeof count === "number" && count >= MAX_ACTIVE_LISTINGS_PER_USER) {
+          throw new Error(
+            `Batas maksimum ${MAX_ACTIVE_LISTINGS_PER_USER} listing aktif per username telah tercapai.`
+          );
         }
 
         let mediaUrl = "";
@@ -1933,6 +1939,8 @@
           mediaUrl = await uploadAssetMediaWithResilience(mainImageFile, draft.seller, "primary");
         } else if (cachedOptimizedImagePayload) {
           mediaUrl = cachedOptimizedImagePayload;
+        } else if (fallbackDraftImage) {
+          mediaUrl = fallbackDraftImage;
         }
 
         if (!mediaUrl) {
@@ -1944,6 +1952,8 @@
           extraMediaUrl = await uploadAssetMediaWithResilience(extraImageFile, draft.seller, "extra");
         } else if (cachedExtraImagePayload) {
           extraMediaUrl = cachedExtraImagePayload;
+        } else if (cachedDraft?.draftPayload?.extra_image_url) {
+          extraMediaUrl = String(cachedDraft.draftPayload.extra_image_url).trim();
         }
 
         const fullPayload = {
@@ -1988,11 +1998,12 @@
         resolvedEventMatchMeta = null;
 
         broadcastChannelMessage({ type: "gallery_auction_released", seller: draft.seller });
-        showInlineStatusNotice("Aset berhasil dirilis ke galeri utama.", "success");
+        showInlineStatusNotice("Aset berhasil dirilis ke galeri utama.", "success", 4000);
         const activeUser = resolveActiveLoginUsername();
         window.location.href = `index.html?user=${encodeURIComponent(activeUser)}`;
       } catch (err) {
-        showInlineStatusNotice("Gagal merilis aset: " + (err?.message || "Unknown error"), "error");
+        const errMsg = err?.message || err?.details || "Unknown error";
+        showInlineStatusNotice("Gagal merilis aset: " + errMsg, "error", 15000);
       } finally {
         isSubmittingAsset = false;
         if (releaseBtn) {
