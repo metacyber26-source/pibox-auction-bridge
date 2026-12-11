@@ -151,6 +151,7 @@
       broadcastChannels: [],
       refreshTimer: null,
       isFetching: false,
+      pendingRefreshQueued: false,
       fetchSequence: 0,
       columnOrder: [...DEFAULT_REPORT_COLUMNS],
 
@@ -317,9 +318,21 @@
         return merged;
       },
 
+      scheduleLoadAllData() {
+        if (this.isFetching) {
+          this.pendingRefreshQueued = true;
+          return Promise.resolve();
+        }
+        return this.loadAllData();
+      },
+
       async loadAllData() {
-        if (this.isFetching) return;
+        if (this.isFetching) {
+          this.pendingRefreshQueued = true;
+          return;
+        }
         this.isFetching = true;
+        this.pendingRefreshQueued = false;
         const reqId = ++this.fetchSequence;
 
         const localReports = this.readLocalJsonArray("pibox_asset_bid_reports_v1");
@@ -329,11 +342,11 @@
         try {
           if (reportSupabase) {
             const [aucRes, buyersRes, assetRepRes, freqRes, bidsRes, schedRes] = await Promise.all([
-              reportSupabase.from("auctions").select("*").order("created_at", { ascending: false }).limit(200),
-              reportSupabase.from("buyers").select("*").order("username", { ascending: true }).limit(1000),
-              reportSupabase.from("asset_bid_reports").select("*").order("created_at", { ascending: true }).limit(5000),
-              reportSupabase.from("auction_bidder_frequencies").select("*").order("id", { ascending: true }).limit(5000),
-              reportSupabase.from("auction_bids").select("*").order("created_at", { ascending: true }).limit(5000),
+              reportSupabase.from("auctions").select("*").order("created_at", { ascending: false }).limit(500),
+              reportSupabase.from("buyers").select("*").order("username", { ascending: true }).limit(2000),
+              reportSupabase.from("asset_bid_reports").select("*").order("created_at", { ascending: true }).limit(10000),
+              reportSupabase.from("auction_bidder_frequencies").select("*").order("id", { ascending: true }).limit(10000),
+              reportSupabase.from("auction_bids").select("*").order("created_at", { ascending: true }).limit(10000),
               reportSupabase.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle()
             ]);
 
@@ -349,13 +362,13 @@
             this.assetReports = this.mergeRecordArrays(
               remoteReports,
               localReports,
-              (r) => `${this.normalizeIdentifier(r.auction_id ?? r.asset_id ?? r.auction_title)}|${this.normalizeUsername(r.username ?? r.bidder).toLowerCase()}|${r.bid_round ?? r.bid_count ?? 1}|${r.bid_amount ?? r.last_bid_amount ?? 0}`
+              (r) => `${this.normalizeIdentifier(r.auction_id ?? r.asset_id ?? r.item_id ?? r.auction_title ?? r.asset_title)}|${this.normalizeUsername(r.username ?? r.bidder ?? r.bidder_username).toLowerCase()}|${r.bid_round ?? r.bid_count ?? 1}|${r.bid_amount ?? r.last_bid_amount ?? r.amount ?? 0}|${r.created_at ?? ""}`
             );
 
             this.frequencies = this.mergeRecordArrays(
               remoteFreqs,
               localFreqs,
-              (r) => `${this.normalizeIdentifier(r.auction_id ?? r.asset_id ?? r.auction_title)}|${this.normalizeUsername(r.username ?? r.bidder).toLowerCase()}|${r.ok_clicks ?? 1}`
+              (r) => `${this.normalizeIdentifier(r.auction_id ?? r.asset_id ?? r.item_id ?? r.auction_title ?? r.asset_title)}|${this.normalizeUsername(r.username ?? r.bidder ?? r.bidder_username).toLowerCase()}|${r.ok_clicks ?? r.bid_count ?? 1}|${r.last_bid_amount ?? r.bid_amount ?? 0}`
             );
 
             this.bids = this.mergeRecordArrays(
@@ -363,7 +376,7 @@
               localBids,
               (r) => r.id
                 ? `id:${r.id}`
-                : `${this.normalizeIdentifier(r.auction_id ?? r.asset_id)}|${this.normalizeUsername(r.bidder ?? r.bidder_username ?? r.username).toLowerCase()}|${r.bid_amount ?? r.amount ?? 0}|${r.created_at ?? ""}`
+                : `${this.normalizeIdentifier(r.auction_id ?? r.asset_id ?? r.item_id ?? r.auction_title ?? r.asset_title)}|${this.normalizeUsername(r.bidder ?? r.bidder_username ?? r.username).toLowerCase()}|${r.bid_amount ?? r.amount ?? 0}|${r.created_at ?? ""}`
             );
 
             if (!schedRes.error && schedRes.data && schedRes.data.value) this.schedule = schedRes.data.value;
@@ -382,6 +395,10 @@
           }
         } finally {
           this.isFetching = false;
+          if (this.pendingRefreshQueued) {
+            this.pendingRefreshQueued = false;
+            this.loadAllData();
+          }
         }
       },
 
@@ -486,7 +503,7 @@
           upsertBidderRecord({
             username: row.username ?? row.bidder ?? row.bidder_username,
             bidRound: Math.max(1, clicks || 1),
-            amount: row.last_bid_amount ?? row.bid_amount ?? 0,
+            amount: row.last_bid_amount ?? row.bid_amount ?? row.amount ?? 0,
             timestamp: row.updated_at || row.created_at || ""
           });
         });
@@ -505,7 +522,7 @@
         return Array.from(grouped.values())
           .filter((b) => b.username && b.bidCount >= 1)
           .map((b) => {
-            const isTop = highestBidderClean && b.username.toLowerCase() === highestBidderClean.toLowerCase();
+            const isTop = Boolean(highestBidderClean) && b.username.toLowerCase() === highestBidderClean.toLowerCase();
             let resolvedLastBid = b.lastBid;
             if (isTop && highestNumeric > resolvedLastBid) {
               resolvedLastBid = highestNumeric;
@@ -624,6 +641,7 @@
           const highestBidder = highestBidderClean ? `@${this.sanitizeHTML(highestBidderClean)}` : "No Bidders Yet";
           const statusLabel = (asset.status || "active").toUpperCase();
           const assetBidders = this.extractAssetBidHistory(asset);
+          const assetBidRoundsSum = assetBidders.reduce((sum, item) => sum + (item.bidCount || 0), 0);
 
           const rowsHtml = assetBidders.length === 0
             ? `<tr><td colspan="${this.columnOrder.length}" class="border border-slate-400 p-3 text-center text-slate-500 italic">No bid history recorded for this asset (0.00 Pi).</td></tr>`
@@ -666,6 +684,10 @@
                     <td class="border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-bold text-slate-700">Highest Bidder:</td>
                     <td class="border-b border-slate-300 px-3 py-1.5 font-mono font-extrabold text-indigo-700">${highestBidder}</td>
                   </tr>
+                  <tr>
+                    <td class="border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-bold text-slate-700">Total Bidders Recorded:</td>
+                    <td class="border-b border-slate-300 px-3 py-1.5 font-mono font-bold text-slate-900">${assetBidders.length} Bidders (${assetBidRoundsSum}x Total Bids)</td>
+                  </tr>
                 </tbody>
               </table>
 
@@ -695,7 +717,7 @@
       },
 
       async refreshData() {
-        await this.loadAllData();
+        await this.scheduleLoadAllData();
       },
 
       setupRealtimeSync() {
@@ -707,13 +729,13 @@
         } catch (_) {}
 
         this.realtimeChannel = reportSupabase
-          .channel("auction-bid-report-live-v5")
-          .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => this.loadAllData())
-          .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => this.loadAllData())
-          .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => this.loadAllData())
-          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bids" }, () => this.loadAllData())
-          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => this.loadAllData())
-          .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, () => this.loadAllData())
+          .channel("auction-bid-report-live-v6")
+          .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => this.scheduleLoadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => this.scheduleLoadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => this.scheduleLoadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bids" }, () => this.scheduleLoadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "auction_bidder_frequencies" }, () => this.scheduleLoadAllData())
+          .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, () => this.scheduleLoadAllData())
           .subscribe();
       },
 
@@ -727,14 +749,14 @@
           if (typeof BroadcastChannel !== "undefined") {
             ["pibox_asset_bid_report_sync_v1", "pibox_collateral_unified_sync_v1", "pibox_auction_schedule_sync_v1", "pibox_global_state_sync_v1"].forEach((ch) => {
               const bc = new BroadcastChannel(ch);
-              bc.onmessage = () => this.loadAllData();
+              bc.onmessage = () => this.scheduleLoadAllData();
               this.broadcastChannels.push(bc);
             });
           }
         } catch (_) {}
 
         window.addEventListener("storage", () => {
-          this.loadAllData();
+          this.scheduleLoadAllData();
         });
       },
 
@@ -747,7 +769,7 @@
 
         if (this.refreshTimer) clearInterval(this.refreshTimer);
         this.refreshTimer = setInterval(() => {
-          if (!document.hidden) this.loadAllData();
+          if (!document.hidden) this.scheduleLoadAllData();
         }, 4000);
       }
     };
