@@ -198,6 +198,26 @@
         return String(raw).trim().replace(/^@+/, "");
       },
 
+      wipeClientHistoryCaches() {
+        [
+          "pibox_collateral_ledger_v2",
+          "pibox_agi_collateral_ledger_v2",
+          "pibox_collateral_ledger_v1",
+          "pibox_collateral_cache_v1",
+          "pibox_seller_server_fees_v1",
+          "pibox_session_asset_bid_map_v1",
+          "pibox_user_settlement_summary_v1",
+          "pibox_settled_auction_sessions_v1",
+          "pibox_asset_bid_reports_v1",
+          "pibox_bidder_frequency_cache_v1",
+          "pibox_bid_history_cache_v1",
+          "pibox_ledger_report_feed_v1",
+          "pibox_saved_verified_accounts"
+        ].forEach((k) => {
+          try { localStorage.removeItem(k); } catch (_) {}
+        });
+      },
+
       resolveCurrentUser() {
         const params = new URLSearchParams(window.location.search);
         const urlUser = this.normalizeUsername(params.get("user") || "");
@@ -251,14 +271,9 @@
       getBuyerTableStatus(username) {
         const clean = this.normalizeUsername(username).toLowerCase();
         const hit = (this.buyers || []).find(b => this.normalizeUsername(b.username).toLowerCase() === clean);
-        let localHit = null;
-        try {
-          localHit = JSON.parse(localStorage.getItem("pibox_collateral_ledger_v2") || "{}")[clean] || null;
-        } catch (_) {}
-        const merged = hit || localHit;
-        if (!merged) return "TIDAK TERDAFTAR";
-        const st = String(merged.status || "pending").toLowerCase();
-        const isAct = Boolean(merged.manual_approved === true) && (st === "approved" || st === "aktif" || st === "active");
+        if (!hit) return "TIDAK TERDAFTAR";
+        const st = String(hit.status || "pending").toLowerCase();
+        const isAct = Boolean(hit.manual_approved === true) && (st === "approved" || st === "aktif" || st === "active");
         return isAct ? "AKTIF" : "PENDING";
       },
 
@@ -302,12 +317,16 @@
               reportSupabase.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle()
             ]);
 
-            if (!aucRes.error && Array.isArray(aucRes.data)) this.auctions = aucRes.data;
-            if (!buyersRes.error && Array.isArray(buyersRes.data)) this.buyers = buyersRes.data;
-            if (!assetRepRes.error && Array.isArray(assetRepRes.data)) this.assetReports = assetRepRes.data;
-            if (!freqRes.error && Array.isArray(freqRes.data)) this.frequencies = freqRes.data;
-            if (!bidsRes.error && Array.isArray(bidsRes.data)) this.bids = bidsRes.data;
+            this.auctions = (!aucRes.error && Array.isArray(aucRes.data)) ? aucRes.data : [];
+            this.buyers = (!buyersRes.error && Array.isArray(buyersRes.data)) ? buyersRes.data : [];
+            this.assetReports = (!assetRepRes.error && Array.isArray(assetRepRes.data)) ? assetRepRes.data : [];
+            this.frequencies = (!freqRes.error && Array.isArray(freqRes.data)) ? freqRes.data : [];
+            this.bids = (!bidsRes.error && Array.isArray(bidsRes.data)) ? bidsRes.data : [];
             if (!schedRes.error && schedRes.data && schedRes.data.value) this.schedule = schedRes.data.value;
+
+            if (this.buyers.length === 0 && this.assetReports.length === 0 && this.bids.length === 0 && this.frequencies.length === 0) {
+              this.wipeClientHistoryCaches();
+            }
           }
 
           this.populateAssetFilter();
@@ -337,6 +356,9 @@
       extractAssetBidHistory(asset) {
         const assetIdStr = String(asset.id || "").trim();
         const assetTitleNorm = String(asset.title || "").trim().toLowerCase();
+        const registeredUserSet = new Set(
+          (this.buyers || []).map(b => this.normalizeUsername(b.username).toLowerCase()).filter(Boolean)
+        );
         const grouped = new Map();
 
         const matchesAsset = (row) => {
@@ -352,6 +374,8 @@
           const cleanUser = this.normalizeUsername(username);
           if (!cleanUser) return;
           const key = cleanUser.toLowerCase();
+          if (registeredUserSet.size === 0 || !registeredUserSet.has(key)) return;
+
           const numericAmount = parseFloat(amount) || 0;
           const numericRound = Math.max(0, parseInt(bidRound, 10) || 0);
           const tsMs = timestamp ? (Date.parse(timestamp) || Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
@@ -597,7 +621,7 @@
       setupRealtimeSync() {
         if (!reportSupabase) return;
         this.realtimeChannel = reportSupabase
-          .channel("auction-bid-report-live-v4")
+          .channel("auction-bid-report-live-v5")
           .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => this.loadAllData())
           .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => this.loadAllData())
           .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => this.loadAllData())
@@ -613,11 +637,33 @@
         await this.loadAllData();
         this.setupRealtimeSync();
 
+        window.addEventListener("storage", (ev) => {
+          if (ev && ev.key === "pibox_global_reset_epoch_v1") {
+            this.wipeClientHistoryCaches();
+            this.buyers = [];
+            this.assetReports = [];
+            this.frequencies = [];
+            this.bids = [];
+            this.renderReport();
+          }
+          this.loadAllData();
+        });
+
         try {
           if (typeof BroadcastChannel !== "undefined") {
             ["pibox_asset_bid_report_sync_v1", "pibox_collateral_unified_sync_v1", "pibox_auction_schedule_sync_v1", "pibox_global_state_sync_v1"].forEach(ch => {
               const bc = new BroadcastChannel(ch);
-              bc.onmessage = () => this.loadAllData();
+              bc.onmessage = (ev) => {
+                if (ev?.data?.type === "reset_all_data") {
+                  this.wipeClientHistoryCaches();
+                  this.buyers = [];
+                  this.assetReports = [];
+                  this.frequencies = [];
+                  this.bids = [];
+                  this.renderReport();
+                }
+                this.loadAllData();
+              };
             });
           }
         } catch (_) {}
