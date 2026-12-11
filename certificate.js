@@ -6,6 +6,8 @@ window.currentAuctionData = null;
 window.currentEventCertificateData = null;
 
 const CERTIFICATE_BASE_URL = "https://pibox-auction-bridge.vercel.app/certificate.html";
+const DEFAULT_CERT_PRIMARY_SS = "276720.jpg";
+const DEFAULT_CERT_EXTRA_SS = "276723.jpg";
 let isSharingCertificateLink = false;
 
 function normalizeCertUsername(rawUser) {
@@ -52,7 +54,9 @@ function readReleaseAssetCreatorCache(assetId) {
         return {
           creator_handle: draft.creator_handle || draft.creator_account || "",
           creator_account: draft.creator_account || draft.creator_handle || "",
-          seller: draft.seller || ""
+          seller: draft.seller || "",
+          onchain_time: draft.onchain_time || "",
+          extra_image_url: draft.extra_image_url || ""
         };
       }
     }
@@ -249,6 +253,12 @@ function updateCertificateUI(data) {
     cachedFallback.tx_id ||
     "-";
 
+  const resolvedOnchainTime =
+    record.onchain_time ||
+    record.extra_onchain_time ||
+    cachedFallback.onchain_time ||
+    "";
+
   const resolvedTime =
     record.closed_at ||
     record.closedAt ||
@@ -261,15 +271,20 @@ function updateCertificateUI(data) {
     cachedFallback.created_at ||
     "";
 
-  const resolvedImageUrl =
+  const resolvedPrimaryImageUrl =
+    record.primary_image_url ||
     record.image_url ||
     record.imageUrl ||
-    record.primary_image_url ||
+    cachedFallback.primary_image_url ||
+    cachedFallback.image_url ||
+    DEFAULT_CERT_PRIMARY_SS;
+
+  const resolvedExtraImageUrl =
     record.extra_image_url ||
     record.extra_ss_url ||
-    cachedFallback.image_url ||
     cachedFallback.extra_image_url ||
-    "";
+    cachedFallback.extra_ss_url ||
+    DEFAULT_CERT_EXTRA_SS;
 
   const mergedData = {
     ...cachedFallback,
@@ -277,13 +292,16 @@ function updateCertificateUI(data) {
     id: targetId,
     title: record.title || record.asset_name || record.assetName || record.name || cachedFallback.title || "-",
     hash: resolvedTxId,
+    onchain_time: resolvedOnchainTime,
     seller: resolvedSeller,
     creator_handle: resolvedCreator,
     creator_account: resolvedCreator,
     highest_bidder: resolvedWinner,
     highest_bid: resolvedPrice,
     created_at: resolvedTime,
-    image_url: resolvedImageUrl
+    image_url: resolvedPrimaryImageUrl,
+    primary_image_url: resolvedPrimaryImageUrl,
+    extra_image_url: resolvedExtraImageUrl
   };
 
   window.currentAuctionData = mergedData;
@@ -311,7 +329,15 @@ function updateCertificateUI(data) {
   const formattedTime = mergedData.created_at
     ? String(mergedData.created_at).replace("T", " ").replace("Z", "").substring(0, 19) + " UTC"
     : "-";
-  if (onchainElem) onchainElem.innerText = formattedTime;
+
+  const displayOnchainTime =
+    mergedData.onchain_time && mergedData.onchain_time !== "-"
+      ? String(mergedData.onchain_time).trim()
+      : mergedData.onchain_time === "-"
+        ? "-"
+        : formattedTime;
+
+  if (onchainElem) onchainElem.innerText = displayOnchainTime;
   if (closingElem) closingElem.innerText = formattedTime;
 
   if (priceElem) {
@@ -333,15 +359,28 @@ function updateCertificateUI(data) {
 
   const primaryPreviewEls = [
     document.getElementById("ss-utama-img-primary"),
-    document.getElementById("ss-utama-img-secondary"),
     document.getElementById("ss-utama-img"),
     document.getElementById("ss-utama-img-copy")
   ].filter(Boolean);
 
-  if (resolvedImageUrl) {
+  if (resolvedPrimaryImageUrl) {
     primaryPreviewEls.forEach((imgEl) => {
-      if (imgEl.getAttribute("src") !== resolvedImageUrl) {
-        imgEl.src = resolvedImageUrl;
+      if (imgEl.getAttribute("src") !== resolvedPrimaryImageUrl) {
+        imgEl.src = resolvedPrimaryImageUrl;
+      }
+      imgEl.style.display = "block";
+    });
+  }
+
+  const extraPreviewEls = [
+    document.getElementById("ss-tambahan-img"),
+    document.getElementById("ss-utama-img-secondary")
+  ].filter(Boolean);
+
+  if (resolvedExtraImageUrl) {
+    extraPreviewEls.forEach((imgEl) => {
+      if (imgEl.getAttribute("src") !== resolvedExtraImageUrl) {
+        imgEl.src = resolvedExtraImageUrl;
       }
       imgEl.style.display = "block";
     });
