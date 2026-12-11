@@ -6,8 +6,8 @@ window.currentAuctionData = null;
 window.currentEventCertificateData = null;
 
 const CERTIFICATE_BASE_URL = "https://pibox-auction-bridge.vercel.app/certificate.html";
-const DEFAULT_CERT_PRIMARY_SS = "276720.jpg";
-const DEFAULT_CERT_EXTRA_SS = "276723.jpg";
+const DEFAULT_CERT_PRIMARY_SS = "277171.jpg";
+const DEFAULT_CERT_EXTRA_SS = "277188.jpg";
 let isSharingCertificateLink = false;
 
 function normalizeCertUsername(rawUser) {
@@ -185,6 +185,33 @@ function syncShareLinkButtons() {
       };
     }
   });
+}
+
+function applyCertificatePreviewBackground(imgEl, targetUrl, fallbackUrl) {
+  if (!imgEl) return;
+  const primaryUrl = String(targetUrl || "").trim() || fallbackUrl;
+  const safeFallback = String(fallbackUrl || "").trim();
+
+  imgEl.onerror = () => {
+    if (safeFallback && imgEl.getAttribute("src") !== safeFallback) {
+      imgEl.src = safeFallback;
+    }
+    if (safeFallback) {
+      imgEl.style.backgroundImage = `url("${safeFallback.replace(/"/g, '\\"')}")`;
+      imgEl.style.backgroundSize = "cover";
+      imgEl.style.backgroundPosition = "center";
+      imgEl.style.backgroundRepeat = "no-repeat";
+    }
+  };
+
+  if (imgEl.getAttribute("src") !== primaryUrl) {
+    imgEl.src = primaryUrl;
+  }
+  imgEl.style.backgroundImage = `url("${primaryUrl.replace(/"/g, '\\"')}")`;
+  imgEl.style.backgroundSize = "cover";
+  imgEl.style.backgroundPosition = "center";
+  imgEl.style.backgroundRepeat = "no-repeat";
+  imgEl.style.display = "block";
 }
 
 function updateCertificateUI(data) {
@@ -365,10 +392,7 @@ function updateCertificateUI(data) {
 
   if (resolvedPrimaryImageUrl) {
     primaryPreviewEls.forEach((imgEl) => {
-      if (imgEl.getAttribute("src") !== resolvedPrimaryImageUrl) {
-        imgEl.src = resolvedPrimaryImageUrl;
-      }
-      imgEl.style.display = "block";
+      applyCertificatePreviewBackground(imgEl, resolvedPrimaryImageUrl, DEFAULT_CERT_PRIMARY_SS);
     });
   }
 
@@ -379,10 +403,7 @@ function updateCertificateUI(data) {
 
   if (resolvedExtraImageUrl) {
     extraPreviewEls.forEach((imgEl) => {
-      if (imgEl.getAttribute("src") !== resolvedExtraImageUrl) {
-        imgEl.src = resolvedExtraImageUrl;
-      }
-      imgEl.style.display = "block";
+      applyCertificatePreviewBackground(imgEl, resolvedExtraImageUrl, DEFAULT_CERT_EXTRA_SS);
     });
   }
 
@@ -542,6 +563,17 @@ window.buildFormattedCertificateShareText = buildFormattedCertificateShareText;
 
 document.addEventListener("DOMContentLoaded", async () => {
   syncShareLinkButtons();
+
+  applyCertificatePreviewBackground(
+    document.getElementById("ss-utama-img-primary"),
+    DEFAULT_CERT_PRIMARY_SS,
+    DEFAULT_CERT_PRIMARY_SS
+  );
+  applyCertificatePreviewBackground(
+    document.getElementById("ss-tambahan-img"),
+    DEFAULT_CERT_EXTRA_SS,
+    DEFAULT_CERT_EXTRA_SS
+  );
 
   const statusMsg = document.getElementById("statusMessage");
   const urlParams = new URLSearchParams(window.location.search);
