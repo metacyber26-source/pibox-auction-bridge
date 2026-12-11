@@ -131,7 +131,7 @@
 
     let reportSupabase = null;
     try {
-      if (window.supabase) {
+      if (window.supabase && typeof window.supabase.createClient === "function") {
         reportSupabase = window.supabase.createClient(REPORT_SUPABASE_URL, REPORT_SUPABASE_KEY);
       }
     } catch (_) {}
@@ -148,8 +148,10 @@
       schedule: null,
       activeUser: "",
       realtimeChannel: null,
+      broadcastChannels: [],
       refreshTimer: null,
       isFetching: false,
+      fetchSequence: 0,
       columnOrder: [...DEFAULT_REPORT_COLUMNS],
 
       loadColumnOrder() {
@@ -196,6 +198,21 @@
       normalizeUsername(raw) {
         if (raw === null || raw === undefined) return "";
         return String(raw).trim().replace(/^@+/, "");
+      },
+
+      normalizeIdentifier(raw) {
+        if (raw === null || raw === undefined) return "";
+        return String(raw).trim().replace(/^#+/, "").toLowerCase();
+      },
+
+      readLocalJsonArray(storageKey) {
+        try {
+          const raw = localStorage.getItem(storageKey);
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+          return [];
+        }
       },
 
       resolveCurrentUser() {
@@ -287,9 +304,27 @@
         };
       },
 
+      mergeRecordArrays(remoteRows, localRows, keyBuilder) {
+        const merged = [];
+        const seen = new Set();
+        [...(Array.isArray(remoteRows) ? remoteRows : []), ...(Array.isArray(localRows) ? localRows : [])].forEach((row) => {
+          if (!row || typeof row !== "object") return;
+          const k = keyBuilder(row);
+          if (k && seen.has(k)) return;
+          if (k) seen.add(k);
+          merged.push(row);
+        });
+        return merged;
+      },
+
       async loadAllData() {
         if (this.isFetching) return;
         this.isFetching = true;
+        const reqId = ++this.fetchSequence;
+
+        const localReports = this.readLocalJsonArray("pibox_asset_bid_reports_v1");
+        const localFreqs = this.readLocalJsonArray("pibox_bidder_frequency_cache_v1");
+        const localBids = this.readLocalJsonArray("pibox_bid_history_cache_v1");
 
         try {
           if (reportSupabase) {
@@ -302,12 +337,40 @@
               reportSupabase.from("app_settings").select("value").eq("key", "auction_schedule").maybeSingle()
             ]);
 
+            if (reqId !== this.fetchSequence) return;
+
             if (!aucRes.error && Array.isArray(aucRes.data)) this.auctions = aucRes.data;
             if (!buyersRes.error && Array.isArray(buyersRes.data)) this.buyers = buyersRes.data;
-            if (!assetRepRes.error && Array.isArray(assetRepRes.data)) this.assetReports = assetRepRes.data;
-            if (!freqRes.error && Array.isArray(freqRes.data)) this.frequencies = freqRes.data;
-            if (!bidsRes.error && Array.isArray(bidsRes.data)) this.bids = bidsRes.data;
+
+            const remoteReports = (!assetRepRes.error && Array.isArray(assetRepRes.data)) ? assetRepRes.data : [];
+            const remoteFreqs = (!freqRes.error && Array.isArray(freqRes.data)) ? freqRes.data : [];
+            const remoteBids = (!bidsRes.error && Array.isArray(bidsRes.data)) ? bidsRes.data : [];
+
+            this.assetReports = this.mergeRecordArrays(
+              remoteReports,
+              localReports,
+              (r) => `${this.normalizeIdentifier(r.auction_id ?? r.asset_id ?? r.auction_title)}|${this.normalizeUsername(r.username ?? r.bidder).toLowerCase()}|${r.bid_round ?? r.bid_count ?? 1}|${r.bid_amount ?? r.last_bid_amount ?? 0}`
+            );
+
+            this.frequencies = this.mergeRecordArrays(
+              remoteFreqs,
+              localFreqs,
+              (r) => `${this.normalizeIdentifier(r.auction_id ?? r.asset_id ?? r.auction_title)}|${this.normalizeUsername(r.username ?? r.bidder).toLowerCase()}|${r.ok_clicks ?? 1}`
+            );
+
+            this.bids = this.mergeRecordArrays(
+              remoteBids,
+              localBids,
+              (r) => r.id
+                ? `id:${r.id}`
+                : `${this.normalizeIdentifier(r.auction_id ?? r.asset_id)}|${this.normalizeUsername(r.bidder ?? r.bidder_username ?? r.username).toLowerCase()}|${r.bid_amount ?? r.amount ?? 0}|${r.created_at ?? ""}`
+            );
+
             if (!schedRes.error && schedRes.data && schedRes.data.value) this.schedule = schedRes.data.value;
+          } else {
+            this.assetReports = localReports;
+            this.frequencies = localFreqs;
+            this.bids = localBids;
           }
 
           this.populateAssetFilter();
@@ -335,87 +398,126 @@
       },
 
       extractAssetBidHistory(asset) {
-        const assetIdStr = String(asset.id || "").trim();
-        const assetTitleNorm = String(asset.title || "").trim().toLowerCase();
+        const assetIdNorm = this.normalizeIdentifier(asset.id);
+        const assetTitleNorm = this.normalizeIdentifier(asset.title);
+        const reserveNumeric = parseFloat(asset.reserve_price || 0) || 0;
+        const highestNumeric = parseFloat(asset.highest_bid || reserveNumeric || 0) || 0;
+        const highestBidderClean = this.normalizeUsername(asset.highest_bidder || "");
         const grouped = new Map();
 
         const matchesAsset = (row) => {
           if (!row || typeof row !== "object") return false;
-          const rowAucId = String(row.auction_id ?? row.asset_id ?? row.item_id ?? "").trim();
-          if (rowAucId && assetIdStr) return rowAucId === assetIdStr;
-          const rowTitle = String(row.auction_title ?? row.asset_title ?? row.title ?? "").trim().toLowerCase();
-          if (rowTitle && assetTitleNorm) return rowTitle === assetTitleNorm;
+          const rowAucId = this.normalizeIdentifier(row.auction_id ?? row.asset_id ?? row.item_id ?? "");
+          if (rowAucId && assetIdNorm && rowAucId === assetIdNorm) return true;
+          const rowTitle = this.normalizeIdentifier(row.auction_title ?? row.asset_title ?? row.title ?? "");
+          if (rowTitle && assetTitleNorm && rowTitle === assetTitleNorm) return true;
           return false;
         };
 
-        const upsertBidderRecord = ({ username, bidRound = 0, amount = 0, timestamp = "" }) => {
+        const upsertBidderRecord = ({ username, bidRound = 1, amount = 0, timestamp = "" }) => {
           const cleanUser = this.normalizeUsername(username);
           if (!cleanUser) return;
           const key = cleanUser.toLowerCase();
           const numericAmount = parseFloat(amount) || 0;
-          const numericRound = Math.max(0, parseInt(bidRound, 10) || 0);
-          const tsMs = timestamp ? (Date.parse(timestamp) || Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+          const numericRound = Math.max(1, parseInt(bidRound, 10) || 1);
+          const parsedTs = timestamp ? Date.parse(timestamp) : NaN;
+          const tsMs = Number.isFinite(parsedTs) ? parsedTs : Number.MAX_SAFE_INTEGER;
 
           if (!grouped.has(key)) {
             grouped.set(key, {
               username: cleanUser,
-              bidCount: Math.max(1, numericRound),
+              bidCount: numericRound,
               lastBid: numericAmount,
               firstTimeMs: tsMs
             });
           } else {
             const acc = grouped.get(key);
             if (numericRound > acc.bidCount) acc.bidCount = numericRound;
-            if (numericAmount >= acc.lastBid && numericAmount > 0) acc.lastBid = numericAmount;
+            if (numericAmount > acc.lastBid) acc.lastBid = numericAmount;
             if (tsMs < acc.firstTimeMs) acc.firstTimeMs = tsMs;
           }
         };
 
+        // 1. Primary per-asset bid report records (captures 1x and multi-round bids)
         this.assetReports.forEach((row) => {
           if (!matchesAsset(row)) return;
           upsertBidderRecord({
-            username: row.username ?? row.bidder,
+            username: row.username ?? row.bidder ?? row.bidder_username,
             bidRound: row.bid_round ?? row.bid_count ?? 1,
-            amount: row.bid_amount ?? row.last_bid_amount ?? 0,
+            amount: row.bid_amount ?? row.last_bid_amount ?? row.amount ?? 0,
             timestamp: row.created_at || row.updated_at || ""
           });
         });
 
+        // 2. Raw auction_bids log (every single bid entry, even 1x bid)
         const logCount = new Map();
         const logMax = new Map();
+        const logFirstTs = new Map();
         this.bids.forEach((row) => {
           if (!matchesAsset(row)) return;
           const cleanUser = this.normalizeUsername(row.bidder ?? row.bidder_username ?? row.username);
+          if (!cleanUser) return;
           const amount = parseFloat(row.bid_amount ?? row.amount ?? 0) || 0;
-          if (!cleanUser || amount <= 0) return;
           const key = cleanUser.toLowerCase();
           logCount.set(key, { username: cleanUser, count: (logCount.get(key)?.count || 0) + 1 });
-          if (amount >= (logMax.get(key) || 0)) logMax.set(key, amount);
+          if (amount > (logMax.get(key) || 0)) logMax.set(key, amount);
+          const rawTs = row.created_at || row.updated_at || "";
+          const parsedTs = rawTs ? Date.parse(rawTs) : NaN;
+          if (Number.isFinite(parsedTs)) {
+            const prevTs = logFirstTs.get(key);
+            if (prevTs === undefined || parsedTs < prevTs) logFirstTs.set(key, parsedTs);
+          }
         });
         logCount.forEach((info, key) => {
-          upsertBidderRecord({ username: info.username, bidRound: info.count, amount: logMax.get(key) || 0 });
-        });
-
-        this.frequencies.forEach((row) => {
-          if (!matchesAsset(row)) return;
+          const firstTsVal = logFirstTs.get(key);
           upsertBidderRecord({
-            username: row.username ?? row.bidder,
-            bidRound: row.ok_clicks ?? 1,
-            amount: row.last_bid_amount ?? 0,
-            timestamp: row.updated_at || ""
+            username: info.username,
+            bidRound: Math.max(1, info.count),
+            amount: logMax.get(key) || 0,
+            timestamp: firstTsVal !== undefined ? new Date(firstTsVal).toISOString() : ""
           });
         });
 
-        if (asset.highest_bidder) {
-          const topUser = this.normalizeUsername(asset.highest_bidder);
-          const topAmount = parseFloat(asset.highest_bid || 0) || 0;
-          if (topUser && topAmount > 0) {
-            upsertBidderRecord({ username: topUser, bidRound: 1, amount: topAmount, timestamp: asset.updated_at || "" });
-          }
+        // 3. Bidder frequency counter table (captures 1x click/bid even when last_bid_amount is 0)
+        this.frequencies.forEach((row) => {
+          if (!matchesAsset(row)) return;
+          const clicks = parseInt(row.ok_clicks ?? row.bid_count ?? 1, 10);
+          if (Number.isFinite(clicks) && clicks <= 0) return;
+          upsertBidderRecord({
+            username: row.username ?? row.bidder ?? row.bidder_username,
+            bidRound: Math.max(1, clicks || 1),
+            amount: row.last_bid_amount ?? row.bid_amount ?? 0,
+            timestamp: row.updated_at || row.created_at || ""
+          });
+        });
+
+        // 4. Highest bidder snapshot on the asset record itself
+        if (highestBidderClean && highestNumeric > 0) {
+          upsertBidderRecord({
+            username: highestBidderClean,
+            bidRound: 1,
+            amount: highestNumeric,
+            timestamp: asset.updated_at || asset.created_at || ""
+          });
         }
 
+        // Include every bidder with >= 1 bid; resolve display bid price if frequency table recorded 0
         return Array.from(grouped.values())
-          .filter((b) => b.username && b.lastBid > 0)
+          .filter((b) => b.username && b.bidCount >= 1)
+          .map((b) => {
+            const isTop = highestBidderClean && b.username.toLowerCase() === highestBidderClean.toLowerCase();
+            let resolvedLastBid = b.lastBid;
+            if (isTop && highestNumeric > resolvedLastBid) {
+              resolvedLastBid = highestNumeric;
+            }
+            if (resolvedLastBid <= 0) {
+              resolvedLastBid = reserveNumeric > 0 ? reserveNumeric : highestNumeric;
+            }
+            return {
+              ...b,
+              lastBid: resolvedLastBid
+            };
+          })
           .sort((a, b) => (a.firstTimeMs !== b.firstTimeMs ? a.firstTimeMs - b.firstTimeMs : b.lastBid - a.lastBid));
       },
 
@@ -452,11 +554,13 @@
       },
 
       renderDynamicCells(bidder, bIdx, highestBid, highestBidderClean) {
-        const isTop = bidder.username.toLowerCase() === highestBidderClean.toLowerCase();
+        const isTop = Boolean(highestBidderClean) && bidder.username.toLowerCase() === highestBidderClean.toLowerCase();
         const buyerTableStatus = this.getBuyerTableStatus(bidder.username);
         const buyerBadge = buyerTableStatus === "AKTIF"
           ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-400 text-[10px] font-bold">AKTIF</span>`
           : `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-400 text-[10px] font-bold">${buyerTableStatus}</span>`;
+
+        const displayBidValue = bidder.lastBid > 0 ? bidder.lastBid : highestBid;
 
         const cellBuilders = {
           no: `<td class="border border-slate-400 px-3 py-2 text-center font-mono font-bold text-slate-700">${bIdx + 1}</td>`,
@@ -464,7 +568,7 @@
           buyerStatus: `<td class="border border-slate-400 px-3 py-2 text-center">${buyerBadge}</td>`,
           bidCount: `<td class="border border-slate-400 px-3 py-2 text-center font-mono font-semibold text-indigo-700">${bidder.bidCount}x</td>`,
           firstBidFee: `<td class="border border-slate-400 px-3 py-2 text-right font-mono font-bold text-rose-700">0.20 Pi</td>`,
-          lastBid: `<td class="border border-slate-400 px-3 py-2 text-right font-mono font-extrabold text-emerald-700">${(bidder.lastBid > 0 ? bidder.lastBid : highestBid).toFixed(2)} Pi</td>`,
+          lastBid: `<td class="border border-slate-400 px-3 py-2 text-right font-mono font-extrabold text-emerald-700">${displayBidValue.toFixed(2)} Pi</td>`,
           status: `<td class="border border-slate-400 px-3 py-2 text-center font-bold text-[10px]">${
             isTop
               ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-400">TERTINGGI</span>`
@@ -596,8 +700,14 @@
 
       setupRealtimeSync() {
         if (!reportSupabase) return;
+        try {
+          if (this.realtimeChannel && typeof reportSupabase.removeChannel === "function") {
+            reportSupabase.removeChannel(this.realtimeChannel);
+          }
+        } catch (_) {}
+
         this.realtimeChannel = reportSupabase
-          .channel("auction-bid-report-live-v4")
+          .channel("auction-bid-report-live-v5")
           .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => this.loadAllData())
           .on("postgres_changes", { event: "*", schema: "public", table: "buyers" }, () => this.loadAllData())
           .on("postgres_changes", { event: "*", schema: "public", table: "asset_bid_reports" }, () => this.loadAllData())
@@ -607,20 +717,33 @@
           .subscribe();
       },
 
+      setupCrossTabSync() {
+        this.broadcastChannels.forEach((bc) => {
+          try { bc.close(); } catch (_) {}
+        });
+        this.broadcastChannels = [];
+
+        try {
+          if (typeof BroadcastChannel !== "undefined") {
+            ["pibox_asset_bid_report_sync_v1", "pibox_collateral_unified_sync_v1", "pibox_auction_schedule_sync_v1", "pibox_global_state_sync_v1"].forEach((ch) => {
+              const bc = new BroadcastChannel(ch);
+              bc.onmessage = () => this.loadAllData();
+              this.broadcastChannels.push(bc);
+            });
+          }
+        } catch (_) {}
+
+        window.addEventListener("storage", () => {
+          this.loadAllData();
+        });
+      },
+
       async init() {
         this.loadColumnOrder();
         this.checkAdminVisibility();
         await this.loadAllData();
         this.setupRealtimeSync();
-
-        try {
-          if (typeof BroadcastChannel !== "undefined") {
-            ["pibox_asset_bid_report_sync_v1", "pibox_collateral_unified_sync_v1", "pibox_auction_schedule_sync_v1", "pibox_global_state_sync_v1"].forEach(ch => {
-              const bc = new BroadcastChannel(ch);
-              bc.onmessage = () => this.loadAllData();
-            });
-          }
-        } catch (_) {}
+        this.setupCrossTabSync();
 
         if (this.refreshTimer) clearInterval(this.refreshTimer);
         this.refreshTimer = setInterval(() => {
@@ -635,9 +758,3 @@
   </script>
 </body>
 </html>
-
-
-
-
-
-
