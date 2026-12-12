@@ -274,11 +274,62 @@ function updateCertificateUI(data) {
     cachedFallback.tx_id ||
     "-";
 
-  const resolvedOnchainTime =
-    record.onchain_time ||
-    record.extra_onchain_time ||
-    cachedFallback.onchain_time ||
-    "";
+  function formatCertificateUtcTimestamp(rawTimestamp) {
+  if (rawTimestamp === null || rawTimestamp === undefined) return "";
+  const rawStr = String(rawTimestamp).trim();
+  if (!rawStr || rawStr === "-") return "";
+
+  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}/.test(rawStr)) {
+    return rawStr.replace("T", " ").replace(/Z$/i, "").substring(0, 19) + " UTC";
+  }
+
+  const parsedDate = new Date(rawStr);
+  if (!Number.isNaN(parsedDate.getTime())) {
+    const isoUtc = parsedDate.toISOString();
+    return isoUtc.replace("T", " ").replace(/\.\d{3}Z$/, "") + " UTC";
+  }
+
+  return rawStr.endsWith("UTC") ? rawStr : `${rawStr} UTC`;
+}
+
+function resolveOnchainTimestamp(record, cachedFallback) {
+  const candidates = [
+    record?.onchain_time,
+    record?.onchainTime,
+    record?.on_chain_time,
+    record?.onChainTime,
+    record?.extra_onchain_time,
+    record?.extraOnchainTime,
+    record?.minted_at,
+    record?.mintedAt,
+    record?.tx_time,
+    record?.txTime,
+    record?.block_time,
+    record?.blockTime,
+    record?.timestamp,
+    cachedFallback?.onchain_time,
+    cachedFallback?.onchainTime,
+    cachedFallback?.on_chain_time,
+    cachedFallback?.onChainTime,
+    cachedFallback?.extra_onchain_time,
+    cachedFallback?.extraOnchainTime,
+    cachedFallback?.minted_at,
+    cachedFallback?.mintedAt,
+    cachedFallback?.tx_time,
+    cachedFallback?.txTime,
+    cachedFallback?.block_time,
+    cachedFallback?.blockTime,
+    cachedFallback?.timestamp
+  ];
+
+  for (const candidate of candidates) {
+    const formatted = formatCertificateUtcTimestamp(candidate);
+    if (formatted) return formatted;
+  }
+
+  return "";
+}
+
 
   const resolvedTime =
     record.closed_at ||
