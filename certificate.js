@@ -405,14 +405,15 @@ function resolveOnchainTimestamp(record, cachedFallback) {
     ? String(mergedData.created_at).replace("T", " ").replace("Z", "").substring(0, 19) + " UTC"
     : "-";
 
+  const normalizedOnchainTime = formatCertificateUtcTimestamp(mergedData.onchain_time);
   const displayOnchainTime =
-    mergedData.onchain_time && mergedData.onchain_time !== "-"
-      ? String(mergedData.onchain_time).trim()
-      : mergedData.onchain_time === "-"
-        ? "-"
-        : formattedTime;
+    normalizedOnchainTime ||
+    (formattedTime !== "-" ? formattedTime : formatCertificateUtcTimestamp(new Date().toISOString()));
+
+  mergedData.onchain_time = displayOnchainTime;
 
   if (onchainElem) onchainElem.innerText = displayOnchainTime;
+
   if (closingElem) closingElem.innerText = formattedTime;
 
   if (priceElem) {
