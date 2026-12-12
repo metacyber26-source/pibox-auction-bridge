@@ -386,7 +386,7 @@
           Pembayaran 0.2 Pi untuk biaya server akan dipotongkan dari jaminan penjual.
         </p>
         <p class="text-[11px] text-gray-300">
-          Validasi aset &amp; event telah lolos pemeriksaan presisi. Setelah konfirmasi ini aktif, tombol <span class="font-bold text-blue-300">Rilis ke Galeri ("Pending")</span> langsung aktif untuk merilis aset Anda.
+          Tidak ada tagihan atau pembayaran langsung melalui Pi SDK pada tahap ini. Setelah konfirmasi ini aktif, tombol <span class="font-bold text-blue-300">Rilis ke Galeri ("Pending")</span> langsung aktif untuk merilis aset Anda.
         </p>
         <div class="pt-1 border-t border-gray-800/80 flex items-center justify-between text-[11px] font-mono">
           <span class="text-gray-400">Penjual:</span>
@@ -395,10 +395,6 @@
         <div class="flex items-center justify-between text-[11px] font-mono">
           <span class="text-gray-400">Biaya Server:</span>
           <span class="text-emerald-300 font-bold">0.20 Pi (Jaminan Penjual)</span>
-        </div>
-        <div class="flex items-center justify-between text-[11px] font-mono">
-          <span class="text-gray-400">Status Event:</span>
-          <span id="collateralModalEventStampLabel" class="text-amber-300 font-bold">-</span>
         </div>
       </div>
 
@@ -430,6 +426,8 @@
     const PENDING_RELEASE_QUEUE_KEY = "pibox_pending_gallery_release_v1";
     const PAYMENT_RECEIPT_STORAGE_KEY = "pibox_verified_release_fee_v1";
     const REF_BACKGROUND_STORAGE_KEY = "pibox_reference_backgrounds_v1";
+    const CREATOR_REF_STORAGE_KEY = "pibox_creator_validation_refs_v1";
+    const LOCAL_INDEX_CACHE_KEY = "pibox_event_participants_index_v1";
 
     const DEFAULT_PRIMARY_SAMPLE_URL = "277171.jpg";
     const DEFAULT_EXTRA_SAMPLE_URL = "277188.jpg";
@@ -491,147 +489,123 @@
     let currentPiUser = { username: DEFAULT_LOGIN_FALLBACK };
     let resolvedEventStampCode = "";
     let resolvedEventMatchMeta = null;
+    let heartMintSignalDetected = false;
+    let creatorValidationMatchMeta = null;
     let statusBannerTimer = null;
     let highlightCleanupTimer = null;
 
     function normalizeSingleLineTitle(rawTitle) {
       return String(rawTitle || "")
-        .replace(/[\r\n\t]+/g, " ")
+        .replace(/[\r\n]+/g, " ")
         .replace(/\s+/g, " ")
         .trim();
     }
 
-    function computePerceptualHashFromImgElement(imgEl) {
+    function detectHeartInCircleMintSignalFromCanvas(canvas) {
+      if (!canvas) return false;
       try {
-        if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) return "";
-        const small = document.createElement("canvas");
-        small.width = 8;
-        small.height = 8;
-        const ctx = small.getContext("2d");
-        if (!ctx) return "";
-        ctx.drawImage(imgEl, 0, 0, 8, 8);
-        const data = ctx.getImageData(0, 0, 8, 8).data;
-        const grays = [];
-        let sum = 0;
-        for (let i = 0; i < data.length; i += 4) {
-          const g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-          grays.push(g);
-          sum += g;
-        }
-        const avg = sum / grays.length;
-        let bits = "";
-        for (let i = 0; i < grays.length; i++) {
-          bits += grays[i] >= avg ? "1" : "0";
-        }
-        let hex = "";
-        for (let i = 0; i < 64; i += 4) {
-          hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
-        }
-        return hex;
-      } catch (_) {
-        return "";
-      }
-    }
+        const w = canvas.width;
+        const h = canvas.height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx || w < 16 || h < 16) return false;
 
-    function computeHammingDistanceHex(hashA, hashB) {
-      const a = String(hashA || "").trim().toLowerCase();
-      const b = String(hashB || "").trim().toLowerCase();
-      if (!a || !b || a.length !== b.length) return 999;
-      let dist = 0;
-      for (let i = 0; i < a.length; i++) {
-        const va = parseInt(a[i], 16);
-        const vb = parseInt(b[i], 16);
-        if (Number.isNaN(va) || Number.isNaN(vb)) return 999;
-        let xor = va ^ vb;
-        while (xor > 0) {
-          dist += xor & 1;
-          xor >>= 1;
-        }
-      }
-      return dist;
-    }
+        // Scan typical PiBox mint badge / heart-in-circle regions (upper & mid-right / action bar)
+        const scanRegions = [
+          { x0: Math.floor(w * 0.55), y0: Math.floor(h * 0.04), x1: Math.floor(w * 0.96), y1: Math.floor(h * 0.45) },
+          { x0: Math.floor(w * 0.65), y0: Math.floor(h * 0.35), x1: Math.floor(w * 0.98), y1: Math.floor(h * 0.88) },
+          { x0: Math.floor(w * 0.04), y0: Math.floor(h * 0.04), x1: Math.floor(w * 0.45), y1: Math.floor(h * 0.35) }
+        ];
 
-    function readLocalEventIndexRecords() {
-      try {
-        const raw = localStorage.getItem("pibox_event_participants_index_v1");
-        if (!raw) return [];
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed : [];
-      } catch (_) {
-        return [];
-      }
-    }
+        for (let rIdx = 0; rIdx < scanRegions.length; rIdx++) {
+          const reg = scanRegions[rIdx];
+          const rw = Math.max(8, reg.x1 - reg.x0);
+          const rh = Math.max(8, reg.y1 - reg.y0);
+          const imgData = ctx.getImageData(reg.x0, reg.y0, rw, rh).data;
 
-    async function runHighPrecisionPrePaymentValidation() {
-      const baseIssues = collectReleaseValidationIssues();
-      if (baseIssues.length > 0) {
-        return { valid: false, issues: baseIssues, eventStamp: "", verifierMeta: null };
-      }
+          let warmHeartPixels = 0;
+          let ringAccentPixels = 0;
+          let totalSampled = 0;
 
-      const titleEl = document.getElementById("assetTitleInput");
-      if (titleEl) {
-        const singleLineTitle = normalizeSingleLineTitle(titleEl.value);
-        if (titleEl.value !== singleLineTitle) {
-          titleEl.value = singleLineTitle;
-        }
-      }
+          for (let y = 0; y < rh; y += 2) {
+            for (let x = 0; x < rw; x += 2) {
+              const idx = (y * rw + x) * 4;
+              const red = imgData[idx];
+              const green = imgData[idx + 1];
+              const blue = imgData[idx + 2];
+              totalSampled++;
 
-      const titleVal = normalizeSingleLineTitle(titleEl?.value || "");
-      const descVal = String(document.getElementById("assetDescriptionInput")?.value || "").trim();
-      const creatorHandleVal = normalizeCreatorHandleInput(
-        document.getElementById("assetCreatorHandleInput")?.value || ""
-      );
-      const sellerVal = normalizeUsername(
-        document.getElementById("realSellerUsernameInput")?.value || ""
-      );
-      const imageFile = document.getElementById("imageFileInput")?.files?.[0] || null;
-      const primaryImgEl = document.getElementById("imagePreviewEl");
-      const primaryPhash = computePerceptualHashFromImgElement(primaryImgEl);
+              const isRedOrRoseHeart = red > 145 && green < 115 && blue < 130 && (red - green) > 45;
+              const isPinkOrVioletAccent = red > 140 && blue > 120 && Math.abs(red - blue) < 75;
 
-      const hookResult = await runSafeEventVisualHook({
-        imageFile,
-        title: titleVal,
-        description: descVal,
-        creatorHandle: creatorHandleVal,
-        sellerUsername: sellerVal,
-        forceRefresh: true
-      });
+              if (isRedOrRoseHeart) {
+                warmHeartPixels++;
+              } else if (isPinkOrVioletAccent) {
+                ringAccentPixels++;
+              }
+            }
+          }
 
-      let detectedStamp = hookResult?.eventStampCode || resolvedEventStampCode || "";
-
-      if (!detectedStamp && primaryPhash) {
-        const localRecords = readLocalEventIndexRecords();
-        const sellerClean = normalizeUsername(sellerVal || creatorHandleVal).toLowerCase();
-        for (let i = 0; i < localRecords.length; i++) {
-          const rec = localRecords[i];
-          if (!rec || !rec.phash) continue;
-          const dist = computeHammingDistanceHex(primaryPhash, rec.phash);
-          const recCreator = normalizeUsername(rec.username || rec.creator_handle || "").toLowerCase();
-          const creatorMatches =
-            !sellerClean ||
-            !recCreator ||
-            recCreator === sellerClean ||
-            (recCreator.includes("*") && recCreator.length === sellerClean.length);
-          if (dist <= 10 && creatorMatches && rec.event_code) {
-            detectedStamp = String(rec.event_code).trim();
-            resolvedEventStampCode = detectedStamp;
-            resolvedEventMatchMeta = {
-              matched: true,
-              decision: "auto_verified",
-              eventCode: detectedStamp,
-              distance: dist
-            };
-            break;
+          if (totalSampled > 0 && warmHeartPixels >= 6 && (warmHeartPixels + ringAccentPixels) >= 12) {
+            return true;
           }
         }
-      }
+      } catch (_) {}
+      return false;
+    }
 
-      return {
-        valid: true,
-        issues: [],
-        eventStamp: detectedStamp,
-        verifierMeta: hookResult?.visualMatch || resolvedEventMatchMeta || null
+    function matchesMaskedOrExactCreator(candidateA, candidateB) {
+      const a = normalizeUsername(candidateA).toLowerCase();
+      const b = normalizeUsername(candidateB).toLowerCase();
+      if (!a || !b) return false;
+      if (a === b) return true;
+      if (!a.includes("*") && !b.includes("*")) return false;
+
+      const patternToRegex = (pat) => {
+        const escaped = pat.replace(/[-/\\^$+?.()|[\]{}]/g, "\\$&").replace(/\\\*/g, ".*");
+        return new RegExp(`^${escaped}$`, "i");
       };
+
+      if (a.includes("*") && patternToRegex(a).test(b)) return true;
+      if (b.includes("*") && patternToRegex(b).test(a)) return true;
+      return false;
+    }
+
+    function findCreatorValidationReference(creatorHandle, realSeller, title) {
+      const targetCreator = normalizeUsername(creatorHandle || realSeller);
+      const targetTitle = normalizeSingleLineTitle(title).toLowerCase();
+      if (!targetCreator && !targetTitle) return null;
+
+      try {
+        const rawRefs = localStorage.getItem(CREATOR_REF_STORAGE_KEY);
+        const refList = rawRefs ? JSON.parse(rawRefs) : [];
+        if (Array.isArray(refList)) {
+          for (let i = 0; i < refList.length; i++) {
+            const entry = refList[i];
+            const creatorOk = !targetCreator || matchesMaskedOrExactCreator(targetCreator, entry.username || entry.creator_handle);
+            const titleOk = !targetTitle || String(entry.title || "").toLowerCase().includes(targetTitle) || targetTitle.includes(String(entry.title || "").toLowerCase());
+            if (creatorOk && titleOk) {
+              return entry;
+            }
+          }
+        }
+      } catch (_) {}
+
+      try {
+        const rawIdx = localStorage.getItem(LOCAL_INDEX_CACHE_KEY);
+        const idxList = rawIdx ? JSON.parse(rawIdx) : [];
+        if (Array.isArray(idxList)) {
+          for (let i = 0; i < idxList.length; i++) {
+            const entry = idxList[i];
+            const creatorOk = !targetCreator || matchesMaskedOrExactCreator(targetCreator, entry.username || entry.creator_handle);
+            const titleOk = !targetTitle || String(entry.title || "").toLowerCase().includes(targetTitle) || targetTitle.includes(String(entry.title || "").toLowerCase());
+            if (creatorOk && titleOk) {
+              return entry;
+            }
+          }
+        }
+      } catch (_) {}
+
+      return null;
     }
 
     function syncPreviewViewportDimensions() {
@@ -1929,19 +1903,14 @@
       return false;
     }
 
-    function openCollateralFeeModal(eventStampCode = "") {
+    function openCollateralFeeModal() {
       const modal = document.getElementById("sellerCollateralFeeModal");
       const sellerLabel = document.getElementById("collateralModalSellerLabel");
-      const eventStampLabel = document.getElementById("collateralModalEventStampLabel");
       const sellerRaw = normalizeUsername(
         document.getElementById("realSellerUsernameInput")?.value || resolveActiveLoginUsername()
       );
       if (sellerLabel) {
         sellerLabel.textContent = sellerRaw ? `@${sellerRaw}` : `@${resolveActiveLoginUsername()}`;
-      }
-      if (eventStampLabel) {
-        const stampText = String(eventStampCode || resolvedEventStampCode || "").trim();
-        eventStampLabel.textContent = stampText ? `EVENT (${stampText})` : "NON-EVENT";
       }
       if (modal) {
         modal.classList.remove("hidden");
@@ -1956,9 +1925,21 @@
       checkReleaseFormCompletion();
     }
 
-    function confirmCollateralServerFeeAndActivateRelease() {
+    async function confirmCollateralServerFeeAndActivateRelease() {
       if (!isAssetReleaseEnabled || isSubmittingAsset) {
         closeCollateralFeeModal();
+        return;
+      }
+
+      const validationResult = await performPrePaymentAssetValidation({ forceRefresh: true });
+      if (!validationResult.valid && validationResult.issues.length > 0) {
+        closeCollateralFeeModal();
+        highlightInvalidFields(validationResult.issues);
+        showInlineStatusNotice(
+          `Validasi belum terpenuhi: ${validationResult.issues[0].message}`,
+          "error",
+          10000
+        );
         return;
       }
 
@@ -1990,9 +1971,8 @@
 
       closeCollateralFeeModal();
       checkReleaseFormCompletion();
-      const stampInfo = resolvedEventStampCode ? ` Stampel event [${resolvedEventStampCode}] siap dipasang.` : "";
       showInlineStatusNotice(
-        `Validasi sukses. Biaya server 0.2 Pi akan dipotongkan dari jaminan penjual.${stampInfo} Tombol Rilis ke Galeri langsung aktif.`,
+        "Validasi selesai. Biaya server 0.2 Pi dijadwalkan potong jaminan penjual; tombol Rilis ke Galeri aktif.",
         "success"
       );
     }
@@ -2041,12 +2021,13 @@
         });
       }
 
-      const title = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
+      const rawTitle = document.getElementById("assetTitleInput")?.value || "";
+      const title = normalizeSingleLineTitle(rawTitle);
       if (!title) {
         issues.push({
           groupId: "fieldGroupTitle",
           inputId: "assetTitleInput",
-          message: "Nama Aset / Barang / Jasa wajib diisi."
+          message: "Nama Aset / Barang / Jasa wajib diisi dalam 1 baris."
         });
       }
 
@@ -2117,6 +2098,53 @@
       return issues;
     }
 
+    async function performPrePaymentAssetValidation(options = {}) {
+      const issues = collectReleaseValidationIssues();
+      if (issues.length > 0) {
+        return { valid: false, issues, eventStamp: "" };
+      }
+
+      const mainImageFile = document.getElementById("imageFileInput")?.files?.[0] || null;
+      const titleVal = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
+      const descVal = String(document.getElementById("assetDescriptionInput")?.value || "").trim();
+      const creatorHandleVal = normalizeCreatorHandleInput(
+        document.getElementById("assetCreatorHandleInput")?.value || ""
+      );
+      const sellerVal = normalizeUsername(document.getElementById("realSellerUsernameInput")?.value || "");
+
+      const matchedCreatorRef = findCreatorValidationReference(creatorHandleVal, sellerVal, titleVal);
+      creatorValidationMatchMeta = matchedCreatorRef;
+
+      const hookRes = await runSafeEventVisualHook({
+        imageFile: mainImageFile,
+        title: titleVal,
+        description: descVal,
+        creatorHandle: creatorHandleVal,
+        sellerUsername: sellerVal,
+        forceRefresh: Boolean(options.forceRefresh)
+      });
+
+      const resolvedStamp =
+        hookRes?.eventStampCode ||
+        detectEventStampFromText(
+          titleVal,
+          descVal,
+          matchedCreatorRef?.event_code || resolvedEventStampCode
+        );
+
+      if (resolvedStamp) {
+        resolvedEventStampCode = resolvedStamp;
+      }
+
+      return {
+        valid: true,
+        issues: [],
+        eventStamp: resolvedStamp || "",
+        heartDetected: Boolean(heartMintSignalDetected),
+        creatorRefMatched: Boolean(matchedCreatorRef)
+      };
+    }
+
     async function payServerFeeAndProceed() {
       if (!isAssetReleaseEnabled) {
         showInlineStatusNotice("Rilis aset sedang dinonaktifkan oleh admin.", "error");
@@ -2134,30 +2162,19 @@
         return;
       }
 
-      const payBtn = document.getElementById("btnPayServerFee");
-      if (payBtn) {
-        payBtn.disabled = true;
-        payBtn.textContent = "⏳ Memvalidasi Aset & Event...";
+      const preCheck = await performPrePaymentAssetValidation({ forceRefresh: false });
+      if (!preCheck.valid && preCheck.issues.length > 0) {
+        highlightInvalidFields(preCheck.issues);
+        const summaryMsg =
+          preCheck.issues.length === 1
+            ? `Periksa bagian yang menyala: ${preCheck.issues[0].message}`
+            : `Terdapat ${preCheck.issues.length} bagian yang belum lengkap atau salah: ${preCheck.issues[0].message}`;
+        showInlineStatusNotice(summaryMsg, "error", 10000);
+        return;
       }
 
-      try {
-        const validation = await runHighPrecisionPrePaymentValidation();
-        if (!validation.valid) {
-          highlightInvalidFields(validation.issues);
-          const firstIssue = validation.issues[0];
-          const summaryMsg =
-            validation.issues.length === 1
-              ? `Validasi gagal: ${firstIssue.message}`
-              : `Validasi menemukan ${validation.issues.length} bagian yang belum sesuai: ${firstIssue.message}`;
-          showInlineStatusNotice(summaryMsg, "error", 10000);
-          return;
-        }
-
-        clearFieldHighlights();
-        openCollateralFeeModal(validation.eventStamp);
-      } finally {
-        checkReleaseFormCompletion();
-      }
+      clearFieldHighlights();
+      openCollateralFeeModal();
     }
 
     function buildImageFileSignature(file) {
@@ -2303,6 +2320,10 @@
           ctx.fillStyle = "#090d16";
           ctx.fillRect(0, 0, targetW, targetH);
           ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          if (!isExtraSlot) {
+            heartMintSignalDetected = detectHeartInCircleMintSignalFromCanvas(canvas);
+          }
 
           for (const quality of qualitySteps) {
             const candidate = canvas.toDataURL("image/jpeg", quality);
@@ -2574,9 +2595,7 @@
 
     async function evaluateDynamicEventStamp(options = {}) {
       try {
-        const titleVal = normalizeSingleLineTitle(
-          options.title ?? document.getElementById("assetTitleInput")?.value ?? ""
-        );
+        const titleVal = normalizeSingleLineTitle(options.title ?? document.getElementById("assetTitleInput")?.value ?? "");
         const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
         const creatorHandleVal = normalizeCreatorHandleInput(
           options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
@@ -2602,7 +2621,12 @@
             ? String(verifierHit.eventCode || "").trim()
             : "";
 
-        const stampCode = detectEventStampFromText(titleVal, descVal, matchedFromIndex);
+        const matchedFromCreatorRef = creatorValidationMatchMeta?.event_code || "";
+        const stampCode = detectEventStampFromText(
+          titleVal,
+          descVal,
+          matchedFromIndex || matchedFromCreatorRef
+        );
         resolvedEventStampCode = stampCode;
         resolvedEventMatchMeta = verifierHit;
 
@@ -2622,9 +2646,7 @@
 
     async function runSafeEventVisualHook(options = {}) {
       try {
-        const titleVal = normalizeSingleLineTitle(
-          options.title ?? document.getElementById("assetTitleInput")?.value ?? ""
-        );
+        const titleVal = normalizeSingleLineTitle(options.title ?? document.getElementById("assetTitleInput")?.value ?? "");
         const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
         const creatorHandleVal = normalizeCreatorHandleInput(
           options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
@@ -2698,7 +2720,7 @@
       const category = document.getElementById("assetCategoryInput")?.value?.trim() || "";
       const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
       const title = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
-      const description = document.getElementById("assetDescriptionInput")?.value?.trim() || "";
+      const description = String(document.getElementById("assetDescriptionInput")?.value || "").trim();
       const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
       const onchainTimeCheck = syncOnchainTimeValidationUi();
       const reservePrice = parseFloat(document.getElementById("reservePriceInput")?.value);
@@ -2726,7 +2748,13 @@
       const normalizedSeller = normalizeUsername(sellerRaw);
       const loggedInUsername = resolveActiveLoginUsername();
       const creator = loggedInUsername ? `@${loggedInUsername}` : normalizedCreatorHandle;
-      const stampCode = detectEventStampFromText(title, description, resolvedEventStampCode);
+      const matchedCreatorRef = findCreatorValidationReference(normalizedCreatorHandle, normalizedSeller, title);
+      const stampCode = detectEventStampFromText(
+        title,
+        description,
+        resolvedEventStampCode || matchedCreatorRef?.event_code || ""
+      );
+      const isEventAsset = Boolean(stampCode);
       const durationHours = 24;
       const nowIso = new Date().toISOString();
       const calculatedEndsAt = new Date(Date.now() + durationHours * 60 * 60 * 1000).toISOString();
@@ -2757,10 +2785,12 @@
           y: previewTransformState.extra.y,
           locked: previewTransformState.extra.locked
         },
-        is_event: Boolean(stampCode),
-        event_badge: stampCode || null,
-        event_stamp_code: stampCode || null,
-        event_match_decision: resolvedEventMatchMeta?.decision || null,
+        is_event: isEventAsset,
+        event_verified: isEventAsset,
+        event_heart_minted: Boolean(heartMintSignalDetected),
+        event_badge: isEventAsset ? stampCode : null,
+        event_stamp_code: isEventAsset ? stampCode : null,
+        event_match_decision: resolvedEventMatchMeta?.decision || (isEventAsset ? "auto_verified" : null),
         event_match_distance:
           typeof resolvedEventMatchMeta?.distance === "number" && resolvedEventMatchMeta.distance < 999
             ? resolvedEventMatchMeta.distance
@@ -2859,32 +2889,17 @@
         return;
       }
 
-      const issues = collectReleaseValidationIssues();
-      if (issues.length > 0) {
-        highlightInvalidFields(issues);
+      const preCheck = await performPrePaymentAssetValidation({ forceRefresh: true });
+      if (!preCheck.valid && preCheck.issues.length > 0) {
+        highlightInvalidFields(preCheck.issues);
         showInlineStatusNotice(
-          `Periksa bagian yang menyala: ${issues[0].message}`,
+          `Periksa bagian yang menyala: ${preCheck.issues[0].message}`,
           "error"
         );
         return;
       }
 
-      const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
-      const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
       const onchainTimeCheck = syncOnchainTimeValidationUi();
-
-      const titleVal = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
-      const descVal = String(document.getElementById("assetDescriptionInput")?.value || "").trim();
-      const sellerVal = document.getElementById("realSellerUsernameInput")?.value?.trim() || "";
-      await runSafeEventVisualHook({
-        imageFile: mainImageFile || null,
-        title: titleVal,
-        description: descVal,
-        creatorHandle: creatorHandleRaw,
-        sellerUsername: sellerVal,
-        forceRefresh: true
-      });
-
       const draft = buildValidatedAuctionDraft();
       const fallbackDraftImage = String(cachedDraft?.draftPayload?.image_url || "").trim();
       if (!draft || (!mainImageFile && !cachedOptimizedImagePayload && !fallbackDraftImage)) {
@@ -2982,8 +2997,15 @@
         verifiedTxid = null;
         resolvedEventStampCode = "";
         resolvedEventMatchMeta = null;
+        heartMintSignalDetected = false;
+        creatorValidationMatchMeta = null;
 
-        broadcastChannelMessage({ type: "gallery_auction_released", seller: draft.seller });
+        broadcastChannelMessage({
+          type: "gallery_auction_released",
+          seller: draft.seller,
+          is_event: fullPayload.is_event,
+          event_stamp_code: fullPayload.event_stamp_code
+        });
         showInlineStatusNotice("Aset berhasil dirilis ke galeri utama.", "success", 4000);
         const activeUser = resolveActiveLoginUsername();
         window.location.href = `index.html?user=${encodeURIComponent(activeUser)}`;
@@ -3016,7 +3038,7 @@
       const category = document.getElementById("assetCategoryInput")?.value?.trim();
       const creatorHandle = document.getElementById("assetCreatorHandleInput")?.value?.trim();
       const title = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
-      const desc = document.getElementById("assetDescriptionInput")?.value?.trim();
+      const desc = String(document.getElementById("assetDescriptionInput")?.value || "").trim();
       const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
       const onchainTimeCheck = syncOnchainTimeValidationUi();
       const realSeller = document.getElementById("realSellerUsernameInput")?.value?.trim();
@@ -3295,6 +3317,7 @@
             const fallbackRef = getReferenceBackgroundForSlot("primary");
             previewTransformState.primary = { scale: 1, x: 0, y: 0, locked: false, dragging: false, startX: 0, startY: 0 };
             renderPreviewTransform("primary");
+            heartMintSignalDetected = false;
 
             if (file && previewImg) {
               isPrimaryUserUploaded = true;
@@ -3305,6 +3328,18 @@
               reader.onload = (ev) => {
                 const uploadedUrl = String(ev.target?.result || fallbackRef);
                 applyPreviewBackground(previewImg, uploadedUrl, fallbackRef);
+                decodeImageWithTimeout(uploadedUrl, 3500)
+                  .then((decodedImg) => {
+                    const c = document.createElement("canvas");
+                    c.width = Math.min(480, decodedImg.naturalWidth || decodedImg.width || 320);
+                    c.height = Math.min(480, decodedImg.naturalHeight || decodedImg.height || 320);
+                    const ctx = c.getContext("2d");
+                    if (ctx) {
+                      ctx.drawImage(decodedImg, 0, 0, c.width, c.height);
+                      heartMintSignalDetected = detectHeartInCircleMintSignalFromCanvas(c);
+                    }
+                  })
+                  .catch(() => {});
               };
               reader.readAsDataURL(file);
               updatePreviewBadgeState("primaryPreviewBadge", true);
@@ -3346,7 +3381,11 @@
               applyReferenceBackgroundsToPreviews();
               updatePreviewBadgeState("extraPreviewBadge", false);
             }
-          } else if (id === "assetTitleInput" || id === "assetDescriptionInput" || id === "assetCreatorHandleInput") {
+          } else if (id === "assetTitleInput" || id === "assetDescriptionInput" || id === "assetCreatorHandleInput" || id === "realSellerUsernameInput") {
+            const curTitle = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
+            const curCreator = normalizeCreatorHandleInput(document.getElementById("assetCreatorHandleInput")?.value || "");
+            const curSeller = normalizeUsername(document.getElementById("realSellerUsernameInput")?.value || "");
+            creatorValidationMatchMeta = findCreatorValidationReference(curCreator, curSeller, curTitle);
             evaluateDynamicEventStamp({ forceRefresh: false })
               .then(() => checkReleaseFormCompletion())
               .catch(() => {});
