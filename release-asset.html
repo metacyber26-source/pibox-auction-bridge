@@ -211,7 +211,7 @@
       <!-- Nama Aset / Barang / Jasa -->
       <div id="fieldGroupTitle">
         <label for="assetTitleInput" class="block font-semibold text-gray-300 mb-1">Nama Aset / Barang / Jasa</label>
-        <input type="text" id="assetTitleInput" maxlength="80" placeholder="Contoh: Karya - PiDay2026 atau Pi2Day2026" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 transition-all">
+        <input type="text" id="assetTitleInput" maxlength="160" placeholder="Contoh: Karya - PiDay2026 atau Pi2Day2026" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 transition-all">
         <p class="text-[10px] text-amber-300/90 mt-1">Isi judul sesuai format event yang terdaftar (verifikasi sistem membaca pola judul &amp; label event seperti Halloween, PiDay2026, Pi2Day2026, atau event berikutnya).</p>
       </div>
 
@@ -386,7 +386,7 @@
           Pembayaran 0.2 Pi untuk biaya server akan dipotongkan dari jaminan penjual.
         </p>
         <p class="text-[11px] text-gray-300">
-          Tidak ada tagihan atau pembayaran langsung melalui Pi SDK pada tahap ini. Setelah konfirmasi ini aktif, tombol <span class="font-bold text-blue-300">Rilis ke Galeri ("Pending")</span> langsung aktif untuk merilis aset Anda.
+          Validasi aset &amp; event telah lolos pemeriksaan presisi. Setelah konfirmasi ini aktif, tombol <span class="font-bold text-blue-300">Rilis ke Galeri ("Pending")</span> langsung aktif untuk merilis aset Anda.
         </p>
         <div class="pt-1 border-t border-gray-800/80 flex items-center justify-between text-[11px] font-mono">
           <span class="text-gray-400">Penjual:</span>
@@ -395,6 +395,10 @@
         <div class="flex items-center justify-between text-[11px] font-mono">
           <span class="text-gray-400">Biaya Server:</span>
           <span class="text-emerald-300 font-bold">0.20 Pi (Jaminan Penjual)</span>
+        </div>
+        <div class="flex items-center justify-between text-[11px] font-mono">
+          <span class="text-gray-400">Status Event:</span>
+          <span id="collateralModalEventStampLabel" class="text-amber-300 font-bold">-</span>
         </div>
       </div>
 
@@ -489,6 +493,146 @@
     let resolvedEventMatchMeta = null;
     let statusBannerTimer = null;
     let highlightCleanupTimer = null;
+
+    function normalizeSingleLineTitle(rawTitle) {
+      return String(rawTitle || "")
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    function computePerceptualHashFromImgElement(imgEl) {
+      try {
+        if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) return "";
+        const small = document.createElement("canvas");
+        small.width = 8;
+        small.height = 8;
+        const ctx = small.getContext("2d");
+        if (!ctx) return "";
+        ctx.drawImage(imgEl, 0, 0, 8, 8);
+        const data = ctx.getImageData(0, 0, 8, 8).data;
+        const grays = [];
+        let sum = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          grays.push(g);
+          sum += g;
+        }
+        const avg = sum / grays.length;
+        let bits = "";
+        for (let i = 0; i < grays.length; i++) {
+          bits += grays[i] >= avg ? "1" : "0";
+        }
+        let hex = "";
+        for (let i = 0; i < 64; i += 4) {
+          hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+        }
+        return hex;
+      } catch (_) {
+        return "";
+      }
+    }
+
+    function computeHammingDistanceHex(hashA, hashB) {
+      const a = String(hashA || "").trim().toLowerCase();
+      const b = String(hashB || "").trim().toLowerCase();
+      if (!a || !b || a.length !== b.length) return 999;
+      let dist = 0;
+      for (let i = 0; i < a.length; i++) {
+        const va = parseInt(a[i], 16);
+        const vb = parseInt(b[i], 16);
+        if (Number.isNaN(va) || Number.isNaN(vb)) return 999;
+        let xor = va ^ vb;
+        while (xor > 0) {
+          dist += xor & 1;
+          xor >>= 1;
+        }
+      }
+      return dist;
+    }
+
+    function readLocalEventIndexRecords() {
+      try {
+        const raw = localStorage.getItem("pibox_event_participants_index_v1");
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    async function runHighPrecisionPrePaymentValidation() {
+      const baseIssues = collectReleaseValidationIssues();
+      if (baseIssues.length > 0) {
+        return { valid: false, issues: baseIssues, eventStamp: "", verifierMeta: null };
+      }
+
+      const titleEl = document.getElementById("assetTitleInput");
+      if (titleEl) {
+        const singleLineTitle = normalizeSingleLineTitle(titleEl.value);
+        if (titleEl.value !== singleLineTitle) {
+          titleEl.value = singleLineTitle;
+        }
+      }
+
+      const titleVal = normalizeSingleLineTitle(titleEl?.value || "");
+      const descVal = String(document.getElementById("assetDescriptionInput")?.value || "").trim();
+      const creatorHandleVal = normalizeCreatorHandleInput(
+        document.getElementById("assetCreatorHandleInput")?.value || ""
+      );
+      const sellerVal = normalizeUsername(
+        document.getElementById("realSellerUsernameInput")?.value || ""
+      );
+      const imageFile = document.getElementById("imageFileInput")?.files?.[0] || null;
+      const primaryImgEl = document.getElementById("imagePreviewEl");
+      const primaryPhash = computePerceptualHashFromImgElement(primaryImgEl);
+
+      const hookResult = await runSafeEventVisualHook({
+        imageFile,
+        title: titleVal,
+        description: descVal,
+        creatorHandle: creatorHandleVal,
+        sellerUsername: sellerVal,
+        forceRefresh: true
+      });
+
+      let detectedStamp = hookResult?.eventStampCode || resolvedEventStampCode || "";
+
+      if (!detectedStamp && primaryPhash) {
+        const localRecords = readLocalEventIndexRecords();
+        const sellerClean = normalizeUsername(sellerVal || creatorHandleVal).toLowerCase();
+        for (let i = 0; i < localRecords.length; i++) {
+          const rec = localRecords[i];
+          if (!rec || !rec.phash) continue;
+          const dist = computeHammingDistanceHex(primaryPhash, rec.phash);
+          const recCreator = normalizeUsername(rec.username || rec.creator_handle || "").toLowerCase();
+          const creatorMatches =
+            !sellerClean ||
+            !recCreator ||
+            recCreator === sellerClean ||
+            (recCreator.includes("*") && recCreator.length === sellerClean.length);
+          if (dist <= 10 && creatorMatches && rec.event_code) {
+            detectedStamp = String(rec.event_code).trim();
+            resolvedEventStampCode = detectedStamp;
+            resolvedEventMatchMeta = {
+              matched: true,
+              decision: "auto_verified",
+              eventCode: detectedStamp,
+              distance: dist
+            };
+            break;
+          }
+        }
+      }
+
+      return {
+        valid: true,
+        issues: [],
+        eventStamp: detectedStamp,
+        verifierMeta: hookResult?.visualMatch || resolvedEventMatchMeta || null
+      };
+    }
 
     function syncPreviewViewportDimensions() {
       const primaryViewport = document.getElementById("primaryZoomViewport");
@@ -839,7 +983,6 @@
       const vpW = viewportEl ? Math.max(120, viewportEl.clientWidth) : 320;
       const vpH = viewportEl ? Math.max(120, viewportEl.clientHeight) : SHARED_PREVIEW_HEIGHT_PX;
 
-      // Keep image anchored nicely inside the viewport so it never shrinks out of sight
       const effectiveScale = Math.max(1, Number(state.scale) || 1);
       const maxX = Math.max(40, (vpW * (effectiveScale - 1)) * 0.5 + vpW * 0.25);
       const maxY = Math.max(40, (vpH * (effectiveScale - 1)) * 0.5 + vpH * 0.25);
@@ -1786,14 +1929,19 @@
       return false;
     }
 
-    function openCollateralFeeModal() {
+    function openCollateralFeeModal(eventStampCode = "") {
       const modal = document.getElementById("sellerCollateralFeeModal");
       const sellerLabel = document.getElementById("collateralModalSellerLabel");
+      const eventStampLabel = document.getElementById("collateralModalEventStampLabel");
       const sellerRaw = normalizeUsername(
         document.getElementById("realSellerUsernameInput")?.value || resolveActiveLoginUsername()
       );
       if (sellerLabel) {
         sellerLabel.textContent = sellerRaw ? `@${sellerRaw}` : `@${resolveActiveLoginUsername()}`;
+      }
+      if (eventStampLabel) {
+        const stampText = String(eventStampCode || resolvedEventStampCode || "").trim();
+        eventStampLabel.textContent = stampText ? `EVENT (${stampText})` : "NON-EVENT";
       }
       if (modal) {
         modal.classList.remove("hidden");
@@ -1842,8 +1990,9 @@
 
       closeCollateralFeeModal();
       checkReleaseFormCompletion();
+      const stampInfo = resolvedEventStampCode ? ` Stampel event [${resolvedEventStampCode}] siap dipasang.` : "";
       showInlineStatusNotice(
-        "Biaya server 0.2 Pi akan dipotongkan dari jaminan penjual. Tombol Rilis ke Galeri langsung aktif.",
+        `Validasi sukses. Biaya server 0.2 Pi akan dipotongkan dari jaminan penjual.${stampInfo} Tombol Rilis ke Galeri langsung aktif.`,
         "success"
       );
     }
@@ -1892,7 +2041,7 @@
         });
       }
 
-      const title = document.getElementById("assetTitleInput")?.value?.trim();
+      const title = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
       if (!title) {
         issues.push({
           groupId: "fieldGroupTitle",
@@ -1985,19 +2134,30 @@
         return;
       }
 
-      const issues = collectReleaseValidationIssues();
-      if (issues.length > 0) {
-        highlightInvalidFields(issues);
-        const summaryMsg =
-          issues.length === 1
-            ? `Periksa bagian yang menyala: ${issues[0].message}`
-            : `Terdapat ${issues.length} bagian yang belum lengkap atau salah: ${issues[0].message}`;
-        showInlineStatusNotice(summaryMsg, "error", 10000);
-        return;
+      const payBtn = document.getElementById("btnPayServerFee");
+      if (payBtn) {
+        payBtn.disabled = true;
+        payBtn.textContent = "⏳ Memvalidasi Aset & Event...";
       }
 
-      clearFieldHighlights();
-      openCollateralFeeModal();
+      try {
+        const validation = await runHighPrecisionPrePaymentValidation();
+        if (!validation.valid) {
+          highlightInvalidFields(validation.issues);
+          const firstIssue = validation.issues[0];
+          const summaryMsg =
+            validation.issues.length === 1
+              ? `Validasi gagal: ${firstIssue.message}`
+              : `Validasi menemukan ${validation.issues.length} bagian yang belum sesuai: ${firstIssue.message}`;
+          showInlineStatusNotice(summaryMsg, "error", 10000);
+          return;
+        }
+
+        clearFieldHighlights();
+        openCollateralFeeModal(validation.eventStamp);
+      } finally {
+        checkReleaseFormCompletion();
+      }
     }
 
     function buildImageFileSignature(file) {
@@ -2394,7 +2554,7 @@
         return explicitCode;
       }
 
-      const combined = `${String(titleText || "")} ${String(descText || "")}`.trim();
+      const combined = `${normalizeSingleLineTitle(titleText)} ${normalizeSingleLineTitle(descText)}`.trim();
       if (!combined) return "";
 
       for (let i = 0; i < KNOWN_EVENT_STAMP_RULES.length; i++) {
@@ -2414,7 +2574,9 @@
 
     async function evaluateDynamicEventStamp(options = {}) {
       try {
-        const titleVal = String(options.title ?? document.getElementById("assetTitleInput")?.value ?? "").trim();
+        const titleVal = normalizeSingleLineTitle(
+          options.title ?? document.getElementById("assetTitleInput")?.value ?? ""
+        );
         const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
         const creatorHandleVal = normalizeCreatorHandleInput(
           options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
@@ -2460,7 +2622,9 @@
 
     async function runSafeEventVisualHook(options = {}) {
       try {
-        const titleVal = String(options.title ?? document.getElementById("assetTitleInput")?.value ?? "").trim();
+        const titleVal = normalizeSingleLineTitle(
+          options.title ?? document.getElementById("assetTitleInput")?.value ?? ""
+        );
         const descVal = String(options.description ?? document.getElementById("assetDescriptionInput")?.value ?? "").trim();
         const creatorHandleVal = normalizeCreatorHandleInput(
           options.creatorHandle ?? document.getElementById("assetCreatorHandleInput")?.value ?? ""
@@ -2516,7 +2680,7 @@
           visualMatch
         };
       } catch (_) {
-        const fallbackTitle = String(document.getElementById("assetTitleInput")?.value ?? "").trim();
+        const fallbackTitle = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value ?? "");
         const fallbackDesc = String(document.getElementById("assetDescriptionInput")?.value ?? "").trim();
         const fallbackStamp = detectEventStampFromText(fallbackTitle, fallbackDesc, resolvedEventStampCode);
         if (fallbackStamp) {
@@ -2533,7 +2697,7 @@
     function buildValidatedAuctionDraft() {
       const category = document.getElementById("assetCategoryInput")?.value?.trim() || "";
       const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
-      const title = document.getElementById("assetTitleInput")?.value?.trim() || "";
+      const title = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
       const description = document.getElementById("assetDescriptionInput")?.value?.trim() || "";
       const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
       const onchainTimeCheck = syncOnchainTimeValidationUi();
@@ -2638,6 +2802,9 @@
             seller: sanitizedPayload.seller,
             creator_handle: sanitizedPayload.creator_handle,
             creator_account: sanitizedPayload.creator_account,
+            is_event: sanitizedPayload.is_event,
+            event_badge: sanitizedPayload.event_badge,
+            event_stamp_code: sanitizedPayload.event_stamp_code,
             image_url: sanitizedPayload.image_url,
             primary_image_url: sanitizedPayload.primary_image_url || sanitizedPayload.image_url,
             extra_image_url: sanitizedPayload.extra_image_url || getReferenceBackgroundForSlot("extra"),
@@ -2706,8 +2873,8 @@
       const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
       const onchainTimeCheck = syncOnchainTimeValidationUi();
 
-      const titleVal = document.getElementById("assetTitleInput")?.value?.trim() || "";
-      const descVal = document.getElementById("assetDescriptionInput")?.value?.trim() || "";
+      const titleVal = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
+      const descVal = String(document.getElementById("assetDescriptionInput")?.value || "").trim();
       const sellerVal = document.getElementById("realSellerUsernameInput")?.value?.trim() || "";
       await runSafeEventVisualHook({
         imageFile: mainImageFile || null,
@@ -2848,7 +3015,7 @@
       const hasImage = hasAnyImageSourceReady();
       const category = document.getElementById("assetCategoryInput")?.value?.trim();
       const creatorHandle = document.getElementById("assetCreatorHandleInput")?.value?.trim();
-      const title = document.getElementById("assetTitleInput")?.value?.trim();
+      const title = normalizeSingleLineTitle(document.getElementById("assetTitleInput")?.value || "");
       const desc = document.getElementById("assetDescriptionInput")?.value?.trim();
       const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
       const onchainTimeCheck = syncOnchainTimeValidationUi();
