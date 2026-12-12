@@ -243,22 +243,84 @@
       return text;
     }
 
+    const SchemaColumnCacheGuard = {
+      missingColumnsByTable: new Map(),
+
+      extractMissingColumnName(errorMessage) {
+        const msg = String(errorMessage || '');
+        const postgrestMatch = msg.match(/Could not find the '([^']+)' column/i);
+        if (postgrestMatch && postgrestMatch[1]) return postgrestMatch[1];
+
+        const pgMatch = msg.match(/column "([^"]+)" of relation/i);
+        if (pgMatch && pgMatch[1]) return pgMatch[1];
+
+        const genericMatch = msg.match(/column\s+([a-zA-Z0-9_]+)\s+does not exist/i);
+        if (genericMatch && genericMatch[1]) return genericMatch[1];
+
+        return null;
+      },
+
+      markColumnMissing(tableName, columnName) {
+        if (!tableName || !columnName) return;
+        const key = String(tableName);
+        const set = this.missingColumnsByTable.get(key) || new Set();
+        set.add(String(columnName));
+        this.missingColumnsByTable.set(key, set);
+      },
+
+      filterKnownColumns(tableName, payload) {
+        const base = { ...(payload || {}) };
+        const missingSet = this.missingColumnsByTable.get(String(tableName));
+        if (!missingSet || missingSet.size === 0) return base;
+        missingSet.forEach((col) => {
+          delete base[col];
+        });
+        return base;
+      }
+    };
+
     async function safeTableUpdate(tableName, payload, matchColumn, matchValue) {
       if (!supabaseClient) return { error: new Error('Supabase client unavailable') };
-      let res = await supabaseClient
-        .from(tableName)
-        .update(payload)
-        .eq(matchColumn, matchValue);
 
-      if (res.error && /updated_at/i.test(String(res.error.message || ''))) {
-        const sanitized = { ...(payload || {}) };
-        delete sanitized.updated_at;
-        res = await supabaseClient
+      let candidatePayload = SchemaColumnCacheGuard.filterKnownColumns(tableName, payload);
+      const maxAttempts = Math.max(2, Object.keys(candidatePayload).length + 2);
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (Object.keys(candidatePayload).length === 0) {
+          return { error: new Error('No valid columns remaining for update payload') };
+        }
+
+        const res = await supabaseClient
           .from(tableName)
-          .update(sanitized)
+          .update(candidatePayload)
           .eq(matchColumn, matchValue);
+
+        if (!res.error) {
+          return res;
+        }
+
+        const errMsg = String(res.error.message || '');
+        const missingCol = SchemaColumnCacheGuard.extractMissingColumnName(errMsg);
+        if (missingCol && Object.prototype.hasOwnProperty.call(candidatePayload, missingCol)) {
+          SchemaColumnCacheGuard.markColumnMissing(tableName, missingCol);
+          const nextPayload = { ...candidatePayload };
+          delete nextPayload[missingCol];
+          candidatePayload = nextPayload;
+          continue;
+        }
+
+        if (/updated_at/i.test(errMsg) && Object.prototype.hasOwnProperty.call(candidatePayload, 'updated_at')) {
+          SchemaColumnCacheGuard.markColumnMissing(tableName, 'updated_at');
+          const nextPayload = { ...candidatePayload };
+          delete nextPayload.updated_at;
+          candidatePayload = nextPayload;
+          continue;
+        }
+
+        return res;
       }
-      return res;
+
+      return { error: new Error('Failed to update table after schema fallback') };
     }
 
     const AuctionScheduleSyncEngine = {
@@ -790,7 +852,7 @@
             return existing;
           }
 
-          const syncPayload = {
+          const syncPayload = SchemaColumnCacheGuard.filterKnownColumns('buyers', {
             username: cleanUser,
             role: ledger.role || 'Belum Ditentukan',
             seller_initial_balance: ledger.sellerInitial || 0,
@@ -804,7 +866,7 @@
             manual_approved: Boolean(ledger.isActiveInTable),
             wallet_address: ledger.wallet_address || '-',
             updated_at: new Date().toISOString()
-          };
+          });
 
           const { data: inserted, error: insErr } = await supabaseClient
             .from('buyers')
@@ -2476,14 +2538,14 @@
         if (supabaseClient) {
           try {
             if (dbExisting && dbExisting.id) {
-              await supabaseClient.from('buyers').update(unifiedRecord).eq('id', dbExisting.id);
+              await safeTableUpdate('buyers', unifiedRecord, 'id', dbExisting.id);
             } else {
-              await supabaseClient.from('buyers').insert([unifiedRecord]);
+              await supabaseClient.from('buyers').insert([SchemaColumnCacheGuard.filterKnownColumns('buyers', unifiedRecord)]);
             }
           } catch (_) {}
 
           try {
-            await supabaseClient.from('auction_deposits_log').insert([{
+            await supabaseClient.from('auction_deposits_log').insert([SchemaColumnCacheGuard.filterKnownColumns('auction_deposits_log', {
               username: cleanUser,
               type: roleType === 'seller' ? 'seller_collateral' : 'buyer_collateral',
               initial_balance: roleType === 'seller' ? nextSellerInit : nextBuyerInit,
@@ -2492,7 +2554,7 @@
               final_balance: roleType === 'seller' ? nextSellerFinal : nextBuyerFinal,
               memo: `PIBOX-${roleType.toUpperCase()}-${PiPrecisionMath.formatPi(paidExact)}PI:${paymentRef}`,
               created_at: nowIso
-            }]);
+            })]);
           } catch (_) {}
         }
 
@@ -2841,10 +2903,12 @@
       } catch (_) {}
 
       if (supabaseClient) {
-        await supabaseClient
-          .from('buyers')
-          .update({ wallet_address: walletAddr, has_requested_withdrawal: true, updated_at: nowIso })
-          .ilike('username', escapeSqlLikePattern(curUser));
+        await safeTableUpdate(
+          'buyers',
+          { wallet_address: walletAddr, has_requested_withdrawal: true, updated_at: nowIso },
+          'username',
+          curUser
+        );
       }
 
       closeWithdrawalProofModal();
@@ -2911,9 +2975,14 @@
 
       if (supabaseClient) {
         try {
+          const scheduleRow = SchemaColumnCacheGuard.filterKnownColumns('app_settings', {
+            key: 'auction_schedule',
+            value: nextSched,
+            updated_at: new Date().toISOString()
+          });
           await supabaseClient
             .from('app_settings')
-            .upsert([{ key: 'auction_schedule', value: nextSched, updated_at: new Date().toISOString() }], { onConflict: 'key' });
+            .upsert([scheduleRow], { onConflict: 'key' });
         } catch (_) {}
       }
 
@@ -3053,15 +3122,15 @@
           );
           if (aucErr) throw aucErr;
 
-          await supabaseClient.from('auction_bids').insert([{
+          await supabaseClient.from('auction_bids').insert([SchemaColumnCacheGuard.filterKnownColumns('auction_bids', {
             auction_id: cleanAucId,
             bidder: cleanUser,
             bid_amount: exactBid,
             created_at: nowIso
-          }]);
+          })]);
 
           const targetAuc = activeAuctionsList.find(a => String(a.id) === cleanAucId);
-          await supabaseClient.from('asset_bid_reports').upsert([{
+          await supabaseClient.from('asset_bid_reports').upsert([SchemaColumnCacheGuard.filterKnownColumns('asset_bid_reports', {
             auction_id: cleanAucId,
             asset_title: targetAuc?.title || 'Untitled',
             username: cleanUser,
@@ -3070,7 +3139,7 @@
             server_fee_paid: isFirstBidOnAsset,
             server_fee_amount: isFirstBidOnAsset ? 0.2 : 0,
             updated_at: nowIso
-          }], { onConflict: 'auction_id,username' });
+          })], { onConflict: 'auction_id,username' });
 
           if (isFirstBidOnAsset) {
             const snap = HomeCollateralBridge.getUserLedgerSnapshot(cleanUser);
@@ -3078,15 +3147,17 @@
             const nextBuyerFinal = PiPrecisionMath.sub(snap.buyerInitial, nextBuyerDed);
             const nextTotalFinal = PiPrecisionMath.add(snap.sellerFinal, nextBuyerFinal);
 
-            await supabaseClient
-              .from('buyers')
-              .update({
+            await safeTableUpdate(
+              'buyers',
+              {
                 buyer_deduction_fee: nextBuyerDed,
                 buyer_deposit_balance: nextBuyerFinal,
                 deposit_balance: nextTotalFinal,
                 updated_at: nowIso
-              })
-              .ilike('username', escapeSqlLikePattern(cleanUser));
+              },
+              'username',
+              cleanUser
+            );
           }
         }
 
@@ -3432,14 +3503,16 @@
 
       try {
         if (supabaseClient) {
+          const activationPayload = {
+            status: 'active',
+            activated_by: normalizeIdentityHandle(curUser),
+            activated_at: nowIso,
+            updated_at: nowIso
+          };
+
           const { error: updErr } = await safeTableUpdate(
             'auctions',
-            {
-              status: 'active',
-              activated_by: normalizeIdentityHandle(curUser),
-              activated_at: nowIso,
-              updated_at: nowIso
-            },
+            activationPayload,
             'id',
             cleanId
           );
@@ -3554,7 +3627,6 @@
             .delete()
             .eq('id', cleanId);
 
-
           if (delErr) {
             throw new Error(delErr.message || 'Gagal menghapus data aset dari database.');
           }
@@ -3604,7 +3676,6 @@
     }
 
     async function triggerAggressiveRefresh() {
-
       const btnText = document.getElementById('refreshTextBtn');
       if (btnText) btnText.innerText = 'Menyegarkan...';
       await Promise.all([
