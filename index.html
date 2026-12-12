@@ -3145,6 +3145,11 @@
 
       const curUser = HomeCollateralBridge.resolveActiveUsername();
       const isAdmin = _SystemRoleDepositGuardian.isEffectiveAdmin(curUser);
+      const isSellerOwner = Boolean(curUser) && normalizeIdentityHandle(item.seller).toLowerCase() === curUser.toLowerCase();
+      const canActivateAsset = isAdmin || isSellerOwner;
+      const itemStatusLower = String(item.status || 'pending').toLowerCase().trim();
+      const isAssetActive = itemStatusLower === 'active';
+
       const snap = AuctionBidEligibilityGuard.evaluateSnapshot(curUser);
       const currentTop = Math.max(parseFloat(item.highest_bid || 0) || 0, parseFloat(item.reserve_price || 0) || 0);
       const suggestedBid = PiPrecisionMath.add(currentTop, 1);
@@ -3165,6 +3170,7 @@
             </div>
 
             <div class="bg-gray-900 border border-gray-800 rounded-xl p-2.5 space-y-1 text-[11px] font-mono">
+              <div class="flex justify-between"><span class="text-gray-400">Status Aset:</span><span class="${isAssetActive ? 'text-emerald-400' : 'text-amber-300'} font-bold uppercase">${SecureShield.sanitizeHTML(item.status || 'pending')}</span></div>
               <div class="flex justify-between"><span class="text-gray-400">Penjual:</span><span class="text-yellow-400 font-bold">@${SecureShield.sanitizeHTML(normalizeIdentityHandle(item.seller || '-'))}</span></div>
               <div class="flex justify-between"><span class="text-gray-400">Harga Awal:</span><span>${PiPrecisionMath.formatPi(item.reserve_price || 0)} Pi</span></div>
               <div class="flex justify-between"><span class="text-gray-400">Tawaran Tertinggi:</span><span class="text-emerald-400 font-extrabold">${PiPrecisionMath.formatPi(currentTop)} Pi</span></div>
@@ -3174,19 +3180,26 @@
             <div class="space-y-2 pt-1">
               <label for="bidAmountInput_${SecureShield.sanitizeStrict(item.id)}" class="block text-[11px] font-bold text-gray-300">Masukkan Nominal Tawaran (Pi):</label>
               <input type="number" step="0.01" min="${PiPrecisionMath.formatPi(suggestedBid)}" id="bidAmountInput_${SecureShield.sanitizeStrict(item.id)}" value="${PiPrecisionMath.formatPi(suggestedBid)}" class="w-full bg-gray-900 border border-gray-700 rounded-xl p-2.5 text-xs font-mono text-white focus:outline-none focus:border-emerald-500">
-              <button type="button" id="btnSubmitModalBid" ${snap.allowed ? '' : 'disabled'} onclick="handlePlaceBidSubmit('${SecureShield.sanitizeStrict(item.id)}')" class="w-full ${snap.allowed ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer' : 'bg-gray-800 text-gray-500 cursor-not-allowed'} font-extrabold py-2.5 rounded-xl transition shadow-lg">
-                ${snap.allowed ? 'Kirim Penawaran Sekarang' : SecureShield.sanitizeHTML(snap.reason)}
+              <button type="button" id="btnSubmitModalBid" ${snap.allowed && isAssetActive ? '' : 'disabled'} onclick="handlePlaceBidSubmit('${SecureShield.sanitizeStrict(item.id)}')" class="w-full ${snap.allowed && isAssetActive ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer' : 'bg-gray-800 text-gray-500 cursor-not-allowed'} font-extrabold py-2.5 rounded-xl transition shadow-lg">
+                ${!isAssetActive ? 'Aset Belum Aktif (Aktifkan Aset Dahulu)' : (snap.allowed ? 'Kirim Penawaran Sekarang' : SecureShield.sanitizeHTML(snap.reason))}
               </button>
             </div>
 
-            ${isAdmin ? `
-              <div class="pt-2 border-t border-gray-800 flex gap-2">
-                <button type="button" onclick="CertificateSystemGuardian.handleCardCertificateClick('${SecureShield.sanitizeStrict(item.id)}')" class="flex-1 bg-amber-600 hover:bg-amber-500 text-white font-bold py-2 rounded-xl text-[11px] cursor-pointer">
-                  Sertifikat Aset
-                </button>
-                <button type="button" id="btnDeleteAssetDetail_${SecureShield.sanitizeStrict(item.id)}" onclick="handleAdminDeleteAsset('${SecureShield.sanitizeStrict(item.id)}', this)" class="bg-red-700 hover:bg-red-600 text-white font-extrabold py-2 px-3 rounded-xl text-[11px] cursor-pointer transition">
-                  Hapus
-                </button>
+            ${canActivateAsset || isAdmin ? `
+              <div class="pt-2 border-t border-gray-800 flex flex-wrap gap-2">
+                ${canActivateAsset ? `
+                  <button type="button" id="btnActivateAssetDetail_${SecureShield.sanitizeStrict(item.id)}" ${isAssetActive ? 'disabled' : ''} onclick="handleActivateAsset('${SecureShield.sanitizeStrict(item.id)}', this)" class="flex-1 ${isAssetActive ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-500/30 cursor-default' : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'} font-extrabold py-2 px-2.5 rounded-xl text-[11px] transition">
+                    ${isAssetActive ? 'Aset Aktif' : 'Aktifkan Aset'}
+                  </button>
+                ` : ''}
+                ${isAdmin ? `
+                  <button type="button" onclick="CertificateSystemGuardian.handleCardCertificateClick('${SecureShield.sanitizeStrict(item.id)}')" class="flex-1 bg-amber-600 hover:bg-amber-500 text-white font-bold py-2 px-2.5 rounded-xl text-[11px] cursor-pointer">
+                    Sertifikat Aset
+                  </button>
+                  <button type="button" id="btnDeleteAssetDetail_${SecureShield.sanitizeStrict(item.id)}" onclick="handleAdminDeleteAsset('${SecureShield.sanitizeStrict(item.id)}', this)" class="bg-red-700 hover:bg-red-600 text-white font-extrabold py-2 px-3 rounded-xl text-[11px] cursor-pointer transition">
+                    Hapus
+                  </button>
+                ` : ''}
               </div>
             ` : ''}
           </div>
@@ -3205,13 +3218,16 @@
 
     function syncDetailModalBidButtonState() {
       if (!selectedAuction) return;
+      const latestItem = activeAuctionsList.find(a => String(a.id) === String(selectedAuction.id)) || selectedAuction;
+      const isAssetActive = String(latestItem.status || 'pending').toLowerCase().trim() === 'active';
       const btn = document.getElementById('btnSubmitModalBid');
       if (!btn) return;
       const curUser = HomeCollateralBridge.resolveActiveUsername();
       const snap = AuctionBidEligibilityGuard.evaluateSnapshot(curUser);
-      btn.disabled = !snap.allowed;
-      btn.innerText = snap.allowed ? 'Kirim Penawaran Sekarang' : snap.reason;
-      btn.className = `w-full ${snap.allowed ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer' : 'bg-gray-800 text-gray-500 cursor-not-allowed'} font-extrabold py-2.5 rounded-xl transition shadow-lg`;
+      const canBid = snap.allowed && isAssetActive;
+      btn.disabled = !canBid;
+      btn.innerText = !isAssetActive ? 'Aset Belum Aktif (Aktifkan Aset Dahulu)' : (snap.allowed ? 'Kirim Penawaran Sekarang' : snap.reason);
+      btn.className = `w-full ${canBid ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer' : 'bg-gray-800 text-gray-500 cursor-not-allowed'} font-extrabold py-2.5 rounded-xl transition shadow-lg`;
     }
 
     let filterDebounceTimer = null;
@@ -3235,7 +3251,7 @@
         const title = String(item.title || '').toLowerCase();
         const desc = String(item.description || '').toLowerCase();
         const seller = normalizeIdentityHandle(item.seller || '').toLowerCase();
-        const status = String(item.status || 'active').toLowerCase();
+        const status = String(item.status || 'pending').toLowerCase().trim();
         const cat = String(item.category || 'nft_art').toLowerCase();
 
         if (searchQ && !title.includes(searchQ) && !desc.includes(searchQ) && !seller.includes(searchQ)) return false;
@@ -3255,6 +3271,11 @@
         const currentTop = Math.max(parseFloat(item.highest_bid || 0) || 0, parseFloat(item.reserve_price || 0) || 0);
         const sellerClean = normalizeIdentityHandle(item.seller || '-');
         const topBidderClean = normalizeIdentityHandle(item.highest_bidder || '');
+        const itemStatusLower = String(item.status || 'pending').toLowerCase().trim();
+        const isAssetActive = itemStatusLower === 'active';
+        const isSellerOwner = Boolean(curUser) && sellerClean.toLowerCase() === curUser.toLowerCase();
+        const canActivateAsset = isAdmin || isSellerOwner;
+        const canBidOnItem = snap.allowed && isAssetActive;
 
         return `
           <article class="bg-gray-950 border border-gray-800 hover:border-yellow-500/40 rounded-2xl p-2.5 flex gap-2.5 transition shadow-lg">
@@ -3269,18 +3290,23 @@
               <div>
                 <div class="flex items-center justify-between gap-1">
                   <h3 onclick="openDetailModal('${SecureShield.sanitizeStrict(item.id)}')" class="text-xs font-extrabold text-white truncate cursor-pointer hover:text-yellow-400">${SecureShield.sanitizeHTML(item.title || 'Untitled Asset')}</h3>
-                  <span data-auction-countdown="true" class="text-[8px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex-shrink-0">
-                    ${isAuctionCurrentlyOpen ? 'AKTIF' : 'STANDBY'}
+                  <span data-auction-countdown="true" class="text-[8px] font-mono px-1.5 py-0.5 rounded ${isAssetActive ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'} flex-shrink-0">
+                    ${isAssetActive ? (isAuctionCurrentlyOpen ? 'AKTIF' : 'STANDBY') : 'PENDING'}
                   </span>
                 </div>
                 <p class="text-[10px] text-gray-400 truncate">Penjual: <span class="text-yellow-400 font-mono">@${SecureShield.sanitizeHTML(sellerClean)}</span></p>
                 <p class="text-[10px] text-gray-400 truncate">Tertinggi: <span class="text-emerald-400 font-mono font-bold">${PiPrecisionMath.formatPi(currentTop)} Pi</span> ${topBidderClean ? `(@${SecureShield.sanitizeHTML(topBidderClean)})` : ''}</p>
               </div>
 
-              <div class="flex items-center gap-1.5 pt-1.5">
-                <button type="button" onclick="openDetailModal('${SecureShield.sanitizeStrict(item.id)}')" class="flex-1 ${snap.allowed ? 'bg-emerald-600 hover:bg-emerald-500 text-white' : 'bg-gray-800 text-gray-300'} font-bold text-[10px] py-1.5 px-2 rounded-lg transition cursor-pointer">
-                  ${snap.allowed ? 'Tawar Aset' : 'Detail & Status'}
+              <div class="flex items-center gap-1 flex-wrap pt-1.5">
+                <button type="button" onclick="openDetailModal('${SecureShield.sanitizeStrict(item.id)}')" class="flex-1 min-w-[72px] ${canBidOnItem ? 'bg-emerald-600 hover:bg-emerald-500 text-white' : 'bg-gray-800 text-gray-300'} font-bold text-[10px] py-1.5 px-2 rounded-lg transition cursor-pointer">
+                  ${canBidOnItem ? 'Tawar Aset' : 'Detail & Status'}
                 </button>
+                ${canActivateAsset ? `
+                  <button type="button" ${isAssetActive ? 'disabled' : ''} onclick="handleActivateAsset('${SecureShield.sanitizeStrict(item.id)}', this)" title="${isAssetActive ? 'Aset sudah aktif' : 'Aktifkan aset agar siap dilelang'}" class="${isAssetActive ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-500/30 cursor-default' : 'bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/40 cursor-pointer'} font-extrabold text-[10px] py-1.5 px-2 rounded-lg transition">
+                    ${isAssetActive ? 'Aktif' : 'Aktifkan Aset'}
+                  </button>
+                ` : ''}
                 ${isAdmin ? `
                   <button type="button" onclick="CertificateSystemGuardian.handleCardCertificateClick('${SecureShield.sanitizeStrict(item.id)}')" class="bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 font-bold text-[10px] py-1.5 px-2 rounded-lg transition cursor-pointer">
                     Sertifikat
@@ -3356,6 +3382,132 @@
         }
       } catch (_) {}
       return activeAuctionsList;
+    }
+
+    let assetActivationInFlightIds = new Set();
+
+    async function handleActivateAsset(auctionId, triggerBtn = null) {
+      const curUser = HomeCollateralBridge.resolveActiveUsername();
+      if (!curUser) {
+        await authenticatePiUser(false);
+        return false;
+      }
+
+      const cleanId = String(auctionId || '').trim();
+      if (!cleanId || assetActivationInFlightIds.has(cleanId)) return false;
+
+      const targetItem = activeAuctionsList.find(a => String(a.id) === cleanId);
+      const isAdmin = _SystemRoleDepositGuardian.isEffectiveAdmin(curUser);
+      const isSellerOwner = Boolean(targetItem) && normalizeIdentityHandle(targetItem.seller || '').toLowerCase() === curUser.toLowerCase();
+
+      if (!isAdmin && !isSellerOwner) {
+        alert('AKSES DITOLAK: Hanya penjual aset atau Admin yang dapat mengaktifkan aset ini.');
+        return false;
+      }
+
+      if (!isAdmin) {
+        const ledger = PiLedgerSettlementEngine.getParticipantLedgerFromTable(curUser);
+        if (!ledger || !ledger.isActiveInTable) {
+          alert(
+            `Aktivasi aset terkunci untuk @${curUser}.\n` +
+            `Pastikan status jaminan Anda di buyers-table.html sudah AKTIF.`
+          );
+          return false;
+        }
+      }
+
+      if (targetItem && String(targetItem.status || '').toLowerCase().trim() === 'active') {
+        alert('Aset ini sudah dalam status AKTIF.');
+        return true;
+      }
+
+      assetActivationInFlightIds.add(cleanId);
+      const prevBtnText = triggerBtn ? triggerBtn.innerText : '';
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.innerText = 'Mengaktifkan...';
+      }
+
+      const nowIso = new Date().toISOString();
+
+      try {
+        if (supabaseClient) {
+          const { error: updErr } = await safeTableUpdate(
+            'auctions',
+            {
+              status: 'active',
+              activated_by: normalizeIdentityHandle(curUser),
+              activated_at: nowIso,
+              updated_at: nowIso
+            },
+            'id',
+            cleanId
+          );
+          if (updErr) {
+            throw new Error(updErr.message || 'Gagal mengaktifkan aset di database.');
+          }
+        }
+
+        activeAuctionsList = activeAuctionsList.map(a => {
+          if (String(a.id) === cleanId) {
+            return {
+              ...a,
+              status: 'active',
+              activated_by: normalizeIdentityHandle(curUser),
+              activated_at: nowIso,
+              updated_at: nowIso
+            };
+          }
+          return a;
+        });
+
+        try {
+          localStorage.setItem('nusantara_cached_auctions', JSON.stringify(activeAuctionsList));
+          const certRaw = localStorage.getItem(`pibox_cert_asset_${cleanId}`);
+          if (certRaw) {
+            const parsedCert = JSON.parse(certRaw);
+            if (parsedCert && typeof parsedCert === 'object') {
+              parsedCert.status = 'active';
+              localStorage.setItem(`pibox_cert_asset_${cleanId}`, JSON.stringify(parsedCert));
+            }
+          }
+        } catch (_) {}
+
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            ['pibox_global_state_sync_v1', 'pibox_asset_bid_report_sync_v1'].forEach((ch) => {
+              const bc = new BroadcastChannel(ch);
+              bc.postMessage({
+                type: 'asset_activated',
+                auction_id: cleanId,
+                status: 'active',
+                activated_by: normalizeIdentityHandle(curUser),
+                ts: Date.now()
+              });
+              bc.close();
+            });
+          }
+        } catch (_) {}
+
+        if (selectedAuction && String(selectedAuction.id) === cleanId) {
+          selectedAuction = activeAuctionsList.find(a => String(a.id) === cleanId) || { ...selectedAuction, status: 'active' };
+          openDetailModal(cleanId);
+        }
+
+        renderGallery();
+        await fetchActiveAuctions();
+        alert(`Aset "${targetItem?.title || cleanId}" berhasil diaktifkan dan siap dilelang.`);
+        return true;
+      } catch (err) {
+        alert('Gagal mengaktifkan aset: ' + (err?.message || err));
+        return false;
+      } finally {
+        assetActivationInFlightIds.delete(cleanId);
+        if (triggerBtn && document.body.contains(triggerBtn)) {
+          triggerBtn.disabled = false;
+          triggerBtn.innerText = prevBtnText || 'Aktifkan Aset';
+        }
+      }
     }
 
     let assetDeleteInFlightIds = new Set();
