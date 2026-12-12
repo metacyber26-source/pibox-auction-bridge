@@ -3358,7 +3358,95 @@
       return activeAuctionsList;
     }
 
+    let assetDeleteInFlightIds = new Set();
+
+    async function handleAdminDeleteAsset(auctionId, triggerBtn = null) {
+      const curUser = HomeCollateralBridge.resolveActiveUsername();
+      if (!_SystemRoleDepositGuardian.isEffectiveAdmin(curUser)) {
+        alert('AKSES DITOLAK: Tombol Hapus hanya dapat digunakan oleh Admin.');
+        return false;
+      }
+
+      const cleanId = String(auctionId || '').trim();
+      if (!cleanId || assetDeleteInFlightIds.has(cleanId)) return false;
+
+      const targetItem = activeAuctionsList.find(a => String(a.id) === cleanId);
+      const assetLabel = targetItem?.title ? `"${targetItem.title}" (ID: ${cleanId})` : `ID: ${cleanId}`;
+
+      const confirmed = window.confirm(
+        `Konfirmasi Hapus Aset (Khusus Admin)\n\n` +
+        `Yakin ingin menghapus permanen aset ${assetLabel}?\n` +
+        `Tindakan ini akan menyinkronkan penghapusan ke seluruh pengguna.`
+      );
+      if (!confirmed) return false;
+
+      assetDeleteInFlightIds.add(cleanId);
+      const prevBtnText = triggerBtn ? triggerBtn.innerText : '';
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.innerText = 'Menghapus...';
+      }
+
+      try {
+        if (supabaseClient) {
+          await supabaseClient.from('auction_bids').delete().eq('auction_id', cleanId).catch(() => {});
+          await supabaseClient.from('asset_bid_reports').delete().eq('auction_id', cleanId).catch(() => {});
+
+          const { error: delErr } = await supabaseClient
+            .from('auctions')
+            .delete()
+            .eq('id', cleanId);
+
+          if (delErr) {
+            throw new Error(delErr.message || 'Gagal menghapus data aset dari database.');
+          }
+        }
+
+        activeAuctionsList = activeAuctionsList.filter(a => String(a.id) !== cleanId);
+        filteredAuctionsList = filteredAuctionsList.filter(a => String(a.id) !== cleanId);
+
+        try {
+          localStorage.setItem('nusantara_cached_auctions', JSON.stringify(activeAuctionsList));
+          localStorage.removeItem(`pibox_cert_asset_${cleanId}`);
+        } catch (_) {}
+
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            ['pibox_global_state_sync_v1', 'pibox_asset_bid_report_sync_v1'].forEach((ch) => {
+              const bc = new BroadcastChannel(ch);
+              bc.postMessage({
+                type: 'asset_deleted',
+                auction_id: cleanId,
+                deleted_by: normalizeIdentityHandle(curUser),
+                ts: Date.now()
+              });
+              bc.close();
+            });
+          }
+        } catch (_) {}
+
+        if (selectedAuction && String(selectedAuction.id) === cleanId) {
+          closeDetailModal();
+        }
+
+        renderGallery();
+        await fetchActiveAuctions();
+        alert(`Aset ${assetLabel} berhasil dihapus.`);
+        return true;
+      } catch (err) {
+        alert('Gagal menghapus aset: ' + (err?.message || err));
+        return false;
+      } finally {
+        assetDeleteInFlightIds.delete(cleanId);
+        if (triggerBtn && document.body.contains(triggerBtn)) {
+          triggerBtn.disabled = false;
+          triggerBtn.innerText = prevBtnText || 'Hapus';
+        }
+      }
+    }
+
     async function triggerAggressiveRefresh() {
+
       const btnText = document.getElementById('refreshTextBtn');
       if (btnText) btnText.innerText = 'Menyegarkan...';
       await Promise.all([
