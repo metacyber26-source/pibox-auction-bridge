@@ -292,8 +292,26 @@ function updateCertificateUI(data) {
   return rawStr.endsWith("UTC") ? rawStr : `${rawStr} UTC`;
 }
 
+function extractOnchainTimestampFromExtraImage(record, cachedFallback) {
+  const extraRef = String(
+    record?.extra_image_url ||
+      record?.extra_ss_url ||
+      cachedFallback?.extra_image_url ||
+      cachedFallback?.extra_ss_url ||
+      ""
+  ).trim();
+  if (!extraRef) return "";
+
+  const decodedRef = decodeURIComponent(extraRef);
+  const tsMatch = decodedRef.match(/(\d{4}-\d{2}-\d{2})[T_\s](\d{2}:\d{2}:\d{2})/);
+  if (tsMatch) {
+    return `${tsMatch[1]} ${tsMatch[2]} UTC`;
+  }
+  return "";
+}
+
 function resolveOnchainTimestamp(record, cachedFallback) {
-  const candidates = [
+  const explicitCandidates = [
     record?.onchain_time,
     record?.onchainTime,
     record?.on_chain_time,
@@ -306,7 +324,6 @@ function resolveOnchainTimestamp(record, cachedFallback) {
     record?.txTime,
     record?.block_time,
     record?.blockTime,
-    record?.timestamp,
     cachedFallback?.onchain_time,
     cachedFallback?.onchainTime,
     cachedFallback?.on_chain_time,
@@ -318,9 +335,16 @@ function resolveOnchainTimestamp(record, cachedFallback) {
     cachedFallback?.tx_time,
     cachedFallback?.txTime,
     cachedFallback?.block_time,
-    cachedFallback?.blockTime,
-    cachedFallback?.timestamp
+    cachedFallback?.blockTime
   ];
+
+  for (const candidate of explicitCandidates) {
+    const formatted = formatCertificateUtcTimestamp(candidate);
+    if (formatted) return formatted;
+  }
+
+  return extractOnchainTimestampFromExtraImage(record, cachedFallback);
+}
 
   for (const candidate of candidates) {
     const formatted = formatCertificateUtcTimestamp(candidate);
