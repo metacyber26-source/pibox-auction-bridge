@@ -358,6 +358,8 @@ function resolveOnchainTimestamp(record, cachedFallback) {
     cachedFallback.extra_ss_url ||
     DEFAULT_CERT_EXTRA_SS;
 
+  const resolvedOnchainTime = resolveOnchainTimestamp(record, cachedFallback);
+
   const mergedData = {
     ...cachedFallback,
     ...record,
@@ -365,6 +367,7 @@ function resolveOnchainTimestamp(record, cachedFallback) {
     title: record.title || record.asset_name || record.assetName || record.name || cachedFallback.title || "-",
     hash: resolvedTxId,
     onchain_time: resolvedOnchainTime,
+
     seller: resolvedSeller,
     creator_handle: resolvedCreator,
     creator_account: resolvedCreator,
