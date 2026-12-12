@@ -558,16 +558,6 @@ window.buildFormattedCertificateShareText = buildFormattedCertificateShareText;
 document.addEventListener("DOMContentLoaded", async () => {
   syncShareLinkButtons();
 
-  applyCertificatePreviewBackground(
-    document.getElementById("ss-utama-img-primary"),
-    DEFAULT_CERT_PRIMARY_SS,
-    DEFAULT_CERT_PRIMARY_SS
-  );
-  applyCertificatePreviewBackground(
-    document.getElementById("ss-tambahan-img"),
-    DEFAULT_CERT_EXTRA_SS,
-    DEFAULT_CERT_EXTRA_SS
-  );
 
   const statusMsg = document.getElementById("statusMessage");
   const urlParams = new URLSearchParams(window.location.search);
