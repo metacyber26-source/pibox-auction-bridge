@@ -56,7 +56,7 @@
     <div class="bg-gray-950/70 border border-gray-800 rounded-xl p-3 space-y-2 text-xs">
       <label for="singleImageInput" class="block font-bold text-yellow-400">1A. Pilih File — Gambar Tunggal (1 Karya)</label>
       <div class="grid grid-cols-2 gap-2">
-        <input type="text" id="singleUsernameInput" placeholder="Username (tanpa @ atau na***or)" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
+        <input type="text" id="singleUsernameInput" placeholder="Username / @cr***or" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
         <input type="text" id="singleTitleInput" placeholder="Judul karya - Event" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
       </div>
       <input type="file" id="singleImageInput" accept="image/*" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2 text-xs text-gray-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-yellow-500 file:text-gray-950 cursor-pointer">
@@ -101,36 +101,43 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
     const SESSION_STORAGE_KEY = "pibox_active_session_v1";
     const AUTH_CHANNEL_NAME = "pibox_auth_session_sync";
     const LOCAL_INDEX_CACHE_KEY = "pibox_event_participants_index_v1";
+    const CREATOR_REF_STORAGE_KEY = "pibox_creator_validation_refs_v1";
     const INDEX_TABLE_NAME = "event_participants_index";
 
     let extractedCandidates = [];
     let isProcessingScanner = false;
     let isSavingIndex = false;
     let unsupportedIndexColumns = new Set();
-
-    function normalizeSingleLineTitle(rawTitle) {
-      const cleaned = String(rawTitle || "")
-        .replace(/[\r\n\t]+/g, " ")
-        .replace(/\s+/g, " ")
-        .replace(/^[|:\-–—\s]+|[|:\-–—\s]+$/g, "")
-        .trim();
-      return cleaned.replace(/\s+/g, " ");
-    }
-
-    function normalizeCreatorIdentifier(raw) {
-      const cleaned = String(raw || "")
-        .replace(/[\r\n\t]+/g, "")
-        .trim()
-        .replace(/^@+/, "")
-        .replace(/\s+/g, "");
-      if (!cleaned) return "";
-      const filtered = cleaned.replace(/[^A-Za-z0-9._*-]/g, "");
-      if (!/[A-Za-z0-9*]/.test(filtered)) return "";
-      return filtered.slice(0, 40);
-    }
+    let tesseractWorkerPromise = null;
 
     function normalizeUsername(raw) {
-      return normalizeCreatorIdentifier(raw);
+      const cleaned = String(raw || "").trim().replace(/^@+/, "").replace(/\s+/g, "");
+      if (!cleaned) return "";
+      return /^[A-Za-z0-9._*-]{2,40}$/.test(cleaned) && /[A-Za-z0-9*]/.test(cleaned)
+        ? cleaned
+        : "";
+    }
+
+    function normalizeSingleLineTitle(rawTitle, eventCode = "") {
+      const cleaned = String(rawTitle || "")
+        .replace(/[\r\n]+/g, " ")
+        .replace(/\s+/g, " ")
+        .replace(/^[|:\-–—•·\s]+|[|:\-–—•·\s]+$/g, "")
+        .trim();
+
+      if (!cleaned || cleaned.length < 2 || /^[A-Z0-9\s]{1,6}$/.test(cleaned)) {
+        return "";
+      }
+
+      const cleanEvent = String(eventCode || "").trim();
+      if (cleanEvent && !new RegExp(`\\b${escapeRegExp(cleanEvent)}\\b`, "i").test(cleaned)) {
+        return `${cleaned} - ${cleanEvent}`.replace(/\s+/g, " ").trim();
+      }
+      return cleaned;
+    }
+
+    function escapeRegExp(str) {
+      return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     }
 
     function setDashOnchainTime() {
@@ -158,13 +165,13 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
     function detectActiveUser() {
       try {
         const q = new URLSearchParams(window.location.search || "").get("user");
-        if (q) return normalizeUsername(q);
+        if (q) return normalizeUsername(q) || "Ful21";
       } catch (_) {}
       try {
         const raw = localStorage.getItem(SESSION_STORAGE_KEY) || sessionStorage.getItem(SESSION_STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed && parsed.username) return normalizeUsername(parsed.username);
+          if (parsed && parsed.username) return normalizeUsername(parsed.username) || "Ful21";
         }
       } catch (_) {}
       return "Ful21";
@@ -184,8 +191,8 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         box.className = "bg-emerald-950/50 border border-emerald-500/50 rounded-xl p-3 text-xs text-emerald-300 font-bold";
       } else if (tone === "error") {
         box.className = "bg-red-950/50 border border-red-500/50 rounded-xl p-3 text-xs text-red-300 font-semibold";
-      } else if (tone === "busy") {
-        box.className = "bg-amber-950/40 border border-amber-500/40 rounded-xl p-3 text-xs text-amber-200 font-semibold";
+      } else if (tone === "processing") {
+        box.className = "bg-amber-950/40 border border-amber-500/50 rounded-xl p-3 text-xs text-amber-200 font-semibold";
       } else {
         box.className = "bg-gray-950 border border-gray-800 rounded-xl p-3 text-xs text-gray-300 font-medium";
       }
@@ -218,34 +225,29 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       return hex;
     }
 
-    function detectMintHeartBadgeInCanvas(sourceCanvas) {
-      try {
-        const w = sourceCanvas.width || 0;
-        const h = sourceCanvas.height || 0;
-        if (w < 16 || h < 16) return false;
-        const ctx = sourceCanvas.getContext("2d");
-        if (!ctx) return false;
-        const imgData = ctx.getImageData(0, 0, w, h).data;
-        let warmAccentPixels = 0;
-        let sampledPixels = 0;
-
-        for (let y = 0; y < h; y += 2) {
-          for (let x = 0; x < w; x += 2) {
-            const idx = (y * w + x) * 4;
-            const r = imgData[idx];
-            const g = imgData[idx + 1];
-            const b = imgData[idx + 2];
-            sampledPixels++;
-            if ((r > 180 && g < 110 && b < 130) || (r > 195 && g > 140 && b < 90)) {
-              warmAccentPixels++;
-            }
-          }
+    function computeDifferenceHashFromCanvas(sourceCanvas) {
+      const small = document.createElement("canvas");
+      small.width = 9;
+      small.height = 8;
+      const ctx = small.getContext("2d");
+      if (!ctx) return "";
+      ctx.drawImage(sourceCanvas, 0, 0, 9, 8);
+      const data = ctx.getImageData(0, 0, 9, 8).data;
+      let bits = "";
+      for (let y = 0; y < 8; y++) {
+        for (let x = 0; x < 8; x++) {
+          const idxA = (y * 9 + x) * 4;
+          const idxB = (y * 9 + x + 1) * 4;
+          const lumA = 0.299 * data[idxA] + 0.587 * data[idxA + 1] + 0.114 * data[idxA + 2];
+          const lumB = 0.299 * data[idxB] + 0.587 * data[idxB + 1] + 0.114 * data[idxB + 2];
+          bits += lumA > lumB ? "1" : "0";
         }
-        const ratio = sampledPixels > 0 ? warmAccentPixels / sampledPixels : 0;
-        return ratio >= 0.008 && ratio <= 0.35;
-      } catch (_) {
-        return false;
       }
+      let hex = "";
+      for (let i = 0; i < 64; i += 4) {
+        hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+      }
+      return hex;
     }
 
     function loadImageElement(fileOrDataUrl) {
@@ -287,8 +289,8 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       const ch = workCanvas.height;
       const imgData = ctx.getImageData(0, 0, cw, ch).data;
 
-      const xStart = Math.floor(cw * 0.05);
-      const xEnd = Math.floor(cw * 0.28);
+      const xStart = Math.floor(cw * 0.04);
+      const xEnd = Math.floor(cw * 0.34);
       const rowScores = new Float32Array(ch);
 
       for (let y = 1; y < ch - 1; y++) {
@@ -324,13 +326,13 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         smooth[y] = n > 0 ? s / n : 0;
       }
 
-      const active = Array.from(smooth).filter((v) => v > 14).sort((a, b) => a - b);
-      const threshold = active.length > 0 ? Math.max(15, active[Math.floor(active.length * 0.35)] * 0.7) : 18;
+      const active = Array.from(smooth).filter((v) => v > 13).sort((a, b) => a - b);
+      const threshold = active.length > 0 ? Math.max(14, active[Math.floor(active.length * 0.35)] * 0.68) : 16;
 
       const bands = [];
       let inBand = false;
       let startY = 0;
-      const minBandH = Math.max(24, Math.round(ch * 0.045));
+      const minBandH = Math.max(22, Math.round(ch * 0.04));
 
       for (let y = 0; y < ch; y++) {
         if (smooth[y] >= threshold && !inBand) {
@@ -359,16 +361,16 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       const cards = [];
       for (let i = 0; i < merged.length; i++) {
         const bh = merged[i].endY - merged[i].startY;
-        if (bh < minBandH || bh > ch * 0.32) continue;
+        if (bh < minBandH || bh > ch * 0.36) continue;
 
         const pad = Math.max(6, Math.round(bh * 0.14));
         const cardTop = Math.max(0, Math.round((merged[i].startY - pad) / scale));
         const cardBottom = Math.min(h, Math.round((merged[i].endY + pad) / scale));
         const cardH = cardBottom - cardTop;
-        if (cardH < 40) continue;
+        if (cardH < 36) continue;
 
         const thumbW = Math.min(Math.round(w * 0.25), Math.round(cardH * 1.15));
-        const thumbX = Math.max(0, Math.round(w * 0.06));
+        const thumbX = Math.max(0, Math.round(w * 0.05));
         const textX = Math.min(w, thumbX + thumbW + Math.round(w * 0.02));
         const textW = Math.max(40, w - textX - Math.round(w * 0.04));
 
@@ -386,9 +388,9 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         const fallbackCards = [];
         for (let r = 0; r < approxRows; r++) {
           const y0 = topOffset + r * stepH;
-          const h0 = Math.max(50, stepH - 8);
+          const h0 = Math.max(48, stepH - 8);
           const thumbW = Math.round(w * 0.21);
-          const thumbX = Math.round(w * 0.08);
+          const thumbX = Math.round(w * 0.07);
           const textX = thumbX + thumbW + Math.round(w * 0.03);
           const textW = w - textX - Math.round(w * 0.05);
           fallbackCards.push({
@@ -427,7 +429,7 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         }
 
         const maskedMatch = line.match(/\b([A-Za-z0-9._-]{1,12}\*+[A-Za-z0-9._*-]{0,16})\b/);
-        if (!creator && maskedMatch && maskedMatch[1].includes("*")) {
+        if (maskedMatch && !creator && maskedMatch[1].includes("*")) {
           creator = normalizeUsername(maskedMatch[1]);
           const remainder = line.replace(maskedMatch[0], "").trim();
           if (remainder.length > 2) filteredLines.push(remainder);
@@ -437,33 +439,69 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         filteredLines.push(line);
       }
 
-      let title = normalizeSingleLineTitle(filteredLines.join(" "));
-
-      if (title.length < 3 || /^[A-Z0-9\s]{1,8}$/.test(title)) {
-        title = "";
-      }
-
-      const cleanEvent = String(eventCode || "").trim();
-      if (title && cleanEvent && !new RegExp(cleanEvent, "i").test(title)) {
-        title = normalizeSingleLineTitle(`${title} - ${cleanEvent}`);
-      }
-
+      const title = normalizeSingleLineTitle(filteredLines.join(" "), eventCode);
       const detectedTime = extractDateTimeFromOcrText(rawOcrText);
       return { title, creator, onchainTime: detectedTime };
     }
 
+    async function getSharedOcrWorker() {
+      if (!window.Tesseract || typeof window.Tesseract.createWorker !== "function") {
+        return null;
+      }
+      if (!tesseractWorkerPromise) {
+        tesseractWorkerPromise = (async () => {
+          try {
+            const worker = await window.Tesseract.createWorker("eng", 1, {
+              logger: () => {}
+            });
+            return worker;
+          } catch (_) {
+            return null;
+          }
+        })();
+      }
+      return tesseractWorkerPromise;
+    }
+
     async function runOcrOnCanvas(canvas) {
-      if (!window.Tesseract || typeof window.Tesseract.recognize !== "function") {
-        return "";
+      const worker = await getSharedOcrWorker();
+      if (worker && typeof worker.recognize === "function") {
+        try {
+          const res = await worker.recognize(canvas);
+          return String(res?.data?.text || "");
+        } catch (_) {}
       }
-      try {
-        const res = await window.Tesseract.recognize(canvas, "eng", {
-          logger: () => {}
-        });
-        return String(res?.data?.text || "");
-      } catch (_) {
-        return "";
+      if (window.Tesseract && typeof window.Tesseract.recognize === "function") {
+        try {
+          const res = await window.Tesseract.recognize(canvas, "eng", {
+            logger: () => {}
+          });
+          return String(res?.data?.text || "");
+        } catch (_) {
+          return "";
+        }
       }
+      return "";
+    }
+
+    function mergeUniqueCandidates(existingList, incomingList) {
+      const seen = new Set(
+        (existingList || []).map((item) =>
+          `${normalizeUsername(item.username).toLowerCase()}|${normalizeSingleLineTitle(item.title).toLowerCase()}|${String(item.phash || "").toLowerCase()}`
+        )
+      );
+      const result = Array.isArray(existingList) ? existingList.slice() : [];
+      (incomingList || []).forEach((item) => {
+        const key = `${normalizeUsername(item.username).toLowerCase()}|${normalizeSingleLineTitle(item.title).toLowerCase()}|${String(item.phash || "").toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          result.push({
+            ...item,
+            title: normalizeSingleLineTitle(item.title) || item.title
+          });
+        }
+      });
+      return result;
     }
 
     async function scanSingleImageFile(file) {
@@ -472,53 +510,55 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
       const formOnchainVal = document.getElementById("onchainTimeInput")?.value?.trim() || "";
       const manualUser = normalizeUsername(document.getElementById("singleUsernameInput")?.value || "");
-      const manualTitle = normalizeSingleLineTitle(document.getElementById("singleTitleInput")?.value || "");
+      const manualTitle = normalizeSingleLineTitle(document.getElementById("singleTitleInput")?.value || "", eventCode);
 
-      setImporterStatus(`Sedang memproses pemindaian gambar tunggal (${file.name})...`, "busy");
-      const img = await loadImageElement(file);
-      const w = img.naturalWidth || img.width;
-      const h = img.naturalHeight || img.height;
+      setImporterStatus(`Sedang memproses penyimpanan & pemindaian gambar tunggal (${file.name})...`, "processing");
+      try {
+        const img = await loadImageElement(file);
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
 
-      const fullCanvas = document.createElement("canvas");
-      fullCanvas.width = Math.max(16, w);
-      fullCanvas.height = Math.max(16, h);
-      fullCanvas.getContext("2d").drawImage(img, 0, 0, fullCanvas.width, fullCanvas.height);
+        const fullCanvas = document.createElement("canvas");
+        fullCanvas.width = Math.max(16, w);
+        fullCanvas.height = Math.max(16, h);
+        fullCanvas.getContext("2d").drawImage(img, 0, 0, fullCanvas.width, fullCanvas.height);
 
-      const phash = computePerceptualHashFromCanvas(fullCanvas);
-      const mintedOnPibox = detectMintHeartBadgeInCanvas(fullCanvas);
+        const phash = computePerceptualHashFromCanvas(fullCanvas);
+        const dhash = computeDifferenceHashFromCanvas(fullCanvas);
 
-      const thumbCanvas = document.createElement("canvas");
-      thumbCanvas.width = 96;
-      thumbCanvas.height = 96;
-      thumbCanvas.getContext("2d").drawImage(fullCanvas, 0, 0, 96, 96);
-      const previewUrl = thumbCanvas.toDataURL("image/jpeg", 0.75);
+        const thumbCanvas = document.createElement("canvas");
+        thumbCanvas.width = 96;
+        thumbCanvas.height = 96;
+        thumbCanvas.getContext("2d").drawImage(fullCanvas, 0, 0, 96, 96);
+        const previewUrl = thumbCanvas.toDataURL("image/jpeg", 0.75);
 
-      const ocrText = await runOcrOnCanvas(fullCanvas);
-      const parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
+        const ocrText = await runOcrOnCanvas(fullCanvas);
+        const parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
 
-      const resolvedUser = manualUser || parsed.creator || "";
-      const resolvedTitle = manualTitle || parsed.title || "";
-      const resolvedTime = formOnchainVal || parsed.onchainTime || "-";
+        const resolvedUser = manualUser || parsed.creator || "";
+        const resolvedTitle = manualTitle || parsed.title || "";
+        const resolvedTime = formOnchainVal || parsed.onchainTime || "-";
 
-      extractedCandidates = [
-        {
-          id: `${Date.now()}_single_0`,
-          sourceFile: file.name,
-          username: resolvedUser,
-          title: resolvedTitle,
-          onchainTime: resolvedTime,
-          phash,
-          mintedOnPibox,
-          previewUrl
-        }
-      ];
+        extractedCandidates = [
+          {
+            id: `${Date.now()}_single_0`,
+            sourceFile: file.name,
+            username: resolvedUser,
+            title: resolvedTitle,
+            onchainTime: resolvedTime,
+            phash,
+            dhash,
+            previewUrl
+          }
+        ];
 
-      renderExtractedCandidates();
-      isProcessingScanner = false;
-      setImporterStatus(
-        `Pemindaian selesai (1 item). Periksa username/judul lalu klik Simpan Peserta ke Index.`,
-        "success"
-      );
+        renderExtractedCandidates();
+        setImporterStatus(
+          "Gambar tunggal dipindai (1 item). Periksa username/judul lalu klik Simpan Peserta ke Index."
+        );
+      } finally {
+        isProcessingScanner = false;
+      }
     }
 
     async function scanScreenshotsBatch(files) {
@@ -529,74 +569,79 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       const fileList = Array.from(files);
       const newItems = [];
 
-      for (let fIdx = 0; fIdx < fileList.length; fIdx++) {
-        const file = fileList[fIdx];
-        setImporterStatus(`Sedang memproses & memisahkan data SS ${fIdx + 1}/${fileList.length} (${file.name})...`, "busy");
-        const img = await loadImageElement(file);
-        const cards = detectCardRowsInScreenshot(img);
-
-        for (let cIdx = 0; cIdx < cards.length; cIdx++) {
-          const card = cards[cIdx];
-
-          const thumbCanvas = document.createElement("canvas");
-          thumbCanvas.width = Math.max(16, card.thumbRect.w);
-          thumbCanvas.height = Math.max(16, card.thumbRect.h);
-          const tCtx = thumbCanvas.getContext("2d");
-          tCtx.drawImage(
-            img,
-            card.thumbRect.x,
-            card.thumbRect.y,
-            card.thumbRect.w,
-            card.thumbRect.h,
-            0,
-            0,
-            thumbCanvas.width,
-            thumbCanvas.height
+      try {
+        for (let fIdx = 0; fIdx < fileList.length; fIdx++) {
+          const file = fileList[fIdx];
+          setImporterStatus(
+            `Sedang memproses SS ${fIdx + 1}/${fileList.length} (${file.name})...`,
+            "processing"
           );
+          const img = await loadImageElement(file);
+          const cards = detectCardRowsInScreenshot(img);
 
-          const phash = computePerceptualHashFromCanvas(thumbCanvas);
-          const mintedOnPibox = detectMintHeartBadgeInCanvas(thumbCanvas);
-          const previewDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
+          for (let cIdx = 0; cIdx < cards.length; cIdx++) {
+            const card = cards[cIdx];
 
-          const textCanvas = document.createElement("canvas");
-          textCanvas.width = Math.max(24, card.textRect.w * 2);
-          textCanvas.height = Math.max(24, card.textRect.h * 2);
-          const xCtx = textCanvas.getContext("2d");
-          xCtx.drawImage(
-            img,
-            card.textRect.x,
-            card.textRect.y,
-            card.textRect.w,
-            card.textRect.h,
-            0,
-            0,
-            textCanvas.width,
-            textCanvas.height
-          );
+            const thumbCanvas = document.createElement("canvas");
+            thumbCanvas.width = Math.max(16, card.thumbRect.w);
+            thumbCanvas.height = Math.max(16, card.thumbRect.h);
+            const tCtx = thumbCanvas.getContext("2d");
+            tCtx.drawImage(
+              img,
+              card.thumbRect.x,
+              card.thumbRect.y,
+              card.thumbRect.w,
+              card.thumbRect.h,
+              0,
+              0,
+              thumbCanvas.width,
+              thumbCanvas.height
+            );
 
-          const ocrText = await runOcrOnCanvas(textCanvas);
-          const parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
+            const phash = computePerceptualHashFromCanvas(thumbCanvas);
+            const dhash = computeDifferenceHashFromCanvas(thumbCanvas);
+            const previewDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
 
-          newItems.push({
-            id: `${Date.now()}_${fIdx}_${cIdx}`,
-            sourceFile: file.name,
-            username: parsed.creator,
-            title: parsed.title,
-            onchainTime: formOnchainVal || parsed.onchainTime || "-",
-            phash,
-            mintedOnPibox,
-            previewUrl: previewDataUrl
-          });
+            const textCanvas = document.createElement("canvas");
+            textCanvas.width = Math.max(24, card.textRect.w * 2);
+            textCanvas.height = Math.max(24, card.textRect.h * 2);
+            const xCtx = textCanvas.getContext("2d");
+            xCtx.drawImage(
+              img,
+              card.textRect.x,
+              card.textRect.y,
+              card.textRect.w,
+              card.textRect.h,
+              0,
+              0,
+              textCanvas.width,
+              textCanvas.height
+            );
+
+            const ocrText = await runOcrOnCanvas(textCanvas);
+            const parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
+
+            newItems.push({
+              id: `${Date.now()}_${fIdx}_${cIdx}`,
+              sourceFile: file.name,
+              username: parsed.creator,
+              title: parsed.title,
+              onchainTime: formOnchainVal || parsed.onchainTime || "-",
+              phash,
+              dhash,
+              previewUrl: previewDataUrl
+            });
+          }
         }
-      }
 
-      extractedCandidates = extractedCandidates.concat(newItems);
-      renderExtractedCandidates();
-      isProcessingScanner = false;
-      setImporterStatus(
-        `Pemindaian selesai: ${fileList.length} SS diproses menjadi ${newItems.length} data tunggal. Klik Simpan Peserta ke Index.`,
-        "success"
-      );
+        extractedCandidates = mergeUniqueCandidates(extractedCandidates, newItems);
+        renderExtractedCandidates();
+        setImporterStatus(
+          `Selesai memindai ${fileList.length} SS (${newItems.length} data tunggal terpisah). Periksa lalu klik Simpan Peserta ke Index.`
+        );
+      } finally {
+        isProcessingScanner = false;
+      }
     }
 
     function renderExtractedCandidates() {
@@ -617,10 +662,10 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
             <img src="${item.previewUrl}" alt="Thumb" class="w-11 h-11 rounded-lg object-cover border border-gray-700 shrink-0">
             <div class="flex-1 min-w-0 space-y-1">
               <div class="grid grid-cols-2 gap-1">
-                <input type="text" value="${escapeHtmlAttr(item.username)}" onchange="updateCandidateField(${idx}, 'username', this.value)" placeholder="username creator / na***or" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] font-mono text-emerald-300">
+                <input type="text" value="${escapeHtmlAttr(item.username)}" onchange="updateCandidateField(${idx}, 'username', this.value)" placeholder="username / @cr***or" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] font-mono text-emerald-300">
                 <input type="text" value="${escapeHtmlAttr(item.onchainTime || '-')}" onchange="updateCandidateField(${idx}, 'onchainTime', this.value)" placeholder="YYYY-MM-DD HH:mm:ss" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] font-mono text-amber-300">
               </div>
-              <input type="text" value="${escapeHtmlAttr(item.title)}" onchange="updateCandidateField(${idx}, 'title', this.value)" placeholder="Judul karya (1 baris) - Event" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] text-white">
+              <input type="text" value="${escapeHtmlAttr(normalizeSingleLineTitle(item.title) || item.title)}" onchange="updateCandidateField(${idx}, 'title', this.value)" placeholder="Judul karya 1 baris - Event" class="w-full bg-gray-950 border border-gray-800 rounded-lg px-2 py-1 text-[11px] text-white">
             </div>
             <button type="button" onclick="removeCandidateAt(${idx})" class="text-red-400 hover:text-red-300 text-xs font-bold px-2 py-1 cursor-pointer">&times;</button>
           </div>
@@ -653,6 +698,38 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       renderExtractedCandidates();
     }
 
+    function syncCreatorValidationReferences(records) {
+      try {
+        const raw = localStorage.getItem(CREATOR_REF_STORAGE_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        const mapByKey = new Map(
+          (Array.isArray(list) ? list : []).map((r) => [
+            `${String(r.username || "").toLowerCase()}|${String(r.event_code || "").toLowerCase()}|${String(r.title || "").toLowerCase()}`,
+            r
+          ])
+        );
+
+        records.forEach((rec) => {
+          const cleanUser = normalizeUsername(rec.username);
+          const cleanTitle = normalizeSingleLineTitle(rec.title, rec.event_code);
+          if (!cleanUser || !cleanTitle) return;
+          const key = `${cleanUser.toLowerCase()}|${String(rec.event_code || "").toLowerCase()}|${cleanTitle.toLowerCase()}`;
+          mapByKey.set(key, {
+            username: cleanUser,
+            creator_handle: `@${cleanUser}`,
+            is_masked: cleanUser.includes("*"),
+            title: cleanTitle,
+            event_code: rec.event_code || "PiDay2026",
+            phash: rec.phash || "",
+            dhash: rec.dhash || "",
+            updated_at: rec.updated_at || new Date().toISOString()
+          });
+        });
+
+        localStorage.setItem(CREATOR_REF_STORAGE_KEY, JSON.stringify(Array.from(mapByKey.values()).slice(-3000)));
+      } catch (_) {}
+    }
+
     function syncLocalIndexCache(records) {
       try {
         const existingRaw = localStorage.getItem(LOCAL_INDEX_CACHE_KEY);
@@ -660,6 +737,7 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         const merged = Array.isArray(existing) ? existing.concat(records) : records;
         localStorage.setItem(LOCAL_INDEX_CACHE_KEY, JSON.stringify(merged.slice(-2000)));
       } catch (_) {}
+      syncCreatorValidationReferences(records);
       try {
         if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
           window.EventVerifierCore.clearCache();
@@ -688,6 +766,51 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       return m && m[1] ? m[1] : "";
     }
 
+    function isConflictConstraintError(err) {
+      const code = String(err?.code || "");
+      const msg = String(err?.message || err?.details || "");
+      return (
+        code === "42P10" ||
+        /no unique or exclusion constraint matching the ON CONFLICT/i.test(msg)
+      );
+    }
+
+    async function upsertOrInsertBatch(batch) {
+      let { error } = await supabaseClient
+        .from(INDEX_TABLE_NAME)
+        .upsert(batch, { onConflict: "username,event_code,title" });
+
+      if (!error) return { ok: true, error: null };
+
+      if (isConflictConstraintError(error)) {
+        for (const row of batch) {
+          const { data: existingRows } = await supabaseClient
+            .from(INDEX_TABLE_NAME)
+            .select("id")
+            .eq("username", row.username)
+            .eq("event_code", row.event_code)
+            .eq("title", row.title)
+            .limit(1);
+
+          if (Array.isArray(existingRows) && existingRows.length > 0 && existingRows[0]?.id !== undefined) {
+            const { error: updErr } = await supabaseClient
+              .from(INDEX_TABLE_NAME)
+              .update(row)
+              .eq("id", existingRows[0].id);
+            if (updErr) return { ok: false, error: updErr };
+          } else {
+            const { error: insErr } = await supabaseClient
+              .from(INDEX_TABLE_NAME)
+              .insert([row]);
+            if (insErr) return { ok: false, error: insErr };
+          }
+        }
+        return { ok: true, error: null };
+      }
+
+      return { ok: false, error };
+    }
+
     async function persistIndexRecords(records) {
       if (!Array.isArray(records) || records.length === 0) {
         throw new Error("Tidak ada data valid untuk disimpan.");
@@ -700,42 +823,22 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
           let lastError = null;
           let savedChunk = false;
 
-          for (let attempt = 0; attempt < 8; attempt++) {
-            const { error } = await supabaseClient
-              .from(INDEX_TABLE_NAME)
-              .upsert(batch, { onConflict: "username,event_code,title" });
-
-            if (!error) {
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const res = await upsertOrInsertBatch(batch);
+            if (res.ok) {
               savedChunk = true;
               break;
             }
 
-            lastError = error;
-            const missingCol = extractMissingColumnFromError(error);
+            lastError = res.error;
+            const missingCol = extractMissingColumnFromError(lastError);
             if (missingCol) {
               unsupportedIndexColumns.add(missingCol);
               batch = batch.map(sanitizeRecordForSchema);
               continue;
             }
 
-            const { error: insertErr } = await supabaseClient
-              .from(INDEX_TABLE_NAME)
-              .insert(batch);
-
-            if (!insertErr) {
-              savedChunk = true;
-              break;
-            }
-
-            lastError = insertErr;
-            const missingColInsert = extractMissingColumnFromError(insertErr);
-            if (missingColInsert) {
-              unsupportedIndexColumns.add(missingColInsert);
-              batch = batch.map(sanitizeRecordForSchema);
-              continue;
-            }
-
-            if (/conflict|unique|duplicate/i.test(String(insertErr.message || ""))) {
+            if (/conflict|unique|duplicate/i.test(String(lastError?.message || ""))) {
               for (const row of batch) {
                 await supabaseClient
                   .from(INDEX_TABLE_NAME)
@@ -761,7 +864,10 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
     }
 
     async function saveSingleOrScannedEntries() {
-      if (isSavingIndex || isProcessingScanner) return;
+      if (isSavingIndex || isProcessingScanner) {
+        setImporterStatus("Sedang memproses penyimpanan data, mohon tunggu...", "processing");
+        return;
+      }
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
       const batchKey = document.getElementById("eventBatchSelect")?.value || "event_3";
       const defaultOnchain = normalizeOnchainTimeInput(document.getElementById("onchainTimeInput")?.value || "");
@@ -773,7 +879,7 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         for (let i = 0; i < extractedCandidates.length; i++) {
           const c = extractedCandidates[i];
           const u = normalizeUsername(c.username);
-          const t = normalizeSingleLineTitle(c.title);
+          const t = normalizeSingleLineTitle(c.title, eventCode);
           if (!u || !t) continue;
           const timeInfo = normalizeOnchainTimeInput(c.onchainTime || defaultOnchain.raw);
           recordsToSave.push({
@@ -786,18 +892,18 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
             onchain_time: timeInfo.raw,
             onchain_time_iso: timeInfo.iso,
             phash: c.phash || "",
-            minted_on_pibox: Boolean(c.mintedOnPibox),
+            dhash: c.dhash || "",
             image_url: c.previewUrl || null,
             updated_at: nowIso
           });
         }
       } else {
         const u = normalizeUsername(document.getElementById("singleUsernameInput")?.value || "");
-        const t = normalizeSingleLineTitle(document.getElementById("singleTitleInput")?.value || "");
+        const t = normalizeSingleLineTitle(document.getElementById("singleTitleInput")?.value || "", eventCode);
         const file = document.getElementById("singleImageInput")?.files?.[0];
         let phash = "";
+        let dhash = "";
         let previewUrl = null;
-        let mintedOnPibox = false;
         if (file) {
           const img = await loadImageElement(file);
           const c = document.createElement("canvas");
@@ -805,7 +911,7 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
           c.height = 64;
           c.getContext("2d").drawImage(img, 0, 0, 64, 64);
           phash = computePerceptualHashFromCanvas(c);
-          mintedOnPibox = detectMintHeartBadgeInCanvas(c);
+          dhash = computeDifferenceHashFromCanvas(c);
           previewUrl = c.toDataURL("image/jpeg", 0.72);
         }
         if (u && t) {
@@ -819,7 +925,7 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
             onchain_time: defaultOnchain.raw,
             onchain_time_iso: defaultOnchain.iso,
             phash,
-            minted_on_pibox: mintedOnPibox,
+            dhash,
             image_url: previewUrl,
             updated_at: nowIso
           });
@@ -827,12 +933,17 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       }
 
       if (!recordsToSave.length) {
-        setImporterStatus("Lengkapi username dan judul karya terlebih dahulu.", "error");
+        setImporterStatus("Lengkapi username (termasuk format @cr***or) dan judul karya terlebih dahulu.", "error");
         return;
       }
 
       isSavingIndex = true;
-      setImporterStatus(`Sedang menyimpan ${recordsToSave.length} data ke index... Mohon tunggu.`, "busy");
+      const saveBtn = document.getElementById("btnSaveSingleOrScanned");
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "⏳ Sedang Proses Penyimpanan...";
+      }
+      setImporterStatus(`Sedang memproses penyimpanan ${recordsToSave.length} data ke index...`, "processing");
 
       try {
         await persistIndexRecords(recordsToSave);
@@ -853,11 +964,18 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         setImporterStatus("Gagal menyimpan: " + (err?.message || "Unknown error"), "error");
       } finally {
         isSavingIndex = false;
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Simpan Peserta ke Index";
+        }
       }
     }
 
     async function importBulkLines() {
-      if (isSavingIndex) return;
+      if (isSavingIndex || isProcessingScanner) {
+        setImporterStatus("Sedang memproses penyimpanan data, mohon tunggu...", "processing");
+        return;
+      }
       const rawText = String(document.getElementById("bulkTextInput")?.value || "");
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
       const batchKey = document.getElementById("eventBatchSelect")?.value || "event_3";
@@ -870,7 +988,7 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       for (let i = 0; i < lines.length; i++) {
         const parts = lines[i].split("|").map((p) => p.trim());
         const u = normalizeUsername(parts[0] || "");
-        const t = normalizeSingleLineTitle(parts[1] || "");
+        const t = normalizeSingleLineTitle(parts[1] || "", eventCode);
         if (!u || !t) continue;
 
         let rawTime = parts[2] || fallbackTime.raw;
@@ -901,7 +1019,12 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
       }
 
       isSavingIndex = true;
-      setImporterStatus(`Sedang mengimpor ${records.length} baris ke index... Mohon tunggu.`, "busy");
+      const bulkBtn = document.getElementById("btnBulkImport");
+      if (bulkBtn) {
+        bulkBtn.disabled = true;
+        bulkBtn.textContent = "⏳ Sedang Proses Penyimpanan...";
+      }
+      setImporterStatus(`Sedang memproses penyimpanan ${records.length} baris ke index...`, "processing");
 
       try {
         await persistIndexRecords(records);
@@ -911,6 +1034,10 @@ suwanti77 | Karya Nusantara - Halloween | 2026-10-31 19:30:00</textarea>
         setImporterStatus("Gagal impor massal: " + (err?.message || "Unknown error"), "error");
       } finally {
         isSavingIndex = false;
+        if (bulkBtn) {
+          bulkBtn.disabled = false;
+          bulkBtn.textContent = "Impor Baris Massal";
+        }
       }
     }
 
