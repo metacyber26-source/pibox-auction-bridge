@@ -430,13 +430,12 @@ function resolveOnchainTimestamp(record, cachedFallback) {
     : "-";
 
   const normalizedOnchainTime = formatCertificateUtcTimestamp(mergedData.onchain_time);
-  const displayOnchainTime =
-    normalizedOnchainTime ||
-    (formattedTime !== "-" ? formattedTime : formatCertificateUtcTimestamp(new Date().toISOString()));
+  const displayOnchainTime = normalizedOnchainTime || "-";
 
   mergedData.onchain_time = displayOnchainTime;
 
   if (onchainElem) onchainElem.innerText = displayOnchainTime;
+
 
   if (closingElem) closingElem.innerText = formattedTime;
 
