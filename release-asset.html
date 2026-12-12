@@ -9,6 +9,14 @@
   <script src="https://sdk.minepi.com/pi-sdk.js"></script>
   <script src="event-verifier.js"></script>
   <style>
+    .preview-viewport-box {
+      width: 100%;
+      height: 352px;
+      min-height: 352px;
+      max-height: 352px;
+      box-sizing: border-box;
+    }
+
     .preview-bg-primary {
       background-color: #111827;
       background-image: url("277171.jpg");
@@ -134,8 +142,8 @@
               <button type="button" onclick="openZoomLightbox('primary')" class="px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-[10px] font-bold text-white cursor-pointer" title="Layar Penuh">🔍</button>
             </div>
           </div>
-          <!-- 2x Area Tinggi: h-88 (352px) -->
-          <div id="primaryZoomViewport" class="w-full h-88 overflow-hidden rounded-lg border border-gray-800 preview-bg-primary flex items-center justify-center relative select-none pan-viewport-grab">
+          <!-- 2x Area Tinggi: 352px (Identik dengan SS Tambahan) -->
+          <div id="primaryZoomViewport" class="preview-viewport-box overflow-hidden rounded-lg border border-gray-800 preview-bg-primary flex items-center justify-center relative select-none pan-viewport-grab">
             <img id="imagePreviewEl" src="277171.jpg" alt="Pratinjau SS Utama" draggable="false" class="w-full h-full object-contain pointer-events-none select-none will-change-transform">
             <div id="primaryViewportGuide" class="pointer-events-none absolute inset-2 border border-dashed border-yellow-400/45 rounded-md flex items-end justify-between p-2">
               <span class="text-[9px] font-mono bg-black/65 text-yellow-300 px-1.5 py-0.5 rounded">Geser &amp; Zoom Area Gambar</span>
@@ -172,8 +180,8 @@
               <button type="button" onclick="openZoomLightbox('extra')" class="px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-[10px] font-bold text-white cursor-pointer" title="Layar Penuh">🔍</button>
             </div>
           </div>
-          <!-- 2x Area Tinggi: h-88 (352px) -->
-          <div id="extraZoomViewport" class="w-full h-88 overflow-hidden rounded-lg border border-gray-800 preview-bg-extra flex items-center justify-center relative select-none pan-viewport-grab">
+          <!-- 2x Area Tinggi: 352px -->
+          <div id="extraZoomViewport" class="preview-viewport-box overflow-hidden rounded-lg border border-gray-800 preview-bg-extra flex items-center justify-center relative select-none pan-viewport-grab">
             <img id="extraImagePreviewEl" src="277188.jpg" alt="Pratinjau SS Tambahan" draggable="false" class="w-full h-full object-contain pointer-events-none select-none will-change-transform">
             <div id="extraViewportGuide" class="pointer-events-none absolute inset-2 border border-dashed border-emerald-400/45 rounded-md flex items-end justify-between p-2">
               <span class="text-[9px] font-mono bg-black/65 text-emerald-300 px-1.5 py-0.5 rounded">Tampilkan Judul &amp; Kreator</span>
@@ -413,6 +421,7 @@
     const DEFAULT_EXTRA_SAMPLE_URL = "277188.jpg";
     const TRANSPARENT_PIXEL_PLACEHOLDER =
       "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    const SHARED_PREVIEW_HEIGHT_PX = 352;
 
     const ADMIN_USERNAMES = [
       "Ful21",
@@ -470,6 +479,41 @@
     let resolvedEventMatchMeta = null;
     let statusBannerTimer = null;
     let highlightCleanupTimer = null;
+
+    function syncPreviewViewportDimensions() {
+      const primaryViewport = document.getElementById("primaryZoomViewport");
+      const extraViewport = document.getElementById("extraZoomViewport");
+      const primaryImg = document.getElementById("imagePreviewEl");
+      const extraImg = document.getElementById("extraImagePreviewEl");
+
+      const targetHeight = `${SHARED_PREVIEW_HEIGHT_PX}px`;
+
+      [primaryViewport, extraViewport].forEach((vp) => {
+        if (!vp) return;
+        vp.style.height = targetHeight;
+        vp.style.minHeight = targetHeight;
+        vp.style.maxHeight = targetHeight;
+      });
+
+      const resolvedWidth =
+        (extraViewport && extraViewport.clientWidth) ||
+        (primaryViewport && primaryViewport.clientWidth) ||
+        0;
+
+      if (resolvedWidth > 0) {
+        if (primaryViewport) primaryViewport.style.width = `${resolvedWidth}px`;
+        if (extraViewport) extraViewport.style.width = `${resolvedWidth}px`;
+      }
+
+      [primaryImg, extraImg].forEach((imgEl) => {
+        if (!imgEl) return;
+        imgEl.style.width = "100%";
+        imgEl.style.height = "100%";
+        imgEl.style.maxWidth = "100%";
+        imgEl.style.maxHeight = "100%";
+        imgEl.style.objectFit = "contain";
+      });
+    }
 
     function isSafeMediaUrl(rawVal) {
       const val = String(rawVal || "").trim();
@@ -548,6 +592,7 @@
       if (!isExtraUserUploaded) {
         applyPreviewBackground(document.getElementById("extraImagePreviewEl"), extraRef, extraRef);
       }
+      syncPreviewViewportDimensions();
     }
 
     function syncReferenceBackgroundButtonsState() {
@@ -768,10 +813,16 @@
         } else if (imgEl.getAttribute("src") !== TRANSPARENT_PIXEL_PLACEHOLDER) {
           imgEl.src = TRANSPARENT_PIXEL_PLACEHOLDER;
         }
+        syncPreviewViewportDimensions();
+      };
+
+      imgEl.onload = () => {
+        syncPreviewViewportDimensions();
       };
 
       imgEl.src = safeUrl || TRANSPARENT_PIXEL_PLACEHOLDER;
       imgEl.style.backgroundImage = "none";
+      syncPreviewViewportDimensions();
     }
 
     function clampPanCoordinates(target, nextX, nextY) {
@@ -795,6 +846,8 @@
     function renderPreviewTransform(target) {
       const state = previewTransformState[target];
       if (!state) return;
+
+      syncPreviewViewportDimensions();
 
       const imgId =
         target === "extra"
@@ -1024,7 +1077,7 @@
       try {
         const loadedImg = await decodeImageWithTimeout(srcUrl, 4500);
         const vpW = Math.max(240, viewportEl.clientWidth || 360);
-        const vpH = Math.max(240, viewportEl.clientHeight || 352);
+        const vpH = SHARED_PREVIEW_HEIGHT_PX;
         const outScale = 2;
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(vpW * outScale);
@@ -2158,14 +2211,12 @@
       const trimmed = String(rawVal || "").trim();
       if (!trimmed.startsWith("@")) return false;
       const body = trimmed.slice(1).trim();
-      // Mendukung karakter huruf, angka, titik, underscore, strip, serta karakter '*' untuk proteksi privasi kreator
       return /^[A-Za-z0-9._*-]{2,38}$/.test(body) && /[A-Za-z0-9*]/.test(body);
     }
 
     function isValidRealSellerUsername(rawVal) {
       const cleaned = normalizeUsername(rawVal);
       if (!cleaned) return false;
-      // Mendukung karakter '*' pada username penjual/kreator yang dimasking oleh PiBox
       return /^[A-Za-z0-9._*-]{2,40}$/.test(cleaned) && /[A-Za-z0-9*]/.test(cleaned);
     }
 
@@ -2846,7 +2897,6 @@
       releaseBtn.disabled = true;
       releaseBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed";
 
-      // Tombol Bayar 0.2 Pi tetap aktif diklik agar dapat menyorot/berkedip pada kolom yang belum lengkap/salah
       const canPay = Boolean(isFormValid && disclaimer);
       payBtn.disabled = false;
       payBtn.className = canPay
@@ -2874,6 +2924,7 @@
           restorePersistedPaymentState();
           evaluateAdminStatus();
           applyReferenceBackgroundsToPreviews();
+          syncPreviewViewportDimensions();
 
           const creatorInput = document.getElementById("assetCreatorHandleInput");
           const sellerInput = document.getElementById("realSellerUsernameInput");
@@ -2997,6 +3048,10 @@
       bindInteractivePanAndWheel("primaryZoomViewport", "primary");
       bindInteractivePanAndWheel("extraZoomViewport", "extra");
       bindInteractivePanAndWheel("zoomLightboxViewport", "lightbox");
+
+      window.addEventListener("resize", () => {
+        syncPreviewViewportDimensions();
+      });
 
       window.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") {
@@ -3240,6 +3295,7 @@
       if (isReleaseModuleBootstrapped) return;
       isReleaseModuleBootstrapped = true;
 
+      syncPreviewViewportDimensions();
       applyReferenceBackgroundsToPreviews();
       renderPreviewTransform("primary");
       renderPreviewTransform("extra");
