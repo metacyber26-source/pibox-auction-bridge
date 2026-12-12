@@ -24,6 +24,39 @@
       background-position: center;
       background-repeat: no-repeat;
     }
+
+    @keyframes fieldBlinkGlow {
+      0%, 100% {
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.15);
+        border-color: rgba(239, 68, 68, 0.95);
+        background-color: rgba(127, 29, 29, 0.28);
+      }
+      50% {
+        box-shadow: 0 0 0 4px rgba(250, 204, 21, 0.55), 0 0 22px rgba(239, 68, 68, 0.85);
+        border-color: rgba(250, 204, 21, 1);
+        background-color: rgba(185, 28, 28, 0.42);
+      }
+    }
+
+    .field-validation-blink {
+      animation: fieldBlinkGlow 0.65s ease-in-out infinite;
+      border-width: 1.5px !important;
+      border-color: #ef4444 !important;
+    }
+
+    .pan-viewport-grab {
+      cursor: grab;
+      touch-action: none;
+    }
+
+    .pan-viewport-grabbing {
+      cursor: grabbing;
+      touch-action: none;
+    }
+
+    .pan-viewport-locked {
+      cursor: default;
+    }
   </style>
 </head>
 <body class="bg-gray-950 text-gray-100 flex flex-col items-center justify-start min-h-screen p-3">
@@ -60,7 +93,7 @@
     <!-- 2. Ordered Asset Release Form -->
     <div class="space-y-3 text-xs">
       <!-- Pilih Kategori Lelang -->
-      <div>
+      <div id="fieldGroupCategory">
         <label for="assetCategoryInput" class="block font-semibold text-gray-300 mb-1">Pilih Kategori Lelang</label>
         <select id="assetCategoryInput" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-yellow-400 focus:outline-none focus:border-yellow-500 cursor-pointer">
           <option value="nft_art">🎨 Aset Digital &amp; NFT</option>
@@ -74,8 +107,8 @@
         </select>
       </div>
 
-      <!-- Foto / Screenshot Utama (Zoomable Preview) -->
-      <div class="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2">
+      <!-- Foto / Screenshot Utama (2x Viewport + Pan/Zoom + Lock OK) -->
+      <div id="fieldGroupPrimaryImage" class="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2 transition-all">
         <div class="flex items-center justify-between gap-2">
           <label for="imageFileInput" class="block font-semibold text-gray-200 text-[11px]">Foto / Screenshot Utama</label>
           <button id="primaryPreviewBadge" type="button" onclick="handleReferenceBackgroundButton('primary')" class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono transition" title="Background Referensi">
@@ -83,28 +116,37 @@
           </button>
         </div>
         <input type="file" id="imageFileInput" accept="image/*" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2 text-xs text-gray-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-yellow-500 file:text-gray-950 cursor-pointer">
-        <p class="text-[10px] text-amber-300/90">
-          Pastikan informasi pada SS utama presisi dan jelas karena diverifikasi langsung oleh sistem. Background pratinjau awal menggunakan gambar tengah; akan tergantikan saat Anda mengunggah SS utama.
+        <p class="text-[10px] text-amber-300/95 leading-relaxed">
+          Posisikan hanya pada area gambar utama saja. Silakan geser serta perbesar atau perkecil tampilan hingga fokus, lalu klik tombol <strong class="text-white">OK</strong> untuk mengunci posisi.
         </p>
 
         <div id="imagePreviewContainer" class="pt-1 space-y-1.5">
-          <div class="flex items-center justify-between gap-2 bg-gray-900/90 border border-gray-800 rounded-lg px-2 py-1">
-            <span class="text-[10px] text-gray-400 font-mono">Zoom: <strong id="primaryZoomLabel" class="text-yellow-300">100%</strong></span>
+          <div class="flex items-center justify-between gap-1.5 bg-gray-900/90 border border-gray-800 rounded-lg px-2 py-1.5 flex-wrap">
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] text-gray-400 font-mono">Zoom: <strong id="primaryZoomLabel" class="text-yellow-300">100%</strong></span>
+              <span id="primaryLockStatusLabel" class="text-[10px] px-1.5 py-0.5 rounded bg-gray-800 text-gray-300 font-mono">Bebas Geser</span>
+            </div>
             <div class="flex items-center gap-1">
-              <button type="button" onclick="adjustPreviewZoom('primary', -0.25)" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-gray-200 cursor-pointer">-</button>
-              <button type="button" onclick="resetPreviewZoom('primary')" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-yellow-300 cursor-pointer">1x</button>
-              <button type="button" onclick="adjustPreviewZoom('primary', 0.25)" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-gray-200 cursor-pointer">+</button>
-              <button type="button" onclick="openZoomLightbox('primary')" class="px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-[10px] font-bold text-white cursor-pointer">🔍 Zoom</button>
+              <button id="btnPrimaryZoomOut" type="button" onclick="adjustPreviewZoom('primary', -0.2)" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-gray-200 cursor-pointer" title="Perkecil">-</button>
+              <button id="btnPrimaryZoomReset" type="button" onclick="resetPreviewViewport('primary')" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-yellow-300 cursor-pointer" title="Reset Posisi & Skala">1x</button>
+              <button id="btnPrimaryZoomIn" type="button" onclick="adjustPreviewZoom('primary', 0.2)" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-gray-200 cursor-pointer" title="Perbesar">+</button>
+              <button id="btnPrimaryLockOk" type="button" onclick="togglePreviewPositionLock('primary')" class="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white cursor-pointer transition shadow">OK</button>
+              <button type="button" onclick="openZoomLightbox('primary')" class="px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-[10px] font-bold text-white cursor-pointer" title="Layar Penuh">🔍</button>
             </div>
           </div>
-          <div id="primaryZoomViewport" class="w-full h-44 overflow-auto rounded-lg border border-gray-800 preview-bg-primary flex items-center justify-center relative">
-            <img id="imagePreviewEl" src="277171.jpg" alt="Pratinjau SS Utama" class="w-full h-full object-cover transition-transform duration-150 select-none cursor-zoom-in" onclick="adjustPreviewZoom('primary', 0.25)">
+          <!-- 2x Area Tinggi: h-88 (352px) -->
+          <div id="primaryZoomViewport" class="w-full h-88 overflow-hidden rounded-lg border border-gray-800 preview-bg-primary flex items-center justify-center relative select-none pan-viewport-grab">
+            <img id="imagePreviewEl" src="277171.jpg" alt="Pratinjau SS Utama" draggable="false" class="w-full h-full object-contain pointer-events-none select-none will-change-transform">
+            <div id="primaryViewportGuide" class="pointer-events-none absolute inset-2 border border-dashed border-yellow-400/45 rounded-md flex items-end justify-between p-2">
+              <span class="text-[9px] font-mono bg-black/65 text-yellow-300 px-1.5 py-0.5 rounded">Geser &amp; Zoom Area Gambar</span>
+              <span id="primaryLockedBadgeOverlay" class="hidden text-[9px] font-mono bg-emerald-600/90 text-white px-1.5 py-0.5 rounded font-bold">🔒 Posisi Terkunci</span>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- Screenshot Tambahan (Zoomable Preview + On-chain Time Reference) -->
-      <div class="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2">
+      <!-- Screenshot Tambahan (2x Viewport + Pan/Zoom + Lock OK) -->
+      <div id="fieldGroupExtraImage" class="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2 transition-all">
         <div class="flex items-center justify-between gap-2">
           <label for="extraImageFileInput" class="block font-semibold text-gray-200 text-[11px]">Screenshot Tambahan (Bukti On-chain / Detail)</label>
           <button id="extraPreviewBadge" type="button" onclick="handleReferenceBackgroundButton('extra')" class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono transition" title="Background Referensi">
@@ -112,62 +154,71 @@
           </button>
         </div>
         <input type="file" id="extraImageFileInput" accept="image/*" class="w-full bg-gray-900 border border-gray-800 rounded-xl p-2 text-xs text-gray-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-emerald-500 file:text-gray-950 cursor-pointer">
-        <p class="text-[10px] text-amber-300/90">
-          Sertakan SS tambahan yang presisi (termasuk <span class="font-mono text-gray-200">On-chain Time</span> seperti contoh <span class="font-mono text-gray-200">2026-12-08 00:07:07</span>). Background pratinjau awal menggunakan gambar paling kanan dan tampil di sisi kanan sertifikat.
+        <p class="text-[10px] text-amber-300/95 leading-relaxed">
+          Pastikan bagian judul aset dan nama kreator terlihat jelas. Silakan geser serta perbesar atau perkecil tampilan hingga terbaca jelas, lalu klik tombol <strong class="text-white">OK</strong> untuk mengunci posisi.
         </p>
 
         <div id="extraImagePreviewContainer" class="pt-1 space-y-1.5">
-          <div class="flex items-center justify-between gap-2 bg-gray-900/90 border border-gray-800 rounded-lg px-2 py-1">
-            <span class="text-[10px] text-gray-400 font-mono">Zoom: <strong id="extraZoomLabel" class="text-emerald-300">100%</strong></span>
+          <div class="flex items-center justify-between gap-1.5 bg-gray-900/90 border border-gray-800 rounded-lg px-2 py-1.5 flex-wrap">
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] text-gray-400 font-mono">Zoom: <strong id="extraZoomLabel" class="text-emerald-300">100%</strong></span>
+              <span id="extraLockStatusLabel" class="text-[10px] px-1.5 py-0.5 rounded bg-gray-800 text-gray-300 font-mono">Bebas Geser</span>
+            </div>
             <div class="flex items-center gap-1">
-              <button type="button" onclick="adjustPreviewZoom('extra', -0.25)" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-gray-200 cursor-pointer">-</button>
-              <button type="button" onclick="resetPreviewZoom('extra')" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-emerald-300 cursor-pointer">1x</button>
-              <button type="button" onclick="adjustPreviewZoom('extra', 0.25)" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-gray-200 cursor-pointer">+</button>
-              <button type="button" onclick="openZoomLightbox('extra')" class="px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-[10px] font-bold text-white cursor-pointer">🔍 Zoom</button>
+              <button id="btnExtraZoomOut" type="button" onclick="adjustPreviewZoom('extra', -0.2)" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-gray-200 cursor-pointer" title="Perkecil">-</button>
+              <button id="btnExtraZoomReset" type="button" onclick="resetPreviewViewport('extra')" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-emerald-300 cursor-pointer" title="Reset Posisi & Skala">1x</button>
+              <button id="btnExtraZoomIn" type="button" onclick="adjustPreviewZoom('extra', 0.2)" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-[10px] font-bold text-gray-200 cursor-pointer" title="Perbesar">+</button>
+              <button id="btnExtraLockOk" type="button" onclick="togglePreviewPositionLock('extra')" class="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white cursor-pointer transition shadow">OK</button>
+              <button type="button" onclick="openZoomLightbox('extra')" class="px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-[10px] font-bold text-white cursor-pointer" title="Layar Penuh">🔍</button>
             </div>
           </div>
-          <div id="extraZoomViewport" class="w-full h-44 overflow-auto rounded-lg border border-gray-800 preview-bg-extra flex items-center justify-center relative">
-            <img id="extraImagePreviewEl" src="277188.jpg" alt="Pratinjau SS Tambahan" class="w-full h-full object-cover transition-transform duration-150 select-none cursor-zoom-in" onclick="adjustPreviewZoom('extra', 0.25)">
+          <!-- 2x Area Tinggi: h-88 (352px) -->
+          <div id="extraZoomViewport" class="w-full h-88 overflow-hidden rounded-lg border border-gray-800 preview-bg-extra flex items-center justify-center relative select-none pan-viewport-grab">
+            <img id="extraImagePreviewEl" src="277188.jpg" alt="Pratinjau SS Tambahan" draggable="false" class="w-full h-full object-contain pointer-events-none select-none will-change-transform">
+            <div id="extraViewportGuide" class="pointer-events-none absolute inset-2 border border-dashed border-emerald-400/45 rounded-md flex items-end justify-between p-2">
+              <span class="text-[9px] font-mono bg-black/65 text-emerald-300 px-1.5 py-0.5 rounded">Tampilkan Judul &amp; Kreator</span>
+              <span id="extraLockedBadgeOverlay" class="hidden text-[9px] font-mono bg-emerald-600/90 text-white px-1.5 py-0.5 rounded font-bold">🔒 Posisi Terkunci</span>
+            </div>
           </div>
         </div>
       </div>
 
       <!-- Creator (@...) -->
-      <div>
+      <div id="fieldGroupCreator">
         <label for="assetCreatorHandleInput" class="block font-semibold text-gray-300 mb-1">Creator (@...)</label>
-        <input type="text" id="assetCreatorHandleInput" maxlength="40" placeholder="@username_creator" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs font-mono text-emerald-300 focus:outline-none focus:border-yellow-500">
-        <p class="text-[10px] text-gray-400 mt-1">Format wajib diawali tanda <span class="font-mono text-gray-200">@</span> (contoh: <span class="font-mono text-gray-200">@namacreator</span>) agar cocok dengan data event.</p>
+        <input type="text" id="assetCreatorHandleInput" maxlength="40" placeholder="@username_creator atau @cr***or" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs font-mono text-emerald-300 focus:outline-none focus:border-yellow-500 transition-all">
+        <p class="text-[10px] text-gray-400 mt-1">Format wajib diawali tanda <span class="font-mono text-gray-200">@</span> (mendukung karakter masking privasi <span class="font-mono text-yellow-300">*</span>, contoh: <span class="font-mono text-gray-200">@namacreator</span> atau <span class="font-mono text-gray-200">@na***or</span>).</p>
       </div>
 
       <!-- Nama Aset / Barang / Jasa -->
-      <div>
+      <div id="fieldGroupTitle">
         <label for="assetTitleInput" class="block font-semibold text-gray-300 mb-1">Nama Aset / Barang / Jasa</label>
-        <input type="text" id="assetTitleInput" maxlength="80" placeholder="Contoh: Karya - PiDay2026 atau Pi2Day2026" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500">
+        <input type="text" id="assetTitleInput" maxlength="80" placeholder="Contoh: Karya - PiDay2026 atau Pi2Day2026" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 transition-all">
         <p class="text-[10px] text-amber-300/90 mt-1">Isi judul sesuai format event yang terdaftar (verifikasi sistem membaca pola judul &amp; label event seperti Halloween, PiDay2026, Pi2Day2026, atau event berikutnya).</p>
       </div>
 
       <!-- Deskripsi Singkat -->
-      <div>
+      <div id="fieldGroupDescription">
         <label for="assetDescriptionInput" class="block font-semibold text-gray-300 mb-1">Deskripsi Singkat</label>
-        <textarea id="assetDescriptionInput" rows="3" maxlength="500" placeholder="Tuliskan detail kondisi atau lokasi..." class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 resize-none"></textarea>
+        <textarea id="assetDescriptionInput" rows="3" maxlength="500" placeholder="Tuliskan detail kondisi atau lokasi..." class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 resize-none transition-all"></textarea>
       </div>
 
       <!-- Kode Ref / Hash -->
-      <div>
+      <div id="fieldGroupHash">
         <label for="assetHashInput" class="block font-semibold text-gray-300 mb-1">Kode Ref / Hash</label>
-        <input type="text" id="assetHashInput" maxlength="128" placeholder="Hash/Kode Unik atau '-' jika tidak ada" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs font-mono text-yellow-400 focus:outline-none focus:border-yellow-500">
+        <input type="text" id="assetHashInput" maxlength="128" placeholder="Hash/Kode Unik atau '-' jika tidak ada" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs font-mono text-yellow-400 focus:outline-none focus:border-yellow-500 transition-all">
         <p class="text-[10px] text-amber-300/90 mt-1">Wajib format valid (<span class="font-mono text-gray-200">-</span> atau karakter alfanumerik/hex/hash minimal 4 karakter tanpa spasi) karena divalidasi langsung oleh sistem.</p>
       </div>
 
       <!-- On-chain Time Manual -->
-      <div class="bg-gray-950/80 border border-gray-800 rounded-xl p-3 space-y-2">
+      <div id="fieldGroupOnchainTime" class="bg-gray-950/80 border border-gray-800 rounded-xl p-3 space-y-2 transition-all">
         <div class="flex items-center justify-between mb-1 gap-2">
           <label class="block font-semibold text-gray-300">On-chain Time Manual (Format: YYYY-MM-DD HH:mm:ss)</label>
           <button type="button" id="btnToggleDashOnchain" onclick="toggleDashOnchainTime()" class="text-[10px] px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-yellow-300 border border-gray-700 cursor-pointer transition">
             Isi '-' (Kosong)
           </button>
         </div>
-        <div id="onchainSegmentedGroup" class="w-full bg-gray-950 border border-gray-800 rounded-xl px-2.5 py-2 flex items-center justify-between gap-0.5 font-mono text-xs text-yellow-400 focus-within:border-yellow-500">
+        <div id="onchainSegmentedGroup" class="w-full bg-gray-950 border border-gray-800 rounded-xl px-2.5 py-2 flex items-center justify-between gap-0.5 font-mono text-xs text-yellow-400 focus-within:border-yellow-500 transition-all">
           <input type="text" id="onchainYearInput" inputmode="numeric" maxlength="4" placeholder="YYYY" aria-label="Tahun On-chain" class="w-11 bg-transparent text-center text-yellow-400 placeholder-gray-600 focus:outline-none">
           <span class="text-gray-500 select-none font-bold">-</span>
           <input type="text" id="onchainMonthInput" inputmode="numeric" maxlength="2" placeholder="MM" aria-label="Bulan On-chain" class="w-7 bg-transparent text-center text-yellow-400 placeholder-gray-600 focus:outline-none">
@@ -190,25 +241,25 @@
           <input type="text" id="creatorAdminInput" readonly placeholder="Mengikuti akun login utama..." class="w-full bg-gray-900 border border-gray-800 rounded-lg p-2 text-xs text-purple-400 font-mono">
         </div>
 
-        <div>
+        <div id="fieldGroupRealSeller">
           <label for="realSellerUsernameInput" class="block font-semibold text-yellow-400 mb-1 text-[11px]">Username Penjual Asli (Wajib):</label>
-          <input type="text" id="realSellerUsernameInput" placeholder="Contoh: namapenjual_asli" class="w-full bg-gray-900 border border-yellow-500/40 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-yellow-500">
+          <input type="text" id="realSellerUsernameInput" placeholder="Contoh: namapenjual_asli atau na***li" class="w-full bg-gray-900 border border-yellow-500/40 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-yellow-500 transition-all">
         </div>
 
-        <div>
+        <div id="fieldGroupWallet">
           <label for="piboxWalletInput" class="block font-semibold text-yellow-400 mb-1 text-[11px]">PiBox Wallet Penjual Asli (Wajib):</label>
-          <input type="text" id="piboxWalletInput" placeholder="Wallet Address" class="w-full bg-gray-900 border border-yellow-500/40 rounded-lg p-2 text-xs text-white font-mono focus:outline-none focus:border-yellow-500">
+          <input type="text" id="piboxWalletInput" placeholder="Wallet Address" class="w-full bg-gray-900 border border-yellow-500/40 rounded-lg p-2 text-xs text-white font-mono focus:outline-none focus:border-yellow-500 transition-all">
         </div>
       </div>
 
       <!-- Harga Awal Penawaran (Reserve Price in Pi) -->
-      <div>
+      <div id="fieldGroupReservePrice">
         <label for="reservePriceInput" class="block font-semibold text-gray-300 mb-1">Harga Awal Penawaran (Reserve Price in Pi)</label>
-        <input type="number" step="0.01" min="0.01" id="reservePriceInput" placeholder="Contoh: 150" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500">
+        <input type="number" step="0.01" min="0.01" id="reservePriceInput" placeholder="Contoh: 150" class="w-full bg-gray-950 border border-gray-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 transition-all">
       </div>
 
       <!-- Peringatan Hukum & Disclaimer -->
-      <div class="bg-red-950/30 border border-red-500/40 rounded-xl p-3 space-y-2 text-[10px] text-gray-300">
+      <div id="fieldGroupDisclaimer" class="bg-red-950/30 border border-red-500/40 rounded-xl p-3 space-y-2 text-[10px] text-gray-300 transition-all">
         <p class="font-bold text-red-400">⚖️ PERINGATAN HUKUM &amp; DISCLAIMER</p>
         <label class="flex items-start gap-2 cursor-pointer pt-1 border-t border-red-500/20">
           <input type="checkbox" id="legalDisclaimerCheckbox" class="mt-0.5 accent-yellow-500 cursor-pointer" onchange="checkReleaseFormCompletion()">
@@ -219,7 +270,7 @@
 
     <!-- 3. Action Buttons: Collateral Fee Info -> Release to Gallery -> Back -->
     <div class="flex flex-col gap-2 pt-2">
-      <button id="btnPayServerFee" type="button" onclick="payServerFeeAndProceed()" class="w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed" disabled>💳 Bayar 0.2 Pi (Biaya Server)</button>
+      <button id="btnPayServerFee" type="button" onclick="payServerFeeAndProceed()" class="w-full bg-gray-800 text-gray-400 text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer transition">💳 Bayar 0.2 Pi (Biaya Server)</button>
       <button id="btnReleaseGallery" type="button" onclick="releaseToGalleryOnly()" class="w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed" disabled>🚀 Rilis ke Galeri ("Pending")</button>
       <a href="index.html" onclick="navigateBackToGallery(event)" class="w-full bg-gray-900 hover:bg-gray-800 text-gray-300 text-center py-2 rounded-xl text-xs transition">Selesai / Kembali ke Galeri</a>
     </div>
@@ -240,8 +291,8 @@
           <button type="button" onclick="closeZoomLightbox()" class="px-2.5 py-1 rounded-lg bg-red-600/80 hover:bg-red-500 text-xs font-bold text-white cursor-pointer">&times;</button>
         </div>
       </div>
-      <div id="zoomLightboxViewport" class="w-full h-96 overflow-auto rounded-xl border border-gray-800 bg-gray-950 flex items-center justify-center">
-        <img id="zoomLightboxImage" src="" alt="Zoom Screenshot" class="w-full h-full object-cover transition-transform duration-150 select-none">
+      <div id="zoomLightboxViewport" class="w-full h-[32rem] overflow-hidden rounded-xl border border-gray-800 bg-gray-950 flex items-center justify-center relative select-none pan-viewport-grab">
+        <img id="zoomLightboxImage" src="" alt="Zoom Screenshot" draggable="false" class="w-full h-full object-contain pointer-events-none select-none will-change-transform">
       </div>
     </div>
   </div>
@@ -295,7 +346,7 @@
     </div>
   </div>
 
-  <!-- Pop-up Informasi Pemotongan Biaya Server dari Jaminan Penjual (Tanpa Pi SDK) -->
+  <!-- Pop-up Informasi Pemotongan Biaya Server dari Jaminan Penjual -->
   <div id="sellerCollateralFeeModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="collateralModalTitle">
     <div class="w-full max-w-sm bg-gray-900 border border-emerald-500/40 rounded-2xl p-5 space-y-4 shadow-2xl">
       <div class="flex items-start justify-between gap-3 border-b border-gray-800 pb-3">
@@ -399,9 +450,13 @@
       primary: DEFAULT_PRIMARY_SAMPLE_URL,
       extra: DEFAULT_EXTRA_SAMPLE_URL
     };
-    let primaryZoomScale = 1;
-    let extraZoomScale = 1;
-    let lightboxZoomScale = 1;
+
+    const previewTransformState = {
+      primary: { scale: 1, x: 0, y: 0, locked: false, dragging: false, startX: 0, startY: 0 },
+      extra: { scale: 1, x: 0, y: 0, locked: false, dragging: false, startX: 0, startY: 0 },
+      lightbox: { scale: 1, x: 0, y: 0, locked: false, dragging: false, startX: 0, startY: 0 }
+    };
+
     let backgroundGuardTimer = null;
     let sessionPollTimer = null;
     let authBroadcastChannel = null;
@@ -414,6 +469,7 @@
     let resolvedEventStampCode = "";
     let resolvedEventMatchMeta = null;
     let statusBannerTimer = null;
+    let highlightCleanupTimer = null;
 
     function isSafeMediaUrl(rawVal) {
       const val = String(rawVal || "").trim();
@@ -478,12 +534,12 @@
 
       const primaryViewport = document.getElementById("primaryZoomViewport");
       if (primaryViewport) {
-        primaryViewport.style.backgroundImage = `url("${escapeCssUrl(primaryRef)}")`;
+        primaryViewport.style.backgroundImage = isPrimaryUserUploaded ? "none" : `url("${escapeCssUrl(primaryRef)}")`;
       }
 
       const extraViewport = document.getElementById("extraZoomViewport");
       if (extraViewport) {
-        extraViewport.style.backgroundImage = `url("${escapeCssUrl(extraRef)}")`;
+        extraViewport.style.backgroundImage = isExtraUserUploaded ? "none" : `url("${escapeCssUrl(extraRef)}")`;
       }
 
       if (!isPrimaryUserUploaded) {
@@ -715,47 +771,290 @@
       };
 
       imgEl.src = safeUrl || TRANSPARENT_PIXEL_PLACEHOLDER;
-      if (isSafeMediaUrl(safeUrl)) {
-        imgEl.style.backgroundImage = `url("${escapeCssUrl(safeUrl)}")`;
-        imgEl.style.backgroundSize = "cover";
-        imgEl.style.backgroundPosition = "center";
-        imgEl.style.backgroundRepeat = "no-repeat";
-      }
+      imgEl.style.backgroundImage = "none";
     }
 
-    function applyZoomTransform(imgEl, scale) {
-      if (!imgEl) return;
-      const safeScale = Math.min(4, Math.max(1, Number(scale) || 1));
-      imgEl.style.transform = `scale(${safeScale})`;
-      imgEl.style.transformOrigin = "center center";
+    function clampPanCoordinates(target, nextX, nextY) {
+      const state = previewTransformState[target];
+      if (!state) return { x: 0, y: 0 };
+      const viewportId =
+        target === "extra"
+          ? "extraZoomViewport"
+          : target === "lightbox"
+            ? "zoomLightboxViewport"
+            : "primaryZoomViewport";
+      const viewportEl = document.getElementById(viewportId);
+      const maxX = viewportEl ? Math.max(180, viewportEl.clientWidth * 0.85 * state.scale) : 320;
+      const maxY = viewportEl ? Math.max(180, viewportEl.clientHeight * 0.85 * state.scale) : 320;
+      return {
+        x: Math.min(maxX, Math.max(-maxX, Number(nextX) || 0)),
+        y: Math.min(maxY, Math.max(-maxY, Number(nextY) || 0))
+      };
+    }
+
+    function renderPreviewTransform(target) {
+      const state = previewTransformState[target];
+      if (!state) return;
+
+      const imgId =
+        target === "extra"
+          ? "extraImagePreviewEl"
+          : target === "lightbox"
+            ? "zoomLightboxImage"
+            : "imagePreviewEl";
+      const imgEl = document.getElementById(imgId);
+      if (imgEl) {
+        imgEl.style.transform = `translate3d(${state.x}px, ${state.y}px, 0) scale(${state.scale})`;
+        imgEl.style.transformOrigin = "center center";
+      }
+
+      if (target === "lightbox") {
+        const subEl = document.getElementById("zoomModalSubtitle");
+        if (subEl) subEl.textContent = `Skala: ${Math.round(state.scale * 100)}%`;
+        return;
+      }
+
+      const zoomLabel = document.getElementById(target === "extra" ? "extraZoomLabel" : "primaryZoomLabel");
+      if (zoomLabel) {
+        zoomLabel.textContent = `${Math.round(state.scale * 100)}%`;
+      }
+
+      const lockStatusLabel = document.getElementById(
+        target === "extra" ? "extraLockStatusLabel" : "primaryLockStatusLabel"
+      );
+      const lockBtn = document.getElementById(
+        target === "extra" ? "btnExtraLockOk" : "btnPrimaryLockOk"
+      );
+      const lockedBadgeOverlay = document.getElementById(
+        target === "extra" ? "extraLockedBadgeOverlay" : "primaryLockedBadgeOverlay"
+      );
+      const viewportEl = document.getElementById(
+        target === "extra" ? "extraZoomViewport" : "primaryZoomViewport"
+      );
+      const zoomOutBtn = document.getElementById(
+        target === "extra" ? "btnExtraZoomOut" : "btnPrimaryZoomOut"
+      );
+      const zoomResetBtn = document.getElementById(
+        target === "extra" ? "btnExtraZoomReset" : "btnPrimaryZoomReset"
+      );
+      const zoomInBtn = document.getElementById(
+        target === "extra" ? "btnExtraZoomIn" : "btnPrimaryZoomIn"
+      );
+
+      if (lockStatusLabel) {
+        if (state.locked) {
+          lockStatusLabel.textContent = "Terkunci";
+          lockStatusLabel.className = "text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono font-bold";
+        } else {
+          lockStatusLabel.textContent = "Bebas Geser";
+          lockStatusLabel.className = "text-[10px] px-1.5 py-0.5 rounded bg-gray-800 text-gray-300 font-mono";
+        }
+      }
+
+      if (lockBtn) {
+        if (state.locked) {
+          lockBtn.textContent = "Ubah Posisi";
+          lockBtn.className = "px-2.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-[10px] font-bold text-gray-950 cursor-pointer transition shadow";
+        } else {
+          lockBtn.textContent = "OK";
+          lockBtn.className = "px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white cursor-pointer transition shadow";
+        }
+      }
+
+      if (lockedBadgeOverlay) {
+        if (state.locked) {
+          lockedBadgeOverlay.classList.remove("hidden");
+        } else {
+          lockedBadgeOverlay.classList.add("hidden");
+        }
+      }
+
+      if (viewportEl) {
+        viewportEl.classList.remove("pan-viewport-grab", "pan-viewport-grabbing", "pan-viewport-locked");
+        if (state.locked) {
+          viewportEl.classList.add("pan-viewport-locked");
+          viewportEl.style.borderColor = "rgba(16, 185, 129, 0.65)";
+        } else {
+          viewportEl.classList.add(state.dragging ? "pan-viewport-grabbing" : "pan-viewport-grab");
+          viewportEl.style.borderColor = "";
+        }
+      }
+
+      [zoomOutBtn, zoomResetBtn, zoomInBtn].forEach((btn) => {
+        if (!btn) return;
+        btn.disabled = state.locked;
+        btn.style.opacity = state.locked ? "0.45" : "1";
+        btn.style.cursor = state.locked ? "not-allowed" : "pointer";
+      });
     }
 
     function adjustPreviewZoom(target, delta) {
-      if (target === "extra") {
-        extraZoomScale = Math.min(4, Math.max(1, Number((extraZoomScale + delta).toFixed(2))));
-        applyZoomTransform(document.getElementById("extraImagePreviewEl"), extraZoomScale);
-        const label = document.getElementById("extraZoomLabel");
-        if (label) label.textContent = `${Math.round(extraZoomScale * 100)}%`;
+      const state = previewTransformState[target];
+      if (!state) return;
+      if (state.locked) {
+        showInlineStatusNotice(
+          `Posisi SS ${target === "extra" ? "tambahan" : "utama"} sedang terkunci. Klik "Ubah Posisi" terlebih dahulu untuk menyesuaikan zoom/geser.`,
+          "info",
+          4500
+        );
+        return;
+      }
+      state.scale = Math.min(4.5, Math.max(0.5, Number((state.scale + delta).toFixed(2))));
+      const clamped = clampPanCoordinates(target, state.x, state.y);
+      state.x = clamped.x;
+      state.y = clamped.y;
+      renderPreviewTransform(target);
+    }
+
+    function resetPreviewViewport(target) {
+      const state = previewTransformState[target];
+      if (!state) return;
+      if (state.locked) return;
+      state.scale = 1;
+      state.x = 0;
+      state.y = 0;
+      renderPreviewTransform(target);
+    }
+
+    function togglePreviewPositionLock(target) {
+      const state = previewTransformState[target];
+      if (!state) return;
+
+      const isUserUploaded = target === "extra" ? isExtraUserUploaded : isPrimaryUserUploaded;
+      if (!state.locked && !isUserUploaded) {
+        showInlineStatusNotice(
+          `Silakan unggah file SS ${target === "extra" ? "tambahan" : "utama"} terlebih dahulu sebelum mengunci posisi (OK).`,
+          "warning",
+          5000
+        );
+        return;
+      }
+
+      state.locked = !state.locked;
+      state.dragging = false;
+      renderPreviewTransform(target);
+
+      const groupId = target === "extra" ? "fieldGroupExtraImage" : "fieldGroupPrimaryImage";
+      const groupEl = document.getElementById(groupId);
+      if (groupEl) groupEl.classList.remove("field-validation-blink");
+
+      if (state.locked) {
+        showInlineStatusNotice(
+          `Posisi & fokus SS ${target === "extra" ? "tambahan" : "utama"} berhasil dikunci (OK).`,
+          "success",
+          3500
+        );
       } else {
-        primaryZoomScale = Math.min(4, Math.max(1, Number((primaryZoomScale + delta).toFixed(2))));
-        applyZoomTransform(document.getElementById("imagePreviewEl"), primaryZoomScale);
-        const label = document.getElementById("primaryZoomLabel");
-        if (label) label.textContent = `${Math.round(primaryZoomScale * 100)}%`;
+        showInlineStatusNotice(
+          `Kunci posisi SS ${target === "extra" ? "tambahan" : "utama"} dibuka. Silakan geser atau zoom kembali lalu klik OK.`,
+          "info",
+          3500
+        );
       }
     }
 
-    function resetPreviewZoom(target) {
-      if (target === "extra") {
-        extraZoomScale = 1;
-        applyZoomTransform(document.getElementById("extraImagePreviewEl"), 1);
-        const label = document.getElementById("extraZoomLabel");
-        if (label) label.textContent = "100%";
-      } else {
-        primaryZoomScale = 1;
-        applyZoomTransform(document.getElementById("imagePreviewEl"), 1);
-        const label = document.getElementById("primaryZoomLabel");
-        if (label) label.textContent = "100%";
+    function bindInteractivePanAndWheel(viewportId, target) {
+      const viewportEl = document.getElementById(viewportId);
+      if (!viewportEl || viewportEl.dataset.panBound === "1") return;
+      viewportEl.dataset.panBound = "1";
+
+      viewportEl.addEventListener("pointerdown", (ev) => {
+        const state = previewTransformState[target];
+        if (!state || state.locked) return;
+        state.dragging = true;
+        state.startX = ev.clientX - state.x;
+        state.startY = ev.clientY - state.y;
+        try {
+          viewportEl.setPointerCapture(ev.pointerId);
+        } catch (_) {}
+        renderPreviewTransform(target);
+      });
+
+      viewportEl.addEventListener("pointermove", (ev) => {
+        const state = previewTransformState[target];
+        if (!state || !state.dragging || state.locked) return;
+        const clamped = clampPanCoordinates(target, ev.clientX - state.startX, ev.clientY - state.startY);
+        state.x = clamped.x;
+        state.y = clamped.y;
+        renderPreviewTransform(target);
+      });
+
+      const endDrag = (ev) => {
+        const state = previewTransformState[target];
+        if (!state || !state.dragging) return;
+        state.dragging = false;
+        try {
+          viewportEl.releasePointerCapture(ev.pointerId);
+        } catch (_) {}
+        renderPreviewTransform(target);
+      };
+
+      viewportEl.addEventListener("pointerup", endDrag);
+      viewportEl.addEventListener("pointercancel", endDrag);
+
+      viewportEl.addEventListener(
+        "wheel",
+        (ev) => {
+          ev.preventDefault();
+          const delta = ev.deltaY < 0 ? 0.15 : -0.15;
+          adjustPreviewZoom(target, delta);
+        },
+        { passive: false }
+      );
+    }
+
+    async function renderFramedViewportSnapshot(target, fallbackUrl) {
+      const state = previewTransformState[target];
+      const imgEl = document.getElementById(target === "extra" ? "extraImagePreviewEl" : "imagePreviewEl");
+      const viewportEl = document.getElementById(target === "extra" ? "extraZoomViewport" : "primaryZoomViewport");
+
+      if (!imgEl || !viewportEl || !state) {
+        return fallbackUrl;
       }
+
+      const srcUrl = imgEl.getAttribute("src") || fallbackUrl;
+      if (!srcUrl || srcUrl === TRANSPARENT_PIXEL_PLACEHOLDER) {
+        return fallbackUrl;
+      }
+
+      if (state.scale === 1 && state.x === 0 && state.y === 0) {
+        return fallbackUrl;
+      }
+
+      try {
+        const loadedImg = await decodeImageWithTimeout(srcUrl, 4500);
+        const vpW = Math.max(240, viewportEl.clientWidth || 360);
+        const vpH = Math.max(240, viewportEl.clientHeight || 352);
+        const outScale = 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(vpW * outScale);
+        canvas.height = Math.round(vpH * outScale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return fallbackUrl;
+
+        ctx.fillStyle = "#111827";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        const natW = loadedImg.naturalWidth || loadedImg.width || vpW;
+        const natH = loadedImg.naturalHeight || loadedImg.height || vpH;
+        const fitRatio = Math.min(vpW / natW, vpH / natH);
+        const baseW = natW * fitRatio;
+        const baseH = natH * fitRatio;
+
+        ctx.save();
+        ctx.scale(outScale, outScale);
+        ctx.translate(vpW / 2 + state.x, vpH / 2 + state.y);
+        ctx.scale(state.scale, state.scale);
+        ctx.drawImage(loadedImg, -baseW / 2, -baseH / 2, baseW, baseH);
+        ctx.restore();
+
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
+        if (dataUrl && dataUrl.length > 64 && dataUrl.length <= MAX_IMAGE_DATA_LENGTH) {
+          return dataUrl;
+        }
+      } catch (_) {}
+
+      return fallbackUrl;
     }
 
     function openZoomLightbox(target) {
@@ -775,10 +1074,17 @@
           : "Pratinjau Presisi Foto / Screenshot Utama";
       }
       applyPreviewBackground(imgEl, srcVal, fallbackRef);
-      lightboxZoomScale = isExtra ? extraZoomScale : primaryZoomScale;
-      applyZoomTransform(imgEl, lightboxZoomScale);
-      const subEl = document.getElementById("zoomModalSubtitle");
-      if (subEl) subEl.textContent = `Skala: ${Math.round(lightboxZoomScale * 100)}%`;
+      const sourceState = previewTransformState[isExtra ? "extra" : "primary"];
+      previewTransformState.lightbox = {
+        scale: sourceState ? sourceState.scale : 1,
+        x: 0,
+        y: 0,
+        locked: false,
+        dragging: false,
+        startX: 0,
+        startY: 0
+      };
+      renderPreviewTransform("lightbox");
       modal.classList.remove("hidden");
     }
 
@@ -788,17 +1094,11 @@
     }
 
     function adjustLightboxZoom(delta) {
-      lightboxZoomScale = Math.min(4, Math.max(1, Number((lightboxZoomScale + delta).toFixed(2))));
-      applyZoomTransform(document.getElementById("zoomLightboxImage"), lightboxZoomScale);
-      const subEl = document.getElementById("zoomModalSubtitle");
-      if (subEl) subEl.textContent = `Skala: ${Math.round(lightboxZoomScale * 100)}%`;
+      adjustPreviewZoom("lightbox", delta);
     }
 
     function resetLightboxZoom() {
-      lightboxZoomScale = 1;
-      applyZoomTransform(document.getElementById("zoomLightboxImage"), 1);
-      const subEl = document.getElementById("zoomModalSubtitle");
-      if (subEl) subEl.textContent = "Skala: 100%";
+      resetPreviewViewport("lightbox");
     }
 
     function updatePreviewBadgeState(badgeId, isUserUploaded) {
@@ -810,6 +1110,58 @@
       } else {
         syncReferenceBackgroundButtonsState();
       }
+    }
+
+    function clearFieldHighlights() {
+      if (highlightCleanupTimer) {
+        clearTimeout(highlightCleanupTimer);
+        highlightCleanupTimer = null;
+      }
+      document.querySelectorAll(".field-validation-blink").forEach((el) => {
+        el.classList.remove("field-validation-blink");
+      });
+    }
+
+    function highlightInvalidFields(invalidItems = []) {
+      clearFieldHighlights();
+      if (!Array.isArray(invalidItems) || invalidItems.length === 0) return;
+
+      invalidItems.forEach((item) => {
+        const groupEl = item.groupId ? document.getElementById(item.groupId) : null;
+        const inputEl = item.inputId ? document.getElementById(item.inputId) : null;
+        if (groupEl) {
+          groupEl.classList.add("field-validation-blink");
+        } else if (inputEl) {
+          inputEl.classList.add("field-validation-blink");
+        }
+      });
+
+      const firstItem = invalidItems[0];
+      const firstScrollTarget =
+        (firstItem.groupId && document.getElementById(firstItem.groupId)) ||
+        (firstItem.inputId && document.getElementById(firstItem.inputId));
+
+      if (firstScrollTarget && typeof firstScrollTarget.scrollIntoView === "function") {
+        firstScrollTarget.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+
+      const firstFocusTarget = firstItem.focusId
+        ? document.getElementById(firstItem.focusId)
+        : firstItem.inputId
+          ? document.getElementById(firstItem.inputId)
+          : null;
+
+      if (firstFocusTarget && typeof firstFocusTarget.focus === "function") {
+        setTimeout(() => {
+          try {
+            firstFocusTarget.focus({ preventScroll: true });
+          } catch (_) {}
+        }, 280);
+      }
+
+      highlightCleanupTimer = setTimeout(() => {
+        clearFieldHighlights();
+      }, 9000);
     }
 
     function showInlineStatusNotice(message, tone = "info", durationMs = 10000) {
@@ -1431,6 +1783,126 @@
       );
     }
 
+    function collectReleaseValidationIssues() {
+      const issues = [];
+
+      const hasPrimary = hasAnyImageSourceReady();
+      if (!hasPrimary) {
+        issues.push({
+          groupId: "fieldGroupPrimaryImage",
+          inputId: "imageFileInput",
+          message: "Foto / Screenshot Utama wajib diunggah."
+        });
+      } else if (!previewTransformState.primary.locked) {
+        issues.push({
+          groupId: "fieldGroupPrimaryImage",
+          focusId: "btnPrimaryLockOk",
+          message: "Klik tombol OK pada SS Utama untuk mengunci posisi gambar."
+        });
+      }
+
+      if (isExtraUserUploaded && !previewTransformState.extra.locked) {
+        issues.push({
+          groupId: "fieldGroupExtraImage",
+          focusId: "btnExtraLockOk",
+          message: "Klik tombol OK pada SS Tambahan untuk mengunci posisi judul & kreator."
+        });
+      }
+
+      const category = document.getElementById("assetCategoryInput")?.value?.trim();
+      if (!category) {
+        issues.push({
+          groupId: "fieldGroupCategory",
+          inputId: "assetCategoryInput",
+          message: "Pilih kategori lelang terlebih dahulu."
+        });
+      }
+
+      const creatorHandle = document.getElementById("assetCreatorHandleInput")?.value?.trim();
+      if (!isValidCreatorHandle(creatorHandle)) {
+        issues.push({
+          groupId: "fieldGroupCreator",
+          inputId: "assetCreatorHandleInput",
+          message: "Creator wajib diawali '@' (contoh: @namacreator atau @na***or)."
+        });
+      }
+
+      const title = document.getElementById("assetTitleInput")?.value?.trim();
+      if (!title) {
+        issues.push({
+          groupId: "fieldGroupTitle",
+          inputId: "assetTitleInput",
+          message: "Nama Aset / Barang / Jasa wajib diisi."
+        });
+      }
+
+      const desc = document.getElementById("assetDescriptionInput")?.value?.trim();
+      if (!desc) {
+        issues.push({
+          groupId: "fieldGroupDescription",
+          inputId: "assetDescriptionInput",
+          message: "Deskripsi Singkat wajib diisi."
+        });
+      }
+
+      const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
+      if (!hashCheck.valid) {
+        issues.push({
+          groupId: "fieldGroupHash",
+          inputId: "assetHashInput",
+          message: hashCheck.reason || "Kode Ref / Hash tidak valid."
+        });
+      }
+
+      const onchainTimeCheck = syncOnchainTimeValidationUi();
+      if (!onchainTimeCheck.valid) {
+        issues.push({
+          groupId: "fieldGroupOnchainTime",
+          inputId: "onchainSegmentedGroup",
+          focusId: "onchainYearInput",
+          message: onchainTimeCheck.reason || "On-chain Time manual wajib diisi (YYYY-MM-DD HH:mm:ss atau '-')."
+        });
+      }
+
+      const realSeller = document.getElementById("realSellerUsernameInput")?.value?.trim();
+      if (!isValidRealSellerUsername(realSeller)) {
+        issues.push({
+          groupId: "fieldGroupRealSeller",
+          inputId: "realSellerUsernameInput",
+          message: "Username Penjual Asli wajib diisi dengan format valid (mendukung karakter '*')."
+        });
+      }
+
+      const wallet = document.getElementById("piboxWalletInput")?.value?.trim();
+      if (!wallet) {
+        issues.push({
+          groupId: "fieldGroupWallet",
+          inputId: "piboxWalletInput",
+          message: "PiBox Wallet Penjual Asli wajib diisi."
+        });
+      }
+
+      const price = parseFloat(document.getElementById("reservePriceInput")?.value);
+      if (Number.isNaN(price) || price <= 0) {
+        issues.push({
+          groupId: "fieldGroupReservePrice",
+          inputId: "reservePriceInput",
+          message: "Harga Awal Penawaran (Pi) wajib lebih besar dari 0."
+        });
+      }
+
+      const disclaimer = Boolean(document.getElementById("legalDisclaimerCheckbox")?.checked);
+      if (!disclaimer) {
+        issues.push({
+          groupId: "fieldGroupDisclaimer",
+          inputId: "legalDisclaimerCheckbox",
+          message: "Centang pernyataan hukum & disclaimer terlebih dahulu."
+        });
+      }
+
+      return issues;
+    }
+
     async function payServerFeeAndProceed() {
       if (!isAssetReleaseEnabled) {
         showInlineStatusNotice("Rilis aset sedang dinonaktifkan oleh admin.", "error");
@@ -1439,6 +1911,7 @@
       if (isSubmittingAsset) return;
 
       if (hasCompletedServerFee && verifiedPaymentId) {
+        clearFieldHighlights();
         checkReleaseFormCompletion();
         showInlineStatusNotice(
           "Biaya server 0.2 Pi dijadwalkan potong jaminan penjual. Tombol Rilis ke Galeri sudah aktif.",
@@ -1447,10 +1920,18 @@
         return;
       }
 
-      checkReleaseFormCompletion();
-      const payBtn = document.getElementById("btnPayServerFee");
-      if (payBtn && payBtn.disabled) return;
+      const issues = collectReleaseValidationIssues();
+      if (issues.length > 0) {
+        highlightInvalidFields(issues);
+        const summaryMsg =
+          issues.length === 1
+            ? `Periksa bagian yang menyala: ${issues[0].message}`
+            : `Terdapat ${issues.length} bagian yang belum lengkap atau salah (ditandai berkedip): ${issues[0].message}`;
+        showInlineStatusNotice(summaryMsg, "error", 10000);
+        return;
+      }
 
+      clearFieldHighlights();
       openCollateralFeeModal();
     }
 
@@ -1630,6 +2111,8 @@
         throw new Error("Data gambar tidak valid.");
       }
 
+      optimizedDataUrl = await renderFramedViewportSnapshot(slotName, optimizedDataUrl);
+
       try {
         const base64Part = optimizedDataUrl.split(",")[1];
         if (base64Part && supabaseClient?.storage) {
@@ -1639,7 +2122,7 @@
             bytes[i] = binaryStr.charCodeAt(i);
           }
           const blob = new Blob([bytes], { type: "image/jpeg" });
-          const safeSeller = (sellerSlug || "seller").replace(/[^a-z0-9_-]/gi, "_");
+          const safeSeller = (sellerSlug || "seller").replace(/[^a-z0-9_*-]/gi, "_");
           const safeSlot = slotName === "extra" ? "extra_ss" : "main_ss";
           const filePath = `releases/${safeSeller}/${safeSlot}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
 
@@ -1675,7 +2158,15 @@
       const trimmed = String(rawVal || "").trim();
       if (!trimmed.startsWith("@")) return false;
       const body = trimmed.slice(1).trim();
-      return /^[A-Za-z0-9._-]{2,38}$/.test(body);
+      // Mendukung karakter huruf, angka, titik, underscore, strip, serta karakter '*' untuk proteksi privasi kreator
+      return /^[A-Za-z0-9._*-]{2,38}$/.test(body) && /[A-Za-z0-9*]/.test(body);
+    }
+
+    function isValidRealSellerUsername(rawVal) {
+      const cleaned = normalizeUsername(rawVal);
+      if (!cleaned) return false;
+      // Mendukung karakter '*' pada username penjual/kreator yang dimasking oleh PiBox
+      return /^[A-Za-z0-9._*-]{2,40}$/.test(cleaned) && /[A-Za-z0-9*]/.test(cleaned);
     }
 
     function validateAssetHashFormat(rawHash) {
@@ -1996,7 +2487,7 @@
         !onchainTimeCheck.valid ||
         Number.isNaN(reservePrice) ||
         reservePrice <= 0 ||
-        !sellerRaw ||
+        !isValidRealSellerUsername(sellerRaw) ||
         !piboxWallet ||
         !disclaimer
       ) {
@@ -2015,6 +2506,7 @@
       return {
         category,
         creator_handle: normalizedCreatorHandle,
+        creator_masked: normalizedCreatorHandle.includes("*"),
         title,
         description,
         hash: hashCheck.value,
@@ -2025,6 +2517,18 @@
         seller: normalizedSeller,
         creator_account: creator,
         pibox_wallet: piboxWallet,
+        primary_framing: {
+          scale: previewTransformState.primary.scale,
+          x: previewTransformState.primary.x,
+          y: previewTransformState.primary.y,
+          locked: previewTransformState.primary.locked
+        },
+        extra_framing: {
+          scale: previewTransformState.extra.scale,
+          x: previewTransformState.extra.x,
+          y: previewTransformState.extra.y,
+          locked: previewTransformState.extra.locked
+        },
         is_event: Boolean(stampCode),
         event_badge: stampCode || null,
         event_stamp_code: stampCode || null,
@@ -2124,29 +2628,19 @@
         return;
       }
 
-      const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
-      if (!isValidCreatorHandle(creatorHandleRaw)) {
-        showInlineStatusNotice("Format Creator harus diawali '@' (contoh: @namacreator).", "warning");
-        document.getElementById("assetCreatorHandleInput")?.focus();
-        return;
-      }
-
-      const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
-      if (!hashCheck.valid) {
-        showInlineStatusNotice(hashCheck.reason || "Format Kode Ref / Hash tidak valid.", "warning");
-        document.getElementById("assetHashInput")?.focus();
-        return;
-      }
-
-      const onchainTimeCheck = syncOnchainTimeValidationUi();
-      if (!onchainTimeCheck.valid) {
+      const issues = collectReleaseValidationIssues();
+      if (issues.length > 0) {
+        highlightInvalidFields(issues);
         showInlineStatusNotice(
-          onchainTimeCheck.reason || "Format On-chain Time manual wajib YYYY-MM-DD HH:mm:ss atau '-'.",
-          "warning"
+          `Periksa bagian yang menyala: ${issues[0].message}`,
+          "error"
         );
-        document.getElementById("onchainYearInput")?.focus();
         return;
       }
+
+      const creatorHandleRaw = document.getElementById("assetCreatorHandleInput")?.value?.trim() || "";
+      const hashCheck = validateAssetHashFormat(document.getElementById("assetHashInput")?.value || "");
+      const onchainTimeCheck = syncOnchainTimeValidationUi();
 
       const titleVal = document.getElementById("assetTitleInput")?.value?.trim() || "";
       const descVal = document.getElementById("assetDescriptionInput")?.value?.trim() || "";
@@ -2195,7 +2689,7 @@
         if (mainImageFile) {
           mediaUrl = await uploadAssetMediaWithResilience(mainImageFile, draft.seller, "primary");
         } else if (cachedOptimizedImagePayload) {
-          mediaUrl = cachedOptimizedImagePayload;
+          mediaUrl = await renderFramedViewportSnapshot("primary", cachedOptimizedImagePayload);
         } else if (fallbackDraftImage) {
           mediaUrl = fallbackDraftImage;
         }
@@ -2208,7 +2702,7 @@
         if (extraImageFile) {
           extraMediaUrl = await uploadAssetMediaWithResilience(extraImageFile, draft.seller, "extra");
         } else if (cachedExtraImagePayload) {
-          extraMediaUrl = cachedExtraImagePayload;
+          extraMediaUrl = await renderFramedViewportSnapshot("extra", cachedExtraImagePayload);
         } else if (cachedDraft?.draftPayload?.extra_image_url) {
           extraMediaUrl = String(cachedDraft.draftPayload.extra_image_url).trim();
         }
@@ -2235,8 +2729,6 @@
             localStorage.setItem(`pibox_cert_asset_${String(fullPayload.id)}`, JSON.stringify(certDraftPayload));
           }
         } catch (_) {}
-
-          
 
         const insertResult = await insertAuctionWithAutoRecovery(fullPayload, mediaUrl);
         if (!insertResult.ok) {
@@ -2307,15 +2799,20 @@
       const releaseBtn = document.getElementById("btnReleaseGallery");
       if (!payBtn || !releaseBtn) return;
 
+      const isPrimaryLocked = !hasImage || Boolean(previewTransformState.primary.locked);
+      const isExtraLocked = !isExtraUserUploaded || Boolean(previewTransformState.extra.locked);
+
       const isFormValid = Boolean(
         hasImage &&
+        isPrimaryLocked &&
+        isExtraLocked &&
         category &&
         isValidCreatorHandle(creatorHandle) &&
         title &&
         desc &&
         hashCheck.valid &&
         onchainTimeCheck.valid &&
-        realSeller &&
+        isValidRealSellerUsername(realSeller) &&
         wallet &&
         !Number.isNaN(price) &&
         price > 0
@@ -2349,22 +2846,12 @@
       releaseBtn.disabled = true;
       releaseBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed";
 
-      if (!isFormValid && disclaimer && document.activeElement && document.activeElement.id === "legalDisclaimerCheckbox") {
-        showInlineStatusNotice(
-          "Lengkapi seluruh data aset (termasuk SS utama & On-chain Time) terlebih dahulu sebelum mencentang pernyataan hukum.",
-          "warning"
-        );
-        document.getElementById("legalDisclaimerCheckbox").checked = false;
-        payBtn.disabled = true;
-        payBtn.className = "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed";
-        return;
-      }
-
+      // Tombol Bayar 0.2 Pi tetap aktif diklik agar dapat menyorot/berkedip pada kolom yang belum lengkap/salah
       const canPay = Boolean(isFormValid && disclaimer);
-      payBtn.disabled = !canPay;
+      payBtn.disabled = false;
       payBtn.className = canPay
         ? "w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer transition shadow-lg"
-        : "w-full bg-gray-800 text-gray-500 text-xs font-bold py-2.5 px-4 rounded-xl cursor-not-allowed";
+        : "w-full bg-amber-600/80 hover:bg-amber-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer transition";
       payBtn.textContent = `💳 Bayar ${SERVER_FEE_AMOUNT} Pi (Biaya Server)`;
     }
 
@@ -2444,6 +2931,10 @@
         clearTimeout(statusBannerTimer);
         statusBannerTimer = null;
       }
+      if (highlightCleanupTimer) {
+        clearTimeout(highlightCleanupTimer);
+        highlightCleanupTimer = null;
+      }
       if (authBroadcastChannel) {
         try { authBroadcastChannel.close(); } catch (_) {}
         authBroadcastChannel = null;
@@ -2503,6 +2994,10 @@
       if (window.__releaseModuleListenersBound) return;
       window.__releaseModuleListenersBound = true;
 
+      bindInteractivePanAndWheel("primaryZoomViewport", "primary");
+      bindInteractivePanAndWheel("extraZoomViewport", "extra");
+      bindInteractivePanAndWheel("zoomLightboxViewport", "lightbox");
+
       window.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") {
           const refBgModal = document.getElementById("adminRefBackgroundModal");
@@ -2546,12 +3041,21 @@
         const el = document.getElementById(id);
         if (!el) return;
         el.addEventListener("input", () => {
+          el.classList.remove("field-validation-blink");
+          el.closest("[id^='fieldGroup']")?.classList.remove("field-validation-blink");
+
           if (id === "imageFileInput") {
             const file = el.files && el.files[0];
             const previewImg = document.getElementById("imagePreviewEl");
             const fallbackRef = getReferenceBackgroundForSlot("primary");
+            previewTransformState.primary = { scale: 1, x: 0, y: 0, locked: false, dragging: false, startX: 0, startY: 0 };
+            renderPreviewTransform("primary");
+
             if (file && previewImg) {
               isPrimaryUserUploaded = true;
+              const primaryViewport = document.getElementById("primaryZoomViewport");
+              if (primaryViewport) primaryViewport.style.backgroundImage = "none";
+
               const reader = new FileReader();
               reader.onload = (ev) => {
                 const uploadedUrl = String(ev.target?.result || fallbackRef);
@@ -2567,15 +3071,21 @@
               isPrimaryUserUploaded = false;
               cachedOptimizedImagePayload = "";
               cachedImageFileSignature = "";
-              applyPreviewBackground(previewImg, fallbackRef, fallbackRef);
+              applyReferenceBackgroundsToPreviews();
               updatePreviewBadgeState("primaryPreviewBadge", false);
             }
           } else if (id === "extraImageFileInput") {
             const file = el.files && el.files[0];
             const extraImg = document.getElementById("extraImagePreviewEl");
             const fallbackExtraRef = getReferenceBackgroundForSlot("extra");
+            previewTransformState.extra = { scale: 1, x: 0, y: 0, locked: false, dragging: false, startX: 0, startY: 0 };
+            renderPreviewTransform("extra");
+
             if (file && extraImg) {
               isExtraUserUploaded = true;
+              const extraViewport = document.getElementById("extraZoomViewport");
+              if (extraViewport) extraViewport.style.backgroundImage = "none";
+
               const reader = new FileReader();
               reader.onload = (ev) => {
                 const uploadedExtraUrl = String(ev.target?.result || fallbackExtraRef);
@@ -2588,7 +3098,7 @@
               isExtraUserUploaded = false;
               cachedExtraImagePayload = "";
               cachedExtraImageSignature = "";
-              applyPreviewBackground(extraImg, fallbackExtraRef, fallbackExtraRef);
+              applyReferenceBackgroundsToPreviews();
               updatePreviewBadgeState("extraPreviewBadge", false);
             }
           } else if (id === "assetTitleInput" || id === "assetDescriptionInput" || id === "assetCreatorHandleInput") {
@@ -2600,6 +3110,8 @@
         });
 
         el.addEventListener("change", () => {
+          el.classList.remove("field-validation-blink");
+          el.closest("[id^='fieldGroup']")?.classList.remove("field-validation-blink");
           checkReleaseFormCompletion();
         });
       });
@@ -2617,6 +3129,7 @@
         const inputEl = document.getElementById(cfg.id);
         if (!inputEl) return;
         inputEl.addEventListener("input", () => {
+          document.getElementById("fieldGroupOnchainTime")?.classList.remove("field-validation-blink");
           if (inputEl.value.trim() !== "-") {
             inputEl.value = inputEl.value.replace(/\D/g, "").slice(0, cfg.max);
             if (inputEl.value.length === cfg.max && cfg.next) {
@@ -2728,6 +3241,8 @@
       isReleaseModuleBootstrapped = true;
 
       applyReferenceBackgroundsToPreviews();
+      renderPreviewTransform("primary");
+      renderPreviewTransform("extra");
       bindRuntimeListenersOnce();
       startBackgroundIntegrityDaemon();
       restorePersistedPaymentState();
