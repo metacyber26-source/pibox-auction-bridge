@@ -192,27 +192,21 @@ function applyCertificatePreviewBackground(imgEl, targetUrl, fallbackUrl) {
   const primaryUrl = String(targetUrl || "").trim() || fallbackUrl;
   const safeFallback = String(fallbackUrl || "").trim();
 
+  imgEl.style.backgroundImage = "none";
+  imgEl.style.backgroundColor = "#ffffff";
+
   imgEl.onerror = () => {
     if (safeFallback && imgEl.getAttribute("src") !== safeFallback) {
       imgEl.src = safeFallback;
-    }
-    if (safeFallback) {
-      imgEl.style.backgroundImage = `url("${safeFallback.replace(/"/g, '\\"')}")`;
-      imgEl.style.backgroundSize = "cover";
-      imgEl.style.backgroundPosition = "center";
-      imgEl.style.backgroundRepeat = "no-repeat";
     }
   };
 
   if (imgEl.getAttribute("src") !== primaryUrl) {
     imgEl.src = primaryUrl;
   }
-  imgEl.style.backgroundImage = `url("${primaryUrl.replace(/"/g, '\\"')}")`;
-  imgEl.style.backgroundSize = "cover";
-  imgEl.style.backgroundPosition = "center";
-  imgEl.style.backgroundRepeat = "no-repeat";
   imgEl.style.display = "block";
 }
+
 
 function updateCertificateUI(data) {
   const record = extractAuctionRecordFromPayload(data);
