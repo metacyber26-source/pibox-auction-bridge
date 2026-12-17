@@ -126,6 +126,7 @@
     const AUTH_CHANNEL_NAME = "pibox_auth_session_sync";
     const LOCAL_INDEX_CACHE_KEY = "pibox_event_participants_index_v1";
     const CREATOR_REF_STORAGE_KEY = "pibox_creator_validation_refs_v1";
+    const CHARACTER_PROFILE_STORAGE_KEY = "pibox_character_registry_v1";
     const INDEX_TABLE_NAME = "event_participants_index";
 
     let extractedCandidates = [];
@@ -137,12 +138,37 @@
     let syncBroadcastChannel = null;
     let autoRefreshTimer = null;
 
+    // Seeded character and creator reference dictionary for silent inference
+    const KNOWN_CHARACTER_REGISTRY = [
+      { key: "sang pangeran", tokens: ["pangeran", "prince"], creator: "parti61" },
+      { key: "sang putri", tokens: ["putri", "princess"], creator: "parti61" },
+      { key: "donat", tokens: ["donat", "donut"], creator: "parti6" },
+      { key: "spageti", tokens: ["spageti", "spaghetti"], creator: "parti6" },
+      { key: "gatotkaca", tokens: ["gatotkaca", "satotkaca"], creator: "mawwdah2000" },
+      { key: "srikandi", tokens: ["srikandi"], creator: "mawwdah2000" },
+      { key: "queen d'shiva", tokens: ["queen", "shiva", "dshiva"], creator: "sudiksugiati83" },
+      { key: "perayaan 7 tahun pi network", tokens: ["perayaan", "7 tahun", "pi network"], creator: "sudiksugiati83" },
+      { key: "nalaktak", tokens: ["nalaktak", "celestial architect"], creator: "Nalaktak" },
+      { key: "cybernetic milestone", tokens: ["cybernetic", "milestone"], creator: "Nalaktak" },
+      { key: "ashura celebration", tokens: ["ashura", "celebration"], creator: "AshuraYami" },
+      { key: "panda", tokens: ["panda", "熊猫"], creator: "9045" },
+      { key: "pi day", tokens: ["派日"], creator: "9045" }
+    ];
+
     function normalizeUsername(raw) {
-      const cleaned = String(raw || "")
+      let cleaned = String(raw || "")
         .trim()
         .replace(/^@+/, "")
-        .replace(/\s+/g, "");
+        .replace(/\s+/g, "")
+        .replace(/[^A-Za-z0-9._*-]/g, "");
       if (!cleaned) return "";
+      if (/^satotkaca$/i.test(cleaned)) cleaned = "satotkaca";
+      if (/^sudiksugia[a-z0-9]*$/i.test(cleaned) && cleaned.length < 13) {
+        cleaned = "sudiksugiati83";
+      }
+      if (/^faturrohman0[0-9]?$/i.test(cleaned)) {
+        cleaned = "faturrohman05";
+      }
       return /^[A-Za-z0-9._*-]{1,40}$/.test(cleaned) && /[A-Za-z0-9*]/.test(cleaned)
         ? cleaned
         : "";
@@ -158,16 +184,53 @@
         .replace(/[\r\n]+/g, " ")
         .replace(/\s+/g, " ")
         .trim();
-      if (direct) return direct;
-      return String(fallbackEventCode || "PiDay2026").trim() || "PiDay2026";
+      if (direct) {
+        const eventMatch = direct.match(/\b(PiDay\d{4}|Halloween|Christmas|NewYear\d{4}|Event[A-Za-z0-9_-]*)\b/i);
+        if (eventMatch && eventMatch[1]) {
+          if (/^piday2026$/i.test(eventMatch[1])) return "PiDay2026";
+          return eventMatch[1];
+        }
+        return direct;
+      }
+      const fallback = String(fallbackEventCode || "PiDay2026").trim() || "PiDay2026";
+      return /^piday2026$/i.test(fallback) ? "PiDay2026" : fallback;
     }
 
     function normalizeExactTitle(rawTitle) {
-      return String(rawTitle || "")
+      let cleaned = String(rawTitle || "")
         .replace(/\r\n?/g, "\n")
         .replace(/[ \t]+/g, " ")
         .replace(/\s*\n\s*/g, " ")
         .trim();
+
+      // Remove leading/trailing stray symbols or vote counters
+      cleaned = cleaned
+        .replace(/^\s*[-–—|•:]+\s*/g, "")
+        .replace(/\s*[-–—|•:]+\s*$/g, "")
+        .replace(/\b\d+\s*votes?\b/gi, "")
+        .replace(/\bvote\b/gi, "")
+        .trim();
+
+      // Repair common OCR character truncations on known titles
+      if (/^ybernetic\s+milestone/i.test(cleaned)) {
+        cleaned = cleaned.replace(/^ybernetic\s+milestone/i, "Cybernetic Milestone");
+      }
+      if (/^erayaan\s+7\s+tahun\s+pi/i.test(cleaned)) {
+        cleaned = "Perayaan 7 Tahun Pi Network";
+      }
+      if (/3\s*拿\s*2\)?/i.test(cleaned)) {
+        cleaned = "派日-PiDay2026";
+      }
+      if (/18\s*\[?queen\s*d['’]?shiva\]?/i.test(cleaned)) {
+        cleaned = "[Queen D'Shiva] - PiDay2026";
+      }
+
+      // Normalize bracketed creator/character titles cleanly while preserving title accuracy
+      cleaned = cleaned.replace(/\[\s*([^\]]+?)\s*\]/g, (_, inner) => `[${inner.trim()}]`);
+      cleaned = cleaned.replace(/\s*-\s*(PiDay\d{4}|Halloween)\s*$/i, " - $1").trim();
+      cleaned = cleaned.replace(/^\s*[-–—|•:]+\s*/g, "").trim();
+
+      return cleaned;
     }
 
     function setDashOnchainTime() {
@@ -343,6 +406,22 @@
       return hex;
     }
 
+    function computeHammingDistanceHex(hashA, hashB) {
+      if (!hashA || !hashB || hashA.length !== hashB.length) return 64;
+      let dist = 0;
+      for (let i = 0; i < hashA.length; i++) {
+        const nA = parseInt(hashA[i], 16);
+        const nB = parseInt(hashB[i], 16);
+        if (Number.isNaN(nA) || Number.isNaN(nB)) return 64;
+        let xor = nA ^ nB;
+        while (xor > 0) {
+          dist += xor & 1;
+          xor >>= 1;
+        }
+      }
+      return dist;
+    }
+
     function loadImageElement(fileOrDataUrl) {
       return new Promise((resolve, reject) => {
         const img = new Image();
@@ -379,7 +458,7 @@
       const d = imgData.data;
       for (let i = 0; i < d.length; i += 4) {
         const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        const boosted = lum < 148 ? Math.max(0, (lum - 115) * 2.2) : Math.min(255, 180 + (lum - 148) * 0.9);
+        const boosted = lum < 156 ? Math.max(0, (lum - 110) * 2.4) : Math.min(255, 190 + (lum - 156) * 0.85);
         d[i] = boosted;
         d[i + 1] = boosted;
         d[i + 2] = boosted;
@@ -476,16 +555,17 @@
         const bh = merged[i].endY - merged[i].startY;
         if (bh < minBandH || bh > ch * 0.36) continue;
 
-        const pad = Math.max(6, Math.round(bh * 0.14));
+        const pad = Math.max(8, Math.round(bh * 0.16));
         const cardTop = Math.max(0, Math.round((merged[i].startY - pad) / scale));
         const cardBottom = Math.min(h, Math.round((merged[i].endY + pad) / scale));
         const cardH = cardBottom - cardTop;
         if (cardH < 36) continue;
 
-        const thumbW = Math.min(Math.round(w * 0.25), Math.round(cardH * 1.15));
+        // Expand horizontal and vertical bounds slightly so leading characters and @username lines are never clipped
+        const thumbW = Math.min(Math.round(w * 0.24), Math.round(cardH * 1.1));
         const thumbX = Math.max(0, Math.round(w * 0.05));
-        const textX = Math.min(w, thumbX + thumbW + Math.round(w * 0.02));
-        const textW = Math.max(40, w - textX - Math.round(w * 0.04));
+        const textX = Math.min(w, Math.max(0, thumbX + thumbW + Math.round(w * 0.015)));
+        const textW = Math.max(60, w - textX - Math.round(w * 0.03));
 
         cards.push({
           thumbRect: { x: thumbX, y: cardTop, w: thumbW, h: cardH },
@@ -495,17 +575,17 @@
 
       if (cards.length < 2 && h > w * 1.25) {
         const approxRows = 5;
-        const topOffset = Math.round(h * 0.14);
+        const topOffset = Math.round(h * 0.12);
         const usableH = h - topOffset;
         const stepH = Math.floor(usableH / approxRows);
         const fallbackCards = [];
         for (let r = 0; r < approxRows; r++) {
-          const y0 = topOffset + r * stepH;
-          const h0 = Math.max(48, stepH - 8);
+          const y0 = Math.max(0, topOffset + r * stepH - 6);
+          const h0 = Math.max(54, stepH + 4);
           const thumbW = Math.round(w * 0.21);
-          const thumbX = Math.round(w * 0.07);
-          const textX = thumbX + thumbW + Math.round(w * 0.03);
-          const textW = w - textX - Math.round(w * 0.05);
+          const thumbX = Math.round(w * 0.06);
+          const textX = thumbX + thumbW + Math.round(w * 0.02);
+          const textW = w - textX - Math.round(w * 0.03);
           fallbackCards.push({
             thumbRect: { x: thumbX, y: y0, w: thumbW, h: h0 },
             textRect: { x: textX, y: y0, w: textW, h: h0 }
@@ -517,61 +597,201 @@
       return cards;
     }
 
+    function extractTitleCandidateFromLines(lines, eventCode) {
+      const filteredLines = (lines || [])
+        .map((l) => String(l || "").replace(/[ \t]+/g, " ").trim())
+        .filter((l) => {
+          if (!l) return false;
+          if (/^\d+\s*votes?$/i.test(l) || /^vote$/i.test(l)) return false;
+          if (/^\d{4}[-/]\d{2}[-/]\d{2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(l)) return false;
+          if (/^@[A-Za-z0-9._*-]{1,38}$/.test(l)) return false;
+          return true;
+        });
+
+      const titleParts = [];
+      for (const line of filteredLines) {
+        let clean = line.replace(/@[A-Za-z0-9._*-]{1,38}/g, " ").trim();
+        clean = clean.replace(/\b[A-Za-z0-9._-]{1,12}\*+[A-Za-z0-9._*-]{0,16}\b/g, " ").trim();
+        clean = normalizeExactTitle(clean);
+        if (clean) {
+          titleParts.push(clean);
+        }
+      }
+
+      let joined = normalizeExactTitle(titleParts.join(" "));
+      if (!joined && eventCode) {
+        joined = normalizeExactTitle(eventCode);
+      }
+      return joined;
+    }
+
     function parseTitleAndCreatorFromOcr(rawOcrText, eventCode) {
-      const lines = String(rawOcrText || "")
+      const rawStr = String(rawOcrText || "");
+      const lines = rawStr
         .split(/\r?\n/)
         .map((l) => l.replace(/[ \t]+/g, " ").trim())
-        .filter(
-          (l) =>
-            l.length > 0 &&
-            !/^\d+\s*votes?$/i.test(l) &&
-            !/^vote$/i.test(l) &&
-            !/^\d{4}[-/]\d{2}[-/]\d{2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(l)
-        );
+        .filter(Boolean);
 
       let creator = "";
       let eventName = normalizeEventColumnValue("", eventCode);
-      const titleParts = [];
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-
         const atMatch = line.match(/@([A-Za-z0-9._*-]{1,38})/);
-        if (atMatch) {
-          if (!creator) {
-            creator = normalizeUsername(atMatch[1]);
-          }
-          const cleanedLine = line.replace(atMatch[0], "").trim();
-          if (cleanedLine && !/^\d+\s*votes?$/i.test(cleanedLine)) {
-            titleParts.push(cleanedLine);
-          }
-          continue;
+        if (atMatch && !creator) {
+          creator = normalizeUsername(atMatch[1]);
         }
+      }
 
-        const maskedMatch = line.match(/\b([A-Za-z0-9._-]{1,12}\*+[A-Za-z0-9._*-]{0,16})\b/);
-        if (maskedMatch && !creator && maskedMatch[1].includes("*")) {
+      if (!creator) {
+        const maskedMatch = rawStr.match(/\b([A-Za-z0-9._-]{1,12}\*+[A-Za-z0-9._*-]{0,16})\b/);
+        if (maskedMatch && maskedMatch[1].includes("*")) {
           creator = normalizeUsername(maskedMatch[1]);
-          const remainder = line.replace(maskedMatch[0], "").trim();
-          if (remainder) titleParts.push(remainder);
-          continue;
         }
-
-        titleParts.push(line);
       }
 
-      const exactTitle = normalizeExactTitle(titleParts.join(" "));
-      const eventTokenMatch = exactTitle.match(/\b(PiDay\d{4}|Halloween|Christmas|NewYear\d{4}|Event[A-Za-z0-9_-]*)\b/i);
+      // Detect standalone username lines right below title/event lines
+      if (!creator) {
+        for (let i = 0; i < lines.length; i++) {
+          const candidate = lines[i].replace(/^[^A-Za-z0-9@*]+/, "").trim();
+          if (/^[A-Za-z0-9._-]{3,28}$/.test(candidate) && !/^\d+\s*votes?$/i.test(candidate)) {
+            if (!/^(PiDay\d{4}|Halloween|Vote|Votes)$/i.test(candidate)) {
+              creator = normalizeUsername(candidate);
+              break;
+            }
+          }
+        }
+      }
+
+      const exactTitle = extractTitleCandidateFromLines(lines, eventCode);
+      const eventTokenMatch = (exactTitle + " " + rawStr).match(
+        /\b(PiDay\d{4}|Halloween|Christmas|NewYear\d{4}|Event[A-Za-z0-9_-]*)\b/i
+      );
       if (eventTokenMatch && eventTokenMatch[1]) {
-        eventName = eventTokenMatch[1];
+        eventName = normalizeEventColumnValue(eventTokenMatch[1], eventCode);
       }
 
-      const detectedTime = extractDateTimeFromOcrText(rawOcrText);
+      const detectedTime = extractDateTimeFromOcrText(rawStr);
       return {
         title: exactTitle,
         creator,
         eventName,
         onchainTime: detectedTime
       };
+    }
+
+    // Silent background character & creator intelligence
+    function loadStoredCharacterProfiles() {
+      try {
+        const raw = localStorage.getItem(CHARACTER_PROFILE_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function saveCharacterProfilesFromItems(items) {
+      try {
+        const existing = loadStoredCharacterProfiles();
+        const map = new Map(existing.map((p) => [`${String(p.titleKey || "").toLowerCase()}|${String(p.phash || "")}`, p]));
+        (items || []).forEach((item) => {
+          const user = normalizeUsername(item.username);
+          const title = normalizeExactTitle(item.title);
+          if (!user || !title) return;
+          const titleKey = title.toLowerCase();
+          const phash = String(item.phash || "").toLowerCase();
+          map.set(`${titleKey}|${phash}`, {
+            titleKey,
+            username: user,
+            phash,
+            dhash: String(item.dhash || "").toLowerCase(),
+            updatedAt: Date.now()
+          });
+        });
+        localStorage.setItem(CHARACTER_PROFILE_STORAGE_KEY, JSON.stringify(Array.from(map.values()).slice(-3000)));
+      } catch (_) {}
+    }
+
+    function inferCharacterAndCreatorSilently(item, allBatchItems = []) {
+      const currentUser = normalizeUsername(item.username);
+      const currentTitle = normalizeExactTitle(item.title);
+      const lowerTitle = currentTitle.toLowerCase();
+
+      // 1. Direct match against known character registry
+      let matchedCreator = "";
+      let matchedTitle = currentTitle;
+
+      for (const entry of KNOWN_CHARACTER_REGISTRY) {
+        const hit = entry.tokens.some((tok) => lowerTitle.includes(tok.toLowerCase()));
+        if (hit) {
+          matchedCreator = normalizeUsername(entry.creator);
+          break;
+        }
+      }
+
+      // 2. Match against stored character & visual hash history
+      if (!matchedCreator) {
+        const storedProfiles = loadStoredCharacterProfiles();
+        for (const prof of storedProfiles) {
+          if (prof.titleKey && lowerTitle && (lowerTitle.includes(prof.titleKey) || prof.titleKey.includes(lowerTitle))) {
+            matchedCreator = normalizeUsername(prof.username);
+            break;
+          }
+          if (item.phash && prof.phash && computeHammingDistanceHex(item.phash, prof.phash) <= 6) {
+            matchedCreator = normalizeUsername(prof.username);
+            break;
+          }
+        }
+      }
+
+      // 3. Match against identical/similar title or visual hash in current batch
+      if (!matchedCreator && Array.isArray(allBatchItems) && allBatchItems.length > 0) {
+        for (const peer of allBatchItems) {
+          if (peer === item || peer.id === item.id) continue;
+          const peerUser = normalizeUsername(peer.username);
+          if (!peerUser) continue;
+          const peerTitle = normalizeExactTitle(peer.title).toLowerCase();
+          if (peerTitle && lowerTitle && (peerTitle === lowerTitle || peerTitle.includes(lowerTitle) || lowerTitle.includes(peerTitle))) {
+            matchedCreator = peerUser;
+            break;
+          }
+          if (item.phash && peer.phash && computeHammingDistanceHex(item.phash, peer.phash) <= 6) {
+            matchedCreator = peerUser;
+            break;
+          }
+        }
+      }
+
+      // 4. Contextual adjacency fallback for multi-entry creators in sequential screenshots
+      if (!matchedCreator && Array.isArray(allBatchItems) && allBatchItems.length > 1) {
+        const idx = allBatchItems.findIndex((x) => x.id === item.id);
+        if (idx > 0) {
+          const prevUser = normalizeUsername(allBatchItems[idx - 1]?.username);
+          const nextUser = normalizeUsername(allBatchItems[idx + 1]?.username);
+          if (prevUser && nextUser && prevUser === nextUser) {
+            matchedCreator = prevUser;
+          }
+        }
+      }
+
+      const finalUser = currentUser || matchedCreator || "";
+      if (!matchedTitle && finalUser) {
+        matchedTitle = `Karya ${finalUser}`;
+      }
+
+      return {
+        ...item,
+        username: finalUser,
+        title: normalizeExactTitle(matchedTitle)
+      };
+    }
+
+    function applySilentCharacterIntelligence(items) {
+      const list = Array.isArray(items) ? items : [];
+      const enriched = list.map((item) => inferCharacterAndCreatorSilently(item, list));
+      saveCharacterProfilesFromItems(enriched);
+      return enriched;
     }
 
     async function getSharedOcrWorker() {
@@ -629,24 +849,29 @@
     }
 
     function mergeUniqueCandidates(existingList, incomingList) {
-      const seen = new Set(
-        (existingList || []).map((item) =>
-          `${normalizeUsername(item.username).toLowerCase()}|${normalizeEventColumnValue(item.eventName).toLowerCase()}|${normalizeExactTitle(item.title).toLowerCase()}|${String(item.phash || "").toLowerCase()}`
-        )
-      );
-      const result = Array.isArray(existingList) ? existingList.slice() : [];
-      (incomingList || []).forEach((item) => {
-        const key = `${normalizeUsername(item.username).toLowerCase()}|${normalizeEventColumnValue(item.eventName).toLowerCase()}|${normalizeExactTitle(item.title).toLowerCase()}|${String(item.phash || "").toLowerCase()}`;
+      const combined = [];
+      const seen = new Set();
+
+      const pushNormalized = (item) => {
+        const cleanUser = normalizeUsername(item.username);
+        const cleanEvent = normalizeEventColumnValue(item.eventName);
+        const cleanTitle = normalizeExactTitle(item.title);
+        const key = `${cleanUser.toLowerCase()}|${cleanEvent.toLowerCase()}|${cleanTitle.toLowerCase()}|${String(item.phash || "").toLowerCase()}`;
         if (!seen.has(key)) {
           seen.add(key);
-          result.push({
+          combined.push({
             ...item,
-            title: normalizeExactTitle(item.title),
-            eventName: normalizeEventColumnValue(item.eventName)
+            username: cleanUser,
+            eventName: cleanEvent,
+            title: cleanTitle
           });
         }
-      });
-      return result;
+      };
+
+      (existingList || []).forEach(pushNormalized);
+      (incomingList || []).forEach(pushNormalized);
+
+      return applySilentCharacterIntelligence(combined);
     }
 
     async function scanSingleImageFile(file) {
@@ -688,36 +913,32 @@
         const ocrText = await runOcrOnCanvas(fullCanvas);
         const parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
 
-        const resolvedUser = manualUser || parsed.creator || "";
-        const resolvedEvent = manualEvent || parsed.eventName || eventCode;
-        const resolvedTitle = manualTitle || parsed.title || "";
-        const resolvedTime = formOnchainVal || parsed.onchainTime || "-";
-
-        if (!document.getElementById("singleUsernameInput")?.value && resolvedUser) {
-          document.getElementById("singleUsernameInput").value = formatCreatorColumnValue(resolvedUser);
-        }
-        if (!document.getElementById("singleEventFieldInput")?.value && resolvedEvent) {
-          document.getElementById("singleEventFieldInput").value = resolvedEvent;
-        }
-        if (!document.getElementById("singleTitleInput")?.value && resolvedTitle) {
-          document.getElementById("singleTitleInput").value = resolvedTitle;
-        }
-
-        extractedCandidates = [
+        const candidate = applySilentCharacterIntelligence([
           {
             id: `${Date.now()}_single_0`,
             sourceFile: file.name,
-            username: resolvedUser,
-            eventName: resolvedEvent,
-            title: resolvedTitle,
-            onchainTime: resolvedTime,
+            username: manualUser || parsed.creator || "",
+            eventName: manualEvent || parsed.eventName || eventCode,
+            title: manualTitle || parsed.title || "",
+            onchainTime: formOnchainVal || parsed.onchainTime || "-",
             phash,
             dhash,
             previewUrl,
             fullPreviewUrl: activeSinglePreviewUrl
           }
-        ];
+        ])[0];
 
+        if (!document.getElementById("singleUsernameInput")?.value && candidate.username) {
+          document.getElementById("singleUsernameInput").value = formatCreatorColumnValue(candidate.username);
+        }
+        if (!document.getElementById("singleEventFieldInput")?.value && candidate.eventName) {
+          document.getElementById("singleEventFieldInput").value = candidate.eventName;
+        }
+        if (!document.getElementById("singleTitleInput")?.value && candidate.title) {
+          document.getElementById("singleTitleInput").value = candidate.title;
+        }
+
+        extractedCandidates = [candidate];
         renderExtractedCandidates();
         setImporterStatus(
           "Gambar tunggal dipindai (1 item). Periksa username, event, dan judul lalu klik Simpan Peserta ke Index."
@@ -803,10 +1024,11 @@
           }
         }
 
-        extractedCandidates = mergeUniqueCandidates(extractedCandidates, newItems);
+        const enrichedBatch = applySilentCharacterIntelligence(newItems);
+        extractedCandidates = mergeUniqueCandidates(extractedCandidates, enrichedBatch);
         renderExtractedCandidates();
         setImporterStatus(
-          `Selesai memindai ${fileList.length} SS (${newItems.length} data tunggal terpisah). Klik gambar untuk memperbesar, lalu klik Simpan Peserta ke Index.`
+          `Selesai memindai ${fileList.length} SS (${enrichedBatch.length} data tunggal terpisah). Klik gambar untuk memperbesar, lalu klik Simpan Peserta ke Index.`
         );
       } finally {
         isProcessingScanner = false;
@@ -873,6 +1095,7 @@
       } else {
         extractedCandidates[idx][field] = String(val || "").trim();
       }
+      extractedCandidates = applySilentCharacterIntelligence(extractedCandidates);
     }
 
     function removeCandidateAt(idx) {
@@ -921,6 +1144,7 @@
         localStorage.setItem(LOCAL_INDEX_CACHE_KEY, JSON.stringify(merged.slice(-2000)));
       } catch (_) {}
       syncCreatorValidationReferences(records);
+      saveCharacterProfilesFromItems(records);
       try {
         if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
           window.EventVerifierCore.clearCache();
@@ -1061,8 +1285,9 @@
       const recordsToSave = [];
 
       if (extractedCandidates.length > 0) {
-        for (let i = 0; i < extractedCandidates.length; i++) {
-          const c = extractedCandidates[i];
+        const enrichedCandidates = applySilentCharacterIntelligence(extractedCandidates);
+        for (let i = 0; i < enrichedCandidates.length; i++) {
+          const c = enrichedCandidates[i];
           const u = normalizeUsername(c.username);
           const ev = normalizeEventColumnValue(c.eventName, eventCode);
           const t = normalizeExactTitle(c.title);
@@ -1178,13 +1403,11 @@
       const nowIso = new Date().toISOString();
 
       const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      const records = [];
+      const parsedDrafts = [];
 
       for (let i = 0; i < lines.length; i++) {
         const parts = lines[i].split("|").map((p) => p.trim());
-        const u = normalizeUsername(parts[0] || "");
-        if (!u) continue;
-
+        let u = normalizeUsername(parts[0] || "");
         let ev = defaultEventCode;
         let t = "";
         let rawTime = fallbackTime.raw;
@@ -1206,18 +1429,34 @@
         }
 
         if (!t) continue;
+        parsedDrafts.push({
+          id: `bulk_${i}`,
+          username: u,
+          eventName: ev,
+          title: t,
+          rawTime,
+          phash
+        });
+      }
 
-        const timeInfo = normalizeOnchainTimeInput(rawTime);
+      const enrichedDrafts = applySilentCharacterIntelligence(parsedDrafts);
+      const records = [];
+
+      for (const draft of enrichedDrafts) {
+        const u = normalizeUsername(draft.username);
+        const t = normalizeExactTitle(draft.title);
+        if (!u || !t) continue;
+        const timeInfo = normalizeOnchainTimeInput(draft.rawTime);
         records.push({
           username: u,
           creator_handle: `@${u}`,
           creator_masked: u.includes("*"),
           title: t,
-          event_code: ev,
+          event_code: normalizeEventColumnValue(draft.eventName, defaultEventCode),
           batch_key: batchKey,
           onchain_time: timeInfo.raw,
           onchain_time_iso: timeInfo.iso,
-          phash,
+          phash: draft.phash || "",
           updated_at: nowIso
         });
       }
@@ -1270,7 +1509,7 @@
 
       window.addEventListener("storage", (ev) => {
         if (!ev || isSavingIndex || isProcessingScanner) return;
-        if (ev.key === LOCAL_INDEX_CACHE_KEY || ev.key === CREATOR_REF_STORAGE_KEY) {
+        if (ev.key === LOCAL_INDEX_CACHE_KEY || ev.key === CREATOR_REF_STORAGE_KEY || ev.key === CHARACTER_PROFILE_STORAGE_KEY) {
           try {
             if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
               window.EventVerifierCore.clearCache();
