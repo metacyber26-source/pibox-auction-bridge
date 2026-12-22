@@ -90,9 +90,46 @@
       </button>
     </div>
 
+    <!-- Saved Index Action Button -->
+    <button id="btnViewSavedIndex" type="button" onclick="openSavedIndexModal()" class="w-full flex items-center justify-between bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-100 text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer transition">
+      <span>Lihat Data Tersimpan</span>
+      <span id="savedIndexBadgeCount" class="px-2 py-0.5 rounded-md bg-gray-950 text-emerald-300 font-mono text-[11px]">0</span>
+    </button>
+
     <!-- Status Box -->
     <div id="importerStatusBox" class="bg-gray-950 border border-gray-800 rounded-xl p-3 text-xs text-gray-300 font-medium">
       Siap memproses indeks peserta event.
+    </div>
+  </div>
+
+  <!-- Saved Index Viewer Modal -->
+  <div id="savedIndexModal" onclick="handleSavedIndexBackdropClick(event)" class="fixed inset-0 z-40 hidden bg-black/80 backdrop-blur-xs flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-label="Daftar Data Tersimpan">
+    <div class="relative w-full max-w-2xl bg-gray-900 border border-gray-700 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[88vh] flex flex-col">
+      <div class="flex items-start justify-between gap-3 border-b border-gray-800 pb-2.5 shrink-0">
+        <div class="min-w-0">
+          <h2 class="text-sm font-bold text-gray-100">Data Tersimpan di Index</h2>
+          <p id="savedIndexSummaryText" class="text-[11px] text-gray-400 mt-0.5">Memuat riwayat indeks...</p>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" onclick="refreshSavedIndexRecords(true)" class="px-2.5 py-1 rounded-lg bg-gray-800 hover:bg-gray-700 text-emerald-300 text-xs font-semibold cursor-pointer">
+            Muat Ulang
+          </button>
+          <button type="button" onclick="exportSavedIndexJson()" class="px-2.5 py-1 rounded-lg bg-gray-800 hover:bg-gray-700 text-yellow-300 text-xs font-semibold cursor-pointer">
+            Ekspor JSON
+          </button>
+          <button type="button" onclick="closeSavedIndexModal()" aria-label="Tutup daftar data" class="px-2.5 py-1 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 hover:text-white text-xs font-bold cursor-pointer">
+            &times; Tutup
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <input id="savedIndexSearchInput" type="text" oninput="renderSavedIndexList()" placeholder="Cari @username, event, atau judul karya..." class="flex-1 bg-gray-950 border border-gray-800 rounded-xl px-3 py-2 text-xs text-gray-100 focus:outline-none focus:border-emerald-500">
+      </div>
+
+      <div id="savedIndexListContainer" class="flex-1 overflow-y-auto space-y-2 pr-1 text-xs">
+        <div class="text-gray-400 text-center py-8">Belum ada data yang dimuat.</div>
+      </div>
     </div>
   </div>
 
@@ -130,8 +167,10 @@
     const INDEX_TABLE_NAME = "event_participants_index";
 
     let extractedCandidates = [];
+    let savedIndexRecords = [];
     let isProcessingScanner = false;
     let isSavingIndex = false;
+    let isLoadingSavedIndex = false;
     let unsupportedIndexColumns = new Set();
     let tesseractWorkerPromise = null;
     let activeSinglePreviewUrl = "";
@@ -161,7 +200,7 @@
         .replace(/\s+/g, "")
         .replace(/[^A-Za-z0-9._*-]/g, "");
       if (!cleaned) return "";
-      if (/^\d{1,5}$/.test(cleaned)) return ""; // Avoid treating vote counters as usernames
+      if (/^\d{1,5}$/.test(cleaned)) return "";
       if (/^satotkaca$/i.test(cleaned)) cleaned = "satotkaca";
       if (/^sudiksugia[a-z0-9]*$/i.test(cleaned) && cleaned.length < 13) {
         cleaned = "sudiksugiati83";
@@ -288,6 +327,179 @@
       }
     }
 
+    function updateSavedBadgeCount(count) {
+      const badge = document.getElementById("savedIndexBadgeCount");
+      if (badge) badge.textContent = String(Math.max(0, Number(count) || 0));
+    }
+
+    function readLocalSavedRecords() {
+      try {
+        const raw = localStorage.getItem(LOCAL_INDEX_CACHE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function mergeSavedRecords(remoteRows = [], localRows = []) {
+      const map = new Map();
+      const pushRow = (row, source) => {
+        if (!row || typeof row !== "object") return;
+        const user = normalizeUsername(row.username || row.creator_handle || "");
+        const ev = normalizeEventColumnValue(row.event_code || row.eventName || "");
+        const title = normalizeExactTitle(row.title || "");
+        const key = `${user.toLowerCase()}|${ev.toLowerCase()}|${title.toLowerCase()}|${String(row.phash || "").toLowerCase()}`;
+        const existing = map.get(key);
+        const candidate = {
+          id: row.id ?? `${source}_${key}`,
+          username: user,
+          creator_handle: row.creator_handle || (user ? `@${user}` : "@-"),
+          event_code: ev,
+          title: title || "-",
+          batch_key: row.batch_key || "event_3",
+          onchain_time: row.onchain_time || "-",
+          phash: row.phash || "",
+          image_url: row.image_url || "",
+          updated_at: row.updated_at || "",
+          source
+        };
+        if (!existing || (candidate.updated_at && candidate.updated_at > existing.updated_at)) {
+          map.set(key, candidate);
+        }
+      };
+
+      remoteRows.forEach((r) => pushRow(r, "supabase"));
+      localRows.forEach((r) => pushRow(r, "local"));
+
+      return Array.from(map.values()).sort((a, b) =>
+        String(b.updated_at || "").localeCompare(String(a.updated_at || ""))
+      );
+    }
+
+    async function refreshSavedIndexRecords(showFeedback = false) {
+      if (isLoadingSavedIndex) return;
+      isLoadingSavedIndex = true;
+      const summaryEl = document.getElementById("savedIndexSummaryText");
+      if (showFeedback && summaryEl) summaryEl.textContent = "Menyinkronkan data tersimpan...";
+
+      const localRows = readLocalSavedRecords();
+      let remoteRows = [];
+      let remoteError = "";
+
+      if (supabaseClient) {
+        try {
+          const { data, error } = await supabaseClient
+            .from(INDEX_TABLE_NAME)
+            .select("id,username,creator_handle,event_code,title,batch_key,onchain_time,phash,image_url,updated_at")
+            .order("updated_at", { ascending: false })
+            .limit(200);
+          if (error) remoteError = error.message || "Gagal memuat dari Supabase";
+          else if (Array.isArray(data)) remoteRows = data;
+        } catch (err) {
+          remoteError = err?.message || "Gagal memuat dari Supabase";
+        }
+      }
+
+      savedIndexRecords = mergeSavedRecords(remoteRows, localRows);
+      updateSavedBadgeCount(savedIndexRecords.length);
+
+      if (summaryEl) {
+        const statusNote = remoteError ? ` (fallback lokal: ${remoteError})` : "";
+        summaryEl.textContent = `Total ${savedIndexRecords.length} entri unik (Supabase: ${remoteRows.length}, Lokal: ${localRows.length})${statusNote}`;
+      }
+
+      renderSavedIndexList();
+      isLoadingSavedIndex = false;
+    }
+
+    function openSavedIndexModal() {
+      const modal = document.getElementById("savedIndexModal");
+      if (!modal) return;
+      modal.classList.remove("hidden");
+      refreshSavedIndexRecords(true);
+    }
+
+    function closeSavedIndexModal() {
+      const modal = document.getElementById("savedIndexModal");
+      if (modal) modal.classList.add("hidden");
+    }
+
+    function handleSavedIndexBackdropClick(ev) {
+      if (ev && ev.target && ev.target.id === "savedIndexModal") {
+        closeSavedIndexModal();
+      }
+    }
+
+    function openSavedRecordLightbox(idx) {
+      const rec = savedIndexRecords[idx];
+      if (!rec || !rec.image_url) return;
+      openImageLightbox(rec.image_url, {
+        username: rec.username,
+        eventName: rec.event_code,
+        eventCode: rec.event_code,
+        title: rec.title
+      });
+    }
+
+    function renderSavedIndexList() {
+      const container = document.getElementById("savedIndexListContainer");
+      if (!container) return;
+
+      const query = String(document.getElementById("savedIndexSearchInput")?.value || "").trim().toLowerCase();
+      const filtered = savedIndexRecords.filter((rec) => {
+        if (!query) return true;
+        const haystack = `${rec.creator_handle} ${rec.event_code} ${rec.title} ${rec.onchain_time}`.toLowerCase();
+        return haystack.includes(query);
+      });
+
+      if (!filtered.length) {
+        container.innerHTML = `<div class="text-gray-400 text-center py-8">Tidak ada data tersimpan yang cocok.</div>`;
+        return;
+      }
+
+      container.innerHTML = filtered.slice(0, 100).map((rec) => {
+        const realIdx = savedIndexRecords.indexOf(rec);
+        const thumbHtml = rec.image_url
+          ? `<button type="button" onclick="openSavedRecordLightbox(${realIdx})" class="w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 bg-gray-100 shrink-0 cursor-pointer flex items-center justify-center"><img src="${escapeHtmlAttr(rec.image_url)}" alt="Karya" class="w-full h-full object-contain"></button>`
+          : `<div class="w-12 h-12 rounded-lg border border-gray-800 bg-gray-950 text-[10px] text-gray-500 flex items-center justify-center shrink-0">No Img</div>`;
+
+        return `
+          <div class="bg-gray-950 border border-gray-800 rounded-xl p-2.5 flex items-start gap-2.5">
+            ${thumbHtml}
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono font-bold text-emerald-300 truncate">${escapeHtmlAttr(rec.creator_handle)}</span>
+                <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-gray-900 text-yellow-300 shrink-0">${escapeHtmlAttr(rec.event_code)}</span>
+              </div>
+              <p class="text-gray-100 font-medium break-words">${escapeHtmlAttr(rec.title)}</p>
+              <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] font-mono text-gray-400">
+                <span>Time: ${escapeHtmlAttr(rec.onchain_time || "-")}</span>
+                ${rec.phash ? `<span>pHash: ${escapeHtmlAttr(String(rec.phash).slice(0, 12))}</span>` : ""}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function exportSavedIndexJson() {
+      try {
+        const payload = JSON.stringify(savedIndexRecords, null, 2);
+        const blob = new Blob([payload], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `event_participants_index_${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        setImporterStatus("Gagal mengekspor JSON: " + (err?.message || "Unknown error"), "error");
+      }
+    }
+
     function openImageLightbox(src, meta = {}) {
       const modal = document.getElementById("imageLightboxModal");
       const imgEl = document.getElementById("lightboxImageEl");
@@ -340,7 +552,6 @@
     function openCandidateLightbox(idx) {
       const item = extractedCandidates[idx];
       if (!item) return;
-      // Prioritize centered square artwork crop so lightbox matches 291301.jpg / 291309.jpg
       const src = item.artworkPreviewUrl || item.previewUrl || item.fullPreviewUrl;
       if (!src) return;
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
@@ -445,7 +656,6 @@
       });
     }
 
-    // Build clean, centered square artwork framing matching reference samples (291301.jpg / 291309.jpg)
     function buildArtworkFocusCanvas(sourceCanvas, targetSize = 512, bgHex = "#f3f4f6") {
       const out = document.createElement("canvas");
       out.width = targetSize;
@@ -459,13 +669,6 @@
       const sw = Math.max(1, sourceCanvas.width);
       const sh = Math.max(1, sourceCanvas.height);
 
-      // Trim outer uniform margin if present, then center proportionally with breathing room
-      const side = Math.min(sw, sh);
-      const trimPad = Math.round(side * 0.03);
-      const sx = Math.max(0, Math.round((sw - side) / 2) + trimPad);
-      const sy = Math.max(0, Math.round((sh - side) / 2) + trimPad);
-      const sSize = Math.max(16, side - trimPad * 2);
-
       const outerMargin = Math.round(targetSize * 0.08);
       const avail = Math.max(1, targetSize - outerMargin * 2);
       const scale = Math.min(avail / sw, avail / sh);
@@ -477,9 +680,6 @@
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(sourceCanvas, 0, 0, sw, sh, dx, dy, dw, dh);
-      void sx;
-      void sy;
-      void sSize;
       return out;
     }
 
@@ -539,7 +739,6 @@
 
       const rawX = Math.max(0, Math.round(left * scaleRatio));
       const rawW = Math.max(36, Math.round((right - left) * scaleRatio));
-      // Cap width to square artwork proportions so row text/vote badges never bleed into the crop
       const boundedW = Math.min(rawW, Math.max(expectedSquarePx, Math.round(bandH * scaleRatio * 1.1)));
       const pad = Math.max(2, Math.round(boundedW * 0.05));
       const x = Math.max(0, rawX - pad);
@@ -1202,6 +1401,7 @@
       } catch (_) {}
       syncCreatorValidationReferences(records);
       saveCharacterProfilesFromItems(records);
+      updateSavedBadgeCount(mergeSavedRecords([], readLocalSavedRecords()).length);
       try {
         if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
           window.EventVerifierCore.clearCache();
@@ -1494,14 +1694,17 @@
     }
 
     function initRealtimeSyncAndLifecycle() {
+      updateSavedBadgeCount(mergeSavedRecords([], readLocalSavedRecords()).length);
+
       try {
         if (typeof BroadcastChannel !== "undefined") {
           syncBroadcastChannel = new BroadcastChannel(AUTH_CHANNEL_NAME);
           syncBroadcastChannel.onmessage = (ev) => {
             const payload = ev?.data;
             if (!payload || isSavingIndex || isProcessingScanner) return;
-            if (payload.type === "event_index_updated" && window.EventVerifierCore?.clearCache) {
-              window.EventVerifierCore.clearCache();
+            if (payload.type === "event_index_updated") {
+              window.EventVerifierCore?.clearCache?.();
+              refreshSavedIndexRecords(false);
             }
           };
         }
@@ -1511,13 +1714,20 @@
         if (!ev || isSavingIndex || isProcessingScanner) return;
         if ([LOCAL_INDEX_CACHE_KEY, CREATOR_REF_STORAGE_KEY, CHARACTER_PROFILE_STORAGE_KEY].includes(ev.key)) {
           window.EventVerifierCore?.clearCache?.();
+          refreshSavedIndexRecords(false);
         }
       });
 
-      document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeImageLightbox(); });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          closeImageLightbox();
+          closeSavedIndexModal();
+        }
+      });
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible" && !isSavingIndex && !isProcessingScanner) {
           window.EventVerifierCore?.clearCache?.();
+          refreshSavedIndexRecords(false);
         }
       });
 
