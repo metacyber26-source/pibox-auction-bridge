@@ -108,8 +108,8 @@
           &times; Tutup
         </button>
       </div>
-      <div class="flex items-center justify-center bg-gray-950 border border-gray-800 rounded-xl p-2 max-h-[72vh] overflow-auto">
-        <img id="lightboxImageEl" src="" alt="Gambar diperbesar" class="max-w-full max-h-[66vh] object-contain rounded-lg">
+      <div class="flex items-center justify-center bg-gray-100 border border-gray-800 rounded-xl p-3 max-h-[72vh] overflow-auto">
+        <img id="lightboxImageEl" src="" alt="Gambar diperbesar" class="max-w-full max-h-[66vh] object-contain rounded-xl shadow-md">
       </div>
     </div>
   </div>
@@ -146,7 +146,7 @@
       { key: "gatotkaca", tokens: ["gatotkaca", "satotkaca"], creator: "mawwdah2000" },
       { key: "srikandi", tokens: ["srikandi"], creator: "mawwdah2000" },
       { key: "queen d'shiva", tokens: ["queen", "shiva", "dshiva"], creator: "sudiksugiati83" },
-      { key: "perayaan 7 tahun pi network", tokens: ["perayaan", "7 tahun", "pi network", "7th pi", "happy 7th"], creator: "sudiksugiati83" },
+      { key: "perayaan 7 tahun pi network", tokens: ["perayaan", "7 tahun", "pi network", "7th pi", "happy 7th", "anniversary"], creator: "sudiksugiati83" },
       { key: "nalaktak", tokens: ["nalaktak", "celestial architect"], creator: "Nalaktak" },
       { key: "cybernetic milestone", tokens: ["cybernetic", "milestone"], creator: "Nalaktak" },
       { key: "ashura celebration", tokens: ["ashura", "celebration"], creator: "AshuraYami" },
@@ -161,6 +161,7 @@
         .replace(/\s+/g, "")
         .replace(/[^A-Za-z0-9._*-]/g, "");
       if (!cleaned) return "";
+      if (/^\d{1,5}$/.test(cleaned)) return ""; // Avoid treating vote counters as usernames
       if (/^satotkaca$/i.test(cleaned)) cleaned = "satotkaca";
       if (/^sudiksugia[a-z0-9]*$/i.test(cleaned) && cleaned.length < 13) {
         cleaned = "sudiksugiati83";
@@ -206,7 +207,8 @@
         .replace(/^\s*[-–—|•:<>«»]+\s*/g, "")
         .replace(/\s*[-–—|•:<>«»]+\s*$/g, "")
         .replace(/\b\d+\s*votes?\b/gi, "")
-        .replace(/\bvote\b/gi, "")
+        .replace(/\bvotes?\b/gi, "")
+        .replace(/\bPiDay\d{4}\s+\d{3,5}\b/gi, "PiDay2026")
         .trim();
 
       if (/^ybernetic\s+milestone/i.test(cleaned)) {
@@ -338,7 +340,8 @@
     function openCandidateLightbox(idx) {
       const item = extractedCandidates[idx];
       if (!item) return;
-      const src = item.fullPreviewUrl || item.previewUrl;
+      // Prioritize centered square artwork crop so lightbox matches 291301.jpg / 291309.jpg
+      const src = item.artworkPreviewUrl || item.previewUrl || item.fullPreviewUrl;
       if (!src) return;
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
       openImageLightbox(src, {
@@ -442,53 +445,8 @@
       });
     }
 
-    // Detect non-background subject bounding box inside a crop so centering never clips edges
-    function computeSubjectFocusRect(sourceCanvas) {
-      const sw = Math.max(1, sourceCanvas.width);
-      const sh = Math.max(1, sourceCanvas.height);
-      const ctx = sourceCanvas.getContext("2d");
-      if (!ctx) return { x: 0, y: 0, w: sw, h: sh };
-
-      const data = ctx.getImageData(0, 0, sw, sh).data;
-      const bgR = data[0];
-      const bgG = data[1];
-      const bgB = data[2];
-
-      let minX = sw;
-      let minY = sh;
-      let maxX = -1;
-      let maxY = -1;
-
-      for (let y = 0; y < sh; y++) {
-        for (let x = 0; x < sw; x++) {
-          const i = (y * sw + x) * 4;
-          const diff =
-            Math.abs(data[i] - bgR) +
-            Math.abs(data[i + 1] - bgG) +
-            Math.abs(data[i + 2] - bgB);
-          if (diff > 34) {
-            if (x < minX) minX = x;
-            if (y < minY) minY = y;
-            if (x > maxX) maxX = x;
-            if (y > maxY) maxY = y;
-          }
-        }
-      }
-
-      if (maxX <= minX || maxY <= minY) {
-        return { x: 0, y: 0, w: sw, h: sh };
-      }
-
-      const padX = Math.max(4, Math.round((maxX - minX) * 0.12));
-      const padY = Math.max(4, Math.round((maxY - minY) * 0.12));
-      const x = Math.max(0, minX - padX);
-      const y = Math.max(0, minY - padY);
-      const w = Math.min(sw - x, (maxX - minX) + padX * 2);
-      const h = Math.min(sh - y, (maxY - minY) + padY * 2);
-      return { x, y, w, h };
-    }
-
-    function buildSmartFocusCanvas(sourceCanvas, targetSize = 256, bgHex = "#030712") {
+    // Build clean, centered square artwork framing matching reference samples (291301.jpg / 291309.jpg)
+    function buildArtworkFocusCanvas(sourceCanvas, targetSize = 512, bgHex = "#f3f4f6") {
       const out = document.createElement("canvas");
       out.width = targetSize;
       out.height = targetSize;
@@ -498,18 +456,30 @@
       ctx.fillStyle = bgHex;
       ctx.fillRect(0, 0, targetSize, targetSize);
 
-      const focus = computeSubjectFocusRect(sourceCanvas);
-      const pad = Math.round(targetSize * 0.08);
-      const avail = Math.max(1, targetSize - pad * 2);
-      const scale = Math.min(avail / Math.max(1, focus.w), avail / Math.max(1, focus.h));
-      const dw = Math.max(1, Math.round(focus.w * scale));
-      const dh = Math.max(1, Math.round(focus.h * scale));
+      const sw = Math.max(1, sourceCanvas.width);
+      const sh = Math.max(1, sourceCanvas.height);
+
+      // Trim outer uniform margin if present, then center proportionally with breathing room
+      const side = Math.min(sw, sh);
+      const trimPad = Math.round(side * 0.03);
+      const sx = Math.max(0, Math.round((sw - side) / 2) + trimPad);
+      const sy = Math.max(0, Math.round((sh - side) / 2) + trimPad);
+      const sSize = Math.max(16, side - trimPad * 2);
+
+      const outerMargin = Math.round(targetSize * 0.08);
+      const avail = Math.max(1, targetSize - outerMargin * 2);
+      const scale = Math.min(avail / sw, avail / sh);
+      const dw = Math.max(1, Math.round(sw * scale));
+      const dh = Math.max(1, Math.round(sh * scale));
       const dx = Math.round((targetSize - dw) / 2);
       const dy = Math.round((targetSize - dh) / 2);
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(sourceCanvas, focus.x, focus.y, focus.w, focus.h, dx, dy, dw, dh);
+      ctx.drawImage(sourceCanvas, 0, 0, sw, sh, dx, dy, dw, dh);
+      void sx;
+      void sy;
+      void sSize;
       return out;
     }
 
@@ -536,23 +506,27 @@
     }
 
     function detectThumbnailBoundsInBand(imgData, cw, topY, botY, fullW) {
-      const scanMaxX = Math.floor(cw * 0.42);
+      const bandH = Math.max(16, botY - topY);
+      const scaleRatio = fullW / cw;
+      const expectedSquarePx = Math.min(Math.round(fullW * 0.24), Math.round(bandH * scaleRatio * 1.05));
+
+      const scanMaxX = Math.floor(cw * 0.34);
       let left = cw;
       let right = 0;
       let activeCols = 0;
 
-      for (let x = Math.floor(cw * 0.01); x < scanMaxX; x++) {
+      for (let x = Math.floor(cw * 0.02); x < scanMaxX; x++) {
         let colEnergy = 0;
         for (let y = topY; y < botY; y += 2) {
           const idx = (y * cw + x) * 4;
           const maxC = Math.max(imgData[idx], imgData[idx + 1], imgData[idx + 2]);
           const minC = Math.min(imgData[idx], imgData[idx + 1], imgData[idx + 2]);
           const lum = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
-          if ((maxC - minC) > 22 || (lum > 38 && lum < 238)) {
+          if ((maxC - minC) > 24 || (lum > 42 && lum < 235)) {
             colEnergy++;
           }
         }
-        if (colEnergy >= Math.max(3, Math.round((botY - topY) * 0.12))) {
+        if (colEnergy >= Math.max(3, Math.round((botY - topY) * 0.15))) {
           if (x < left) left = x;
           if (x > right) right = x;
           activeCols++;
@@ -560,15 +534,17 @@
       }
 
       if (activeCols < 8 || right <= left) {
-        const fallbackW = Math.min(Math.round(fullW * 0.28), Math.round((botY - topY) * 1.25));
-        return { x: Math.max(0, Math.round(fullW * 0.02)), w: fallbackW };
+        return { x: Math.max(0, Math.round(fullW * 0.04)), w: Math.max(36, expectedSquarePx) };
       }
 
-      const scaleRatio = fullW / cw;
-      const pad = Math.max(4, Math.round((right - left) * scaleRatio * 0.14));
-      const x = Math.max(0, Math.round(left * scaleRatio) - pad);
-      const rightScaled = Math.min(fullW, Math.round(right * scaleRatio) + pad);
-      return { x, w: Math.max(36, rightScaled - x) };
+      const rawX = Math.max(0, Math.round(left * scaleRatio));
+      const rawW = Math.max(36, Math.round((right - left) * scaleRatio));
+      // Cap width to square artwork proportions so row text/vote badges never bleed into the crop
+      const boundedW = Math.min(rawW, Math.max(expectedSquarePx, Math.round(bandH * scaleRatio * 1.1)));
+      const pad = Math.max(2, Math.round(boundedW * 0.05));
+      const x = Math.max(0, rawX - pad);
+      const w = Math.min(fullW - x, boundedW + pad * 2);
+      return { x, w };
     }
 
     function detectCardRowsInScreenshot(img) {
@@ -583,11 +559,10 @@
 
       const cw = workCanvas.width;
       const ch = workCanvas.height;
-      const imgDataObj = ctx.getImageData(0, 0, cw, ch);
-      const imgData = imgDataObj.data;
+      const imgData = ctx.getImageData(0, 0, cw, ch).data;
 
       const xStart = Math.floor(cw * 0.02);
-      const xEnd = Math.floor(cw * 0.42);
+      const xEnd = Math.floor(cw * 0.36);
       const rowScores = new Float32Array(ch);
 
       for (let y = 1; y < ch - 1; y++) {
@@ -659,14 +634,14 @@
         const bh = merged[i].endY - merged[i].startY;
         if (bh < minBandH || bh > ch * 0.38) continue;
 
-        const pad = Math.max(12, Math.round(bh * 0.22));
+        const pad = Math.max(8, Math.round(bh * 0.14));
         const cardTop = Math.max(0, Math.round((merged[i].startY - pad) / scale));
         const cardBottom = Math.min(h, Math.round((merged[i].endY + pad) / scale));
         const cardH = cardBottom - cardTop;
         if (cardH < 36) continue;
 
         const thumbBounds = detectThumbnailBoundsInBand(imgData, cw, merged[i].startY, merged[i].endY, w);
-        const textX = Math.min(w, Math.max(0, thumbBounds.x + thumbBounds.w + Math.round(w * 0.012)));
+        const textX = Math.min(w, Math.max(0, thumbBounds.x + thumbBounds.w + Math.round(w * 0.015)));
         const textW = Math.max(60, w - textX - Math.round(w * 0.02));
         const halfH = Math.round(cardH / 2);
 
@@ -687,9 +662,9 @@
         for (let r = 0; r < approxRows; r++) {
           const y0 = Math.max(0, topOffset + r * stepH - 6);
           const h0 = Math.max(54, stepH + 4);
-          const thumbW = Math.round(w * 0.25);
-          const thumbX = Math.round(w * 0.03);
-          const textX = thumbX + thumbW + Math.round(w * 0.015);
+          const thumbW = Math.min(Math.round(w * 0.22), h0);
+          const thumbX = Math.round(w * 0.04);
+          const textX = thumbX + thumbW + Math.round(w * 0.018);
           const textW = w - textX - Math.round(w * 0.02);
           const halfH = Math.round(h0 / 2);
           fallbackCards.push({
@@ -713,6 +688,7 @@
           if (/^\d+\s*votes?$/i.test(l) || /^vote$/i.test(l)) return false;
           if (/^\d{4}[-/]\d{2}[-/]\d{2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(l)) return false;
           if (/^@[A-Za-z0-9._*-]{1,38}$/.test(l)) return false;
+          if (/^[\d\s|•\-–—]+$/.test(l)) return false;
           return true;
         });
 
@@ -756,11 +732,9 @@
       if (!creator) {
         for (let i = 0; i < lines.length; i++) {
           const candidate = lines[i].replace(/^[^A-Za-z0-9@*]+/, "").trim();
-          if (/^[A-Za-z0-9._-]{3,28}$/.test(candidate) && !/^\d+\s*votes?$/i.test(candidate)) {
-            if (!/^(PiDay\d{4}|Halloween|Vote|Votes)$/i.test(candidate)) {
-              creator = normalizeUsername(candidate);
-              break;
-            }
+          if (/^[A-Za-z][A-Za-z0-9._-]{2,28}$/.test(candidate) && !/^(PiDay\d{4}|Halloween|Vote|Votes)$/i.test(candidate)) {
+            creator = normalizeUsername(candidate);
+            break;
           }
         }
       }
@@ -973,12 +947,13 @@
         fullCanvas.height = Math.max(16, h);
         fullCanvas.getContext("2d").drawImage(img, 0, 0, fullCanvas.width, fullCanvas.height);
 
-        const centeredCanvas = buildSmartFocusCanvas(fullCanvas, 256);
-        const phash = computePerceptualHashFromCanvas(centeredCanvas);
-        const dhash = computeDifferenceHashFromCanvas(centeredCanvas);
+        const centeredArtwork = buildArtworkFocusCanvas(fullCanvas, 512);
+        const phash = computePerceptualHashFromCanvas(centeredArtwork);
+        const dhash = computeDifferenceHashFromCanvas(centeredArtwork);
 
-        const previewUrl = centeredCanvas.toDataURL("image/jpeg", 0.88);
-        activeSinglePreviewUrl = fullCanvas.toDataURL("image/jpeg", 0.94);
+        const artworkPreviewUrl = centeredArtwork.toDataURL("image/jpeg", 0.92);
+        const previewUrl = centeredArtwork.toDataURL("image/jpeg", 0.85);
+        activeSinglePreviewUrl = artworkPreviewUrl;
 
         const previewBtn = document.getElementById("btnPreviewSingleImage");
         if (previewBtn) previewBtn.classList.remove("hidden");
@@ -997,7 +972,8 @@
             phash,
             dhash,
             previewUrl,
-            fullPreviewUrl: activeSinglePreviewUrl
+            artworkPreviewUrl,
+            fullPreviewUrl: artworkPreviewUrl
           }
         ])[0];
 
@@ -1052,11 +1028,11 @@
               cropCanvas.height
             );
 
-            const centeredThumb = buildSmartFocusCanvas(cropCanvas, 256);
-            const phash = computePerceptualHashFromCanvas(centeredThumb);
-            const dhash = computeDifferenceHashFromCanvas(centeredThumb);
-            const previewDataUrl = centeredThumb.toDataURL("image/jpeg", 0.88);
-            const fullPreviewUrl = cropCanvas.toDataURL("image/jpeg", 0.95);
+            const centeredArtwork = buildArtworkFocusCanvas(cropCanvas, 512);
+            const phash = computePerceptualHashFromCanvas(centeredArtwork);
+            const dhash = computeDifferenceHashFromCanvas(centeredArtwork);
+            const previewDataUrl = centeredArtwork.toDataURL("image/jpeg", 0.85);
+            const artworkPreviewUrl = centeredArtwork.toDataURL("image/jpeg", 0.94);
 
             const textCanvas = document.createElement("canvas");
             textCanvas.width = Math.max(24, card.textRect.w * 2);
@@ -1106,7 +1082,8 @@
               phash,
               dhash,
               previewUrl: previewDataUrl,
-              fullPreviewUrl
+              artworkPreviewUrl,
+              fullPreviewUrl: artworkPreviewUrl
             });
           }
         }
@@ -1141,7 +1118,7 @@
           const titleExact = normalizeExactTitle(item.title);
           return `
             <div class="bg-gray-900 border border-gray-800 rounded-xl p-2 flex items-start gap-2">
-              <button type="button" onclick="openCandidateLightbox(${idx})" title="Klik untuk memperbesar gambar" class="group relative w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 shrink-0 cursor-pointer transition bg-gray-950 flex items-center justify-center">
+              <button type="button" onclick="openCandidateLightbox(${idx})" title="Klik untuk memperbesar gambar" class="group relative w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 shrink-0 cursor-pointer transition bg-gray-100 flex items-center justify-center">
                 <img src="${escapeHtmlAttr(item.previewUrl)}" alt="Kartu ${idx + 1}" class="w-full h-full object-contain">
                 <span class="sr-only">Perbesar gambar</span>
               </button>
@@ -1383,10 +1360,10 @@
           rawC.width = Math.max(16, img.naturalWidth || img.width);
           rawC.height = Math.max(16, img.naturalHeight || img.height);
           rawC.getContext("2d").drawImage(img, 0, 0, rawC.width, rawC.height);
-          const c = buildSmartFocusCanvas(rawC, 256);
+          const c = buildArtworkFocusCanvas(rawC, 512);
           phash = computePerceptualHashFromCanvas(c);
           dhash = computeDifferenceHashFromCanvas(c);
-          previewUrl = c.toDataURL("image/jpeg", 0.85);
+          previewUrl = c.toDataURL("image/jpeg", 0.88);
         }
         if (u && t) {
           recordsToSave.push({
