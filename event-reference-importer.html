@@ -147,11 +147,11 @@
       { key: "gatotkaca", tokens: ["gatotkaca", "satotkaca"], creator: "mawwdah2000" },
       { key: "srikandi", tokens: ["srikandi"], creator: "mawwdah2000" },
       { key: "queen d'shiva", tokens: ["queen", "shiva", "dshiva"], creator: "sudiksugiati83" },
-      { key: "perayaan 7 tahun pi network", tokens: ["perayaan", "7 tahun", "pi network"], creator: "sudiksugiati83" },
+      { key: "perayaan 7 tahun pi network", tokens: ["perayaan", "7 tahun", "pi network", "7th pi", "happy 7th"], creator: "sudiksugiati83" },
       { key: "nalaktak", tokens: ["nalaktak", "celestial architect"], creator: "Nalaktak" },
       { key: "cybernetic milestone", tokens: ["cybernetic", "milestone"], creator: "Nalaktak" },
       { key: "ashura celebration", tokens: ["ashura", "celebration"], creator: "AshuraYami" },
-      { key: "panda", tokens: ["panda", "熊猫"], creator: "9045" },
+      { key: "panda", tokens: ["panda", "熊猫", "熊貓"], creator: "9045" },
       { key: "pi day", tokens: ["派日"], creator: "9045" }
     ];
 
@@ -203,15 +203,14 @@
         .replace(/\s*\n\s*/g, " ")
         .trim();
 
-      // Remove leading/trailing stray symbols or vote counters
+      // Remove leading/trailing stray symbols or vote counters while preserving CJK/Unicode titles
       cleaned = cleaned
-        .replace(/^\s*[-–—|•:]+\s*/g, "")
-        .replace(/\s*[-–—|•:]+\s*$/g, "")
+        .replace(/^\s*[-–—|•:<>«»]+\s*/g, "")
+        .replace(/\s*[-–—|•:<>«»]+\s*$/g, "")
         .replace(/\b\d+\s*votes?\b/gi, "")
         .replace(/\bvote\b/gi, "")
         .trim();
 
-      // Repair common OCR character truncations on known titles
       if (/^ybernetic\s+milestone/i.test(cleaned)) {
         cleaned = cleaned.replace(/^ybernetic\s+milestone/i, "Cybernetic Milestone");
       }
@@ -225,7 +224,6 @@
         cleaned = "[Queen D'Shiva] - PiDay2026";
       }
 
-      // Normalize bracketed creator/character titles cleanly while preserving title accuracy
       cleaned = cleaned.replace(/\[\s*([^\]]+?)\s*\]/g, (_, inner) => `[${inner.trim()}]`);
       cleaned = cleaned.replace(/\s*-\s*(PiDay\d{4}|Halloween)\s*$/i, " - $1").trim();
       cleaned = cleaned.replace(/^\s*[-–—|•:]+\s*/g, "").trim();
@@ -447,7 +445,34 @@
       });
     }
 
-    function createHighContrastCanvas(sourceCanvas) {
+    // Center-fit & sharpen cropped card thumbnails so subject stays focused without edge clipping
+    function buildCenteredFocusCanvas(sourceCanvas, targetSize = 192, bgHex = "#0b0f19") {
+      const out = document.createElement("canvas");
+      out.width = targetSize;
+      out.height = targetSize;
+      const ctx = out.getContext("2d");
+      if (!ctx) return sourceCanvas;
+
+      ctx.fillStyle = bgHex;
+      ctx.fillRect(0, 0, targetSize, targetSize);
+
+      const sw = Math.max(1, sourceCanvas.width);
+      const sh = Math.max(1, sourceCanvas.height);
+      const pad = Math.round(targetSize * 0.06);
+      const avail = Math.max(1, targetSize - pad * 2);
+      const scale = Math.min(avail / sw, avail / sh);
+      const dw = Math.max(1, Math.round(sw * scale));
+      const dh = Math.max(1, Math.round(sh * scale));
+      const dx = Math.round((targetSize - dw) / 2);
+      const dy = Math.round((targetSize - dh) / 2);
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(sourceCanvas, 0, 0, sw, sh, dx, dy, dw, dh);
+      return out;
+    }
+
+    function createHighContrastCanvas(sourceCanvas, threshold = 158) {
       const out = document.createElement("canvas");
       out.width = sourceCanvas.width;
       out.height = sourceCanvas.height;
@@ -458,7 +483,9 @@
       const d = imgData.data;
       for (let i = 0; i < d.length; i += 4) {
         const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        const boosted = lum < 156 ? Math.max(0, (lum - 110) * 2.4) : Math.min(255, 190 + (lum - 156) * 0.85);
+        const boosted = lum < threshold
+          ? Math.max(0, (lum - (threshold - 46)) * 2.55)
+          : Math.min(255, 196 + (lum - threshold) * 0.8);
         d[i] = boosted;
         d[i + 1] = boosted;
         d[i + 2] = boosted;
@@ -555,21 +582,24 @@
         const bh = merged[i].endY - merged[i].startY;
         if (bh < minBandH || bh > ch * 0.36) continue;
 
-        const pad = Math.max(8, Math.round(bh * 0.16));
+        const pad = Math.max(10, Math.round(bh * 0.18));
         const cardTop = Math.max(0, Math.round((merged[i].startY - pad) / scale));
         const cardBottom = Math.min(h, Math.round((merged[i].endY + pad) / scale));
         const cardH = cardBottom - cardTop;
         if (cardH < 36) continue;
 
-        // Expand horizontal and vertical bounds slightly so leading characters and @username lines are never clipped
-        const thumbW = Math.min(Math.round(w * 0.24), Math.round(cardH * 1.1));
-        const thumbX = Math.max(0, Math.round(w * 0.05));
-        const textX = Math.min(w, Math.max(0, thumbX + thumbW + Math.round(w * 0.015)));
-        const textW = Math.max(60, w - textX - Math.round(w * 0.03));
+        // Balanced horizontal centering around the thumbnail & full text band
+        const thumbW = Math.min(Math.round(w * 0.25), Math.round(cardH * 1.15));
+        const thumbX = Math.max(0, Math.round(w * 0.045));
+        const textX = Math.min(w, Math.max(0, thumbX + thumbW + Math.round(w * 0.012)));
+        const textW = Math.max(60, w - textX - Math.round(w * 0.025));
+        const halfH = Math.round(cardH / 2);
 
         cards.push({
           thumbRect: { x: thumbX, y: cardTop, w: thumbW, h: cardH },
-          textRect: { x: textX, y: cardTop, w: textW, h: cardH }
+          textRect: { x: textX, y: cardTop, w: textW, h: cardH },
+          userRect: { x: textX, y: cardTop, w: textW, h: Math.max(24, Math.round(halfH * 1.05)) },
+          titleRect: { x: textX, y: Math.max(cardTop, cardTop + Math.round(halfH * 0.65)), w: textW, h: Math.max(28, cardH - Math.round(halfH * 0.65)) }
         });
       }
 
@@ -582,13 +612,16 @@
         for (let r = 0; r < approxRows; r++) {
           const y0 = Math.max(0, topOffset + r * stepH - 6);
           const h0 = Math.max(54, stepH + 4);
-          const thumbW = Math.round(w * 0.21);
-          const thumbX = Math.round(w * 0.06);
-          const textX = thumbX + thumbW + Math.round(w * 0.02);
-          const textW = w - textX - Math.round(w * 0.03);
+          const thumbW = Math.round(w * 0.22);
+          const thumbX = Math.round(w * 0.055);
+          const textX = thumbX + thumbW + Math.round(w * 0.018);
+          const textW = w - textX - Math.round(w * 0.025);
+          const halfH = Math.round(h0 / 2);
           fallbackCards.push({
             thumbRect: { x: thumbX, y: y0, w: thumbW, h: h0 },
-            textRect: { x: textX, y: y0, w: textW, h: h0 }
+            textRect: { x: textX, y: y0, w: textW, h: h0 },
+            userRect: { x: textX, y: y0, w: textW, h: Math.max(24, halfH) },
+            titleRect: { x: textX, y: y0 + Math.max(16, Math.round(h0 * 0.35)), w: textW, h: Math.max(28, Math.round(h0 * 0.65)) }
           });
         }
         return fallbackCards;
@@ -650,7 +683,6 @@
         }
       }
 
-      // Detect standalone username lines right below title/event lines
       if (!creator) {
         for (let i = 0; i < lines.length; i++) {
           const candidate = lines[i].replace(/^[^A-Za-z0-9@*]+/, "").trim();
@@ -718,7 +750,6 @@
       const currentTitle = normalizeExactTitle(item.title);
       const lowerTitle = currentTitle.toLowerCase();
 
-      // 1. Direct match against known character registry
       let matchedCreator = "";
       let matchedTitle = currentTitle;
 
@@ -730,7 +761,6 @@
         }
       }
 
-      // 2. Match against stored character & visual hash history
       if (!matchedCreator) {
         const storedProfiles = loadStoredCharacterProfiles();
         for (const prof of storedProfiles) {
@@ -740,12 +770,12 @@
           }
           if (item.phash && prof.phash && computeHammingDistanceHex(item.phash, prof.phash) <= 6) {
             matchedCreator = normalizeUsername(prof.username);
+            if (!matchedTitle && prof.titleKey) matchedTitle = prof.titleKey;
             break;
           }
         }
       }
 
-      // 3. Match against identical/similar title or visual hash in current batch
       if (!matchedCreator && Array.isArray(allBatchItems) && allBatchItems.length > 0) {
         for (const peer of allBatchItems) {
           if (peer === item || peer.id === item.id) continue;
@@ -763,7 +793,6 @@
         }
       }
 
-      // 4. Contextual adjacency fallback for multi-entry creators in sequential screenshots
       if (!matchedCreator && Array.isArray(allBatchItems) && allBatchItems.length > 1) {
         const idx = allBatchItems.findIndex((x) => x.id === item.id);
         if (idx > 0) {
@@ -820,32 +849,43 @@
       return tesseractWorkerPromise;
     }
 
+    function scoreOcrQuality(text) {
+      const t = String(text || "").trim();
+      if (!t) return 0;
+      const validChars = (t.match(/[@A-Za-z0-9._*-\u4e00-\u9fff]/g) || []).length;
+      const atBonus = t.includes("@") ? 18 : 0;
+      return validChars + atBonus;
+    }
+
     async function runOcrOnCanvas(canvas) {
       const worker = await getSharedOcrWorker();
+      const candidates = [];
+
       if (worker && typeof worker.recognize === "function") {
         try {
           const primaryRes = await worker.recognize(canvas);
           const primaryText = String(primaryRes?.data?.text || "").trim();
-          if (primaryText && /[@A-Za-z0-9\u4e00-\u9fff]/.test(primaryText)) {
-            return primaryText;
+          if (primaryText) candidates.push(primaryText);
+
+          if (scoreOcrQuality(primaryText) < 24 || !primaryText.includes("@")) {
+            const boosted = createHighContrastCanvas(canvas, 158);
+            const retryRes = await worker.recognize(boosted);
+            const retryText = String(retryRes?.data?.text || "").trim();
+            if (retryText) candidates.push(retryText);
           }
-          const boosted = createHighContrastCanvas(canvas);
-          const retryRes = await worker.recognize(boosted);
-          return String(retryRes?.data?.text || primaryText || "");
         } catch (_) {}
       }
 
-      if (window.Tesseract && typeof window.Tesseract.recognize === "function") {
+      if (!candidates.length && window.Tesseract && typeof window.Tesseract.recognize === "function") {
         try {
-          const res = await window.Tesseract.recognize(canvas, "eng", {
-            logger: () => {}
-          });
-          return String(res?.data?.text || "");
-        } catch (_) {
-          return "";
-        }
+          const res = await window.Tesseract.recognize(canvas, "eng", { logger: () => {} });
+          const txt = String(res?.data?.text || "").trim();
+          if (txt) candidates.push(txt);
+        } catch (_) {}
       }
-      return "";
+
+      candidates.sort((a, b) => scoreOcrQuality(b) - scoreOcrQuality(a));
+      return candidates[0] || "";
     }
 
     function mergeUniqueCandidates(existingList, incomingList) {
@@ -897,15 +937,13 @@
         fullCanvas.height = Math.max(16, h);
         fullCanvas.getContext("2d").drawImage(img, 0, 0, fullCanvas.width, fullCanvas.height);
 
-        const phash = computePerceptualHashFromCanvas(fullCanvas);
-        const dhash = computeDifferenceHashFromCanvas(fullCanvas);
+        const centeredCanvas = buildCenteredFocusCanvas(fullCanvas, 224);
+        const phash = computePerceptualHashFromCanvas(centeredCanvas);
+        const dhash = computeDifferenceHashFromCanvas(centeredCanvas);
 
-        const thumbCanvas = document.createElement("canvas");
-        thumbCanvas.width = 112;
-        thumbCanvas.height = 112;
-        thumbCanvas.getContext("2d").drawImage(fullCanvas, 0, 0, 112, 112);
-        const previewUrl = thumbCanvas.toDataURL("image/jpeg", 0.82);
-        activeSinglePreviewUrl = fullCanvas.toDataURL("image/jpeg", 0.9);
+        const thumbCanvas = buildCenteredFocusCanvas(fullCanvas, 128);
+        const previewUrl = thumbCanvas.toDataURL("image/jpeg", 0.85);
+        activeSinglePreviewUrl = fullCanvas.toDataURL("image/jpeg", 0.92);
 
         const previewBtn = document.getElementById("btnPreviewSingleImage");
         if (previewBtn) previewBtn.classList.remove("hidden");
@@ -972,8 +1010,7 @@
             const cropCanvas = document.createElement("canvas");
             cropCanvas.width = Math.max(16, card.thumbRect.w);
             cropCanvas.height = Math.max(16, card.thumbRect.h);
-            const cCtx = cropCanvas.getContext("2d");
-            cCtx.drawImage(
+            cropCanvas.getContext("2d").drawImage(
               img,
               card.thumbRect.x,
               card.thumbRect.y,
@@ -985,16 +1022,16 @@
               cropCanvas.height
             );
 
-            const phash = computePerceptualHashFromCanvas(cropCanvas);
-            const dhash = computeDifferenceHashFromCanvas(cropCanvas);
-            const previewDataUrl = cropCanvas.toDataURL("image/jpeg", 0.8);
-            const fullPreviewUrl = cropCanvas.toDataURL("image/jpeg", 0.92);
+            const centeredThumb = buildCenteredFocusCanvas(cropCanvas, 192);
+            const phash = computePerceptualHashFromCanvas(centeredThumb);
+            const dhash = computeDifferenceHashFromCanvas(centeredThumb);
+            const previewDataUrl = centeredThumb.toDataURL("image/jpeg", 0.85);
+            const fullPreviewUrl = cropCanvas.toDataURL("image/jpeg", 0.94);
 
             const textCanvas = document.createElement("canvas");
             textCanvas.width = Math.max(24, card.textRect.w * 2);
             textCanvas.height = Math.max(24, card.textRect.h * 2);
-            const xCtx = textCanvas.getContext("2d");
-            xCtx.drawImage(
+            textCanvas.getContext("2d").drawImage(
               img,
               card.textRect.x,
               card.textRect.y,
@@ -1007,7 +1044,29 @@
             );
 
             const ocrText = await runOcrOnCanvas(textCanvas);
-            const parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
+            let parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
+
+            // Focused secondary pass on username ROI if creator was missed
+            if (!parsed.creator && card.userRect) {
+              const userCanvas = document.createElement("canvas");
+              userCanvas.width = Math.max(24, card.userRect.w * 2);
+              userCanvas.height = Math.max(24, card.userRect.h * 2);
+              userCanvas.getContext("2d").drawImage(
+                img,
+                card.userRect.x,
+                card.userRect.y,
+                card.userRect.w,
+                card.userRect.h,
+                0,
+                0,
+                userCanvas.width,
+                userCanvas.height
+              );
+              const userOcr = await runOcrOnCanvas(userCanvas);
+              const userParsed = parseTitleAndCreatorFromOcr(userOcr, eventCode);
+              if (userParsed.creator) parsed.creator = userParsed.creator;
+              if (!parsed.title && userParsed.title) parsed.title = userParsed.title;
+            }
 
             newItems.push({
               id: `${Date.now()}_${fIdx}_${cIdx}`,
@@ -1054,8 +1113,8 @@
           const titleExact = normalizeExactTitle(item.title);
           return `
             <div class="bg-gray-900 border border-gray-800 rounded-xl p-2 flex items-start gap-2">
-              <button type="button" onclick="openCandidateLightbox(${idx})" title="Klik untuk memperbesar gambar" class="group relative w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 shrink-0 cursor-pointer transition">
-                <img src="${escapeHtmlAttr(item.previewUrl)}" alt="Kartu ${idx + 1}" class="w-full h-full object-cover">
+              <button type="button" onclick="openCandidateLightbox(${idx})" title="Klik untuk memperbesar gambar" class="group relative w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 shrink-0 cursor-pointer transition bg-gray-950 flex items-center justify-center">
+                <img src="${escapeHtmlAttr(item.previewUrl)}" alt="Kartu ${idx + 1}" class="w-full h-full object-contain">
                 <span class="sr-only">Perbesar gambar</span>
               </button>
               <div class="flex-1 min-w-0 space-y-1">
@@ -1321,13 +1380,14 @@
         let previewUrl = null;
         if (file) {
           const img = await loadImageElement(file);
-          const c = document.createElement("canvas");
-          c.width = 64;
-          c.height = 64;
-          c.getContext("2d").drawImage(img, 0, 0, 64, 64);
+          const rawC = document.createElement("canvas");
+          rawC.width = Math.max(16, img.naturalWidth || img.width);
+          rawC.height = Math.max(16, img.naturalHeight || img.height);
+          rawC.getContext("2d").drawImage(img, 0, 0, rawC.width, rawC.height);
+          const c = buildCenteredFocusCanvas(rawC, 128);
           phash = computePerceptualHashFromCanvas(c);
           dhash = computeDifferenceHashFromCanvas(c);
-          previewUrl = c.toDataURL("image/jpeg", 0.75);
+          previewUrl = c.toDataURL("image/jpeg", 0.8);
         }
         if (u && t) {
           recordsToSave.push({
