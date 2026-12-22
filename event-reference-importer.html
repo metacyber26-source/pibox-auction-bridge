@@ -138,7 +138,6 @@
     let syncBroadcastChannel = null;
     let autoRefreshTimer = null;
 
-    // Seeded character and creator reference dictionary for silent inference
     const KNOWN_CHARACTER_REGISTRY = [
       { key: "sang pangeran", tokens: ["pangeran", "prince"], creator: "parti61" },
       { key: "sang putri", tokens: ["putri", "princess"], creator: "parti61" },
@@ -203,7 +202,6 @@
         .replace(/\s*\n\s*/g, " ")
         .trim();
 
-      // Remove leading/trailing stray symbols or vote counters while preserving CJK/Unicode titles
       cleaned = cleaned
         .replace(/^\s*[-–—|•:<>«»]+\s*/g, "")
         .replace(/\s*[-–—|•:<>«»]+\s*$/g, "")
@@ -241,7 +239,6 @@
       if (!val || val === "-") {
         return { raw: "-", iso: null };
       }
-
       const isoCandidate = val.includes("T") ? val : val.replace(" ", "T");
       const parsed = new Date(isoCandidate);
       const iso = !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : null;
@@ -445,8 +442,53 @@
       });
     }
 
-    // Center-fit & sharpen cropped card thumbnails so subject stays focused without edge clipping
-    function buildCenteredFocusCanvas(sourceCanvas, targetSize = 192, bgHex = "#0b0f19") {
+    // Detect non-background subject bounding box inside a crop so centering never clips edges
+    function computeSubjectFocusRect(sourceCanvas) {
+      const sw = Math.max(1, sourceCanvas.width);
+      const sh = Math.max(1, sourceCanvas.height);
+      const ctx = sourceCanvas.getContext("2d");
+      if (!ctx) return { x: 0, y: 0, w: sw, h: sh };
+
+      const data = ctx.getImageData(0, 0, sw, sh).data;
+      const bgR = data[0];
+      const bgG = data[1];
+      const bgB = data[2];
+
+      let minX = sw;
+      let minY = sh;
+      let maxX = -1;
+      let maxY = -1;
+
+      for (let y = 0; y < sh; y++) {
+        for (let x = 0; x < sw; x++) {
+          const i = (y * sw + x) * 4;
+          const diff =
+            Math.abs(data[i] - bgR) +
+            Math.abs(data[i + 1] - bgG) +
+            Math.abs(data[i + 2] - bgB);
+          if (diff > 34) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+
+      if (maxX <= minX || maxY <= minY) {
+        return { x: 0, y: 0, w: sw, h: sh };
+      }
+
+      const padX = Math.max(4, Math.round((maxX - minX) * 0.12));
+      const padY = Math.max(4, Math.round((maxY - minY) * 0.12));
+      const x = Math.max(0, minX - padX);
+      const y = Math.max(0, minY - padY);
+      const w = Math.min(sw - x, (maxX - minX) + padX * 2);
+      const h = Math.min(sh - y, (maxY - minY) + padY * 2);
+      return { x, y, w, h };
+    }
+
+    function buildSmartFocusCanvas(sourceCanvas, targetSize = 256, bgHex = "#030712") {
       const out = document.createElement("canvas");
       out.width = targetSize;
       out.height = targetSize;
@@ -456,19 +498,18 @@
       ctx.fillStyle = bgHex;
       ctx.fillRect(0, 0, targetSize, targetSize);
 
-      const sw = Math.max(1, sourceCanvas.width);
-      const sh = Math.max(1, sourceCanvas.height);
-      const pad = Math.round(targetSize * 0.06);
+      const focus = computeSubjectFocusRect(sourceCanvas);
+      const pad = Math.round(targetSize * 0.08);
       const avail = Math.max(1, targetSize - pad * 2);
-      const scale = Math.min(avail / sw, avail / sh);
-      const dw = Math.max(1, Math.round(sw * scale));
-      const dh = Math.max(1, Math.round(sh * scale));
+      const scale = Math.min(avail / Math.max(1, focus.w), avail / Math.max(1, focus.h));
+      const dw = Math.max(1, Math.round(focus.w * scale));
+      const dh = Math.max(1, Math.round(focus.h * scale));
       const dx = Math.round((targetSize - dw) / 2);
       const dy = Math.round((targetSize - dh) / 2);
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(sourceCanvas, 0, 0, sw, sh, dx, dy, dw, dh);
+      ctx.drawImage(sourceCanvas, focus.x, focus.y, focus.w, focus.h, dx, dy, dw, dh);
       return out;
     }
 
@@ -494,6 +535,42 @@
       return out;
     }
 
+    function detectThumbnailBoundsInBand(imgData, cw, topY, botY, fullW) {
+      const scanMaxX = Math.floor(cw * 0.42);
+      let left = cw;
+      let right = 0;
+      let activeCols = 0;
+
+      for (let x = Math.floor(cw * 0.01); x < scanMaxX; x++) {
+        let colEnergy = 0;
+        for (let y = topY; y < botY; y += 2) {
+          const idx = (y * cw + x) * 4;
+          const maxC = Math.max(imgData[idx], imgData[idx + 1], imgData[idx + 2]);
+          const minC = Math.min(imgData[idx], imgData[idx + 1], imgData[idx + 2]);
+          const lum = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+          if ((maxC - minC) > 22 || (lum > 38 && lum < 238)) {
+            colEnergy++;
+          }
+        }
+        if (colEnergy >= Math.max(3, Math.round((botY - topY) * 0.12))) {
+          if (x < left) left = x;
+          if (x > right) right = x;
+          activeCols++;
+        }
+      }
+
+      if (activeCols < 8 || right <= left) {
+        const fallbackW = Math.min(Math.round(fullW * 0.28), Math.round((botY - topY) * 1.25));
+        return { x: Math.max(0, Math.round(fullW * 0.02)), w: fallbackW };
+      }
+
+      const scaleRatio = fullW / cw;
+      const pad = Math.max(4, Math.round((right - left) * scaleRatio * 0.14));
+      const x = Math.max(0, Math.round(left * scaleRatio) - pad);
+      const rightScaled = Math.min(fullW, Math.round(right * scaleRatio) + pad);
+      return { x, w: Math.max(36, rightScaled - x) };
+    }
+
     function detectCardRowsInScreenshot(img) {
       const w = img.naturalWidth || img.width;
       const h = img.naturalHeight || img.height;
@@ -506,10 +583,11 @@
 
       const cw = workCanvas.width;
       const ch = workCanvas.height;
-      const imgData = ctx.getImageData(0, 0, cw, ch).data;
+      const imgDataObj = ctx.getImageData(0, 0, cw, ch);
+      const imgData = imgDataObj.data;
 
-      const xStart = Math.floor(cw * 0.04);
-      const xEnd = Math.floor(cw * 0.34);
+      const xStart = Math.floor(cw * 0.02);
+      const xEnd = Math.floor(cw * 0.42);
       const rowScores = new Float32Array(ch);
 
       for (let y = 1; y < ch - 1; y++) {
@@ -524,8 +602,7 @@
             Math.abs(imgData[idx + 2] - imgData[idxUp + 2]);
           const maxC = Math.max(imgData[idx], imgData[idx + 1], imgData[idx + 2]);
           const minC = Math.min(imgData[idx], imgData[idx + 1], imgData[idx + 2]);
-          const sat = maxC - minC;
-          diffSum += d * 0.65 + sat * 0.35;
+          diffSum += d * 0.65 + (maxC - minC) * 0.35;
           count++;
         }
         rowScores[y] = count > 0 ? diffSum / count : 0;
@@ -580,23 +657,21 @@
       const cards = [];
       for (let i = 0; i < merged.length; i++) {
         const bh = merged[i].endY - merged[i].startY;
-        if (bh < minBandH || bh > ch * 0.36) continue;
+        if (bh < minBandH || bh > ch * 0.38) continue;
 
-        const pad = Math.max(10, Math.round(bh * 0.18));
+        const pad = Math.max(12, Math.round(bh * 0.22));
         const cardTop = Math.max(0, Math.round((merged[i].startY - pad) / scale));
         const cardBottom = Math.min(h, Math.round((merged[i].endY + pad) / scale));
         const cardH = cardBottom - cardTop;
         if (cardH < 36) continue;
 
-        // Balanced horizontal centering around the thumbnail & full text band
-        const thumbW = Math.min(Math.round(w * 0.25), Math.round(cardH * 1.15));
-        const thumbX = Math.max(0, Math.round(w * 0.045));
-        const textX = Math.min(w, Math.max(0, thumbX + thumbW + Math.round(w * 0.012)));
-        const textW = Math.max(60, w - textX - Math.round(w * 0.025));
+        const thumbBounds = detectThumbnailBoundsInBand(imgData, cw, merged[i].startY, merged[i].endY, w);
+        const textX = Math.min(w, Math.max(0, thumbBounds.x + thumbBounds.w + Math.round(w * 0.012)));
+        const textW = Math.max(60, w - textX - Math.round(w * 0.02));
         const halfH = Math.round(cardH / 2);
 
         cards.push({
-          thumbRect: { x: thumbX, y: cardTop, w: thumbW, h: cardH },
+          thumbRect: { x: thumbBounds.x, y: cardTop, w: thumbBounds.w, h: cardH },
           textRect: { x: textX, y: cardTop, w: textW, h: cardH },
           userRect: { x: textX, y: cardTop, w: textW, h: Math.max(24, Math.round(halfH * 1.05)) },
           titleRect: { x: textX, y: Math.max(cardTop, cardTop + Math.round(halfH * 0.65)), w: textW, h: Math.max(28, cardH - Math.round(halfH * 0.65)) }
@@ -612,10 +687,10 @@
         for (let r = 0; r < approxRows; r++) {
           const y0 = Math.max(0, topOffset + r * stepH - 6);
           const h0 = Math.max(54, stepH + 4);
-          const thumbW = Math.round(w * 0.22);
-          const thumbX = Math.round(w * 0.055);
-          const textX = thumbX + thumbW + Math.round(w * 0.018);
-          const textW = w - textX - Math.round(w * 0.025);
+          const thumbW = Math.round(w * 0.25);
+          const thumbX = Math.round(w * 0.03);
+          const textX = thumbX + thumbW + Math.round(w * 0.015);
+          const textW = w - textX - Math.round(w * 0.02);
           const halfH = Math.round(h0 / 2);
           fallbackCards.push({
             thumbRect: { x: thumbX, y: y0, w: thumbW, h: h0 },
@@ -646,15 +721,11 @@
         let clean = line.replace(/@[A-Za-z0-9._*-]{1,38}/g, " ").trim();
         clean = clean.replace(/\b[A-Za-z0-9._-]{1,12}\*+[A-Za-z0-9._*-]{0,16}\b/g, " ").trim();
         clean = normalizeExactTitle(clean);
-        if (clean) {
-          titleParts.push(clean);
-        }
+        if (clean) titleParts.push(clean);
       }
 
       let joined = normalizeExactTitle(titleParts.join(" "));
-      if (!joined && eventCode) {
-        joined = normalizeExactTitle(eventCode);
-      }
+      if (!joined && eventCode) joined = normalizeExactTitle(eventCode);
       return joined;
     }
 
@@ -669,8 +740,7 @@
       let eventName = normalizeEventColumnValue("", eventCode);
 
       for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const atMatch = line.match(/@([A-Za-z0-9._*-]{1,38})/);
+        const atMatch = lines[i].match(/@([A-Za-z0-9._*-]{1,38})/);
         if (atMatch && !creator) {
           creator = normalizeUsername(atMatch[1]);
         }
@@ -704,15 +774,9 @@
       }
 
       const detectedTime = extractDateTimeFromOcrText(rawStr);
-      return {
-        title: exactTitle,
-        creator,
-        eventName,
-        onchainTime: detectedTime
-      };
+      return { title: exactTitle, creator, eventName, onchainTime: detectedTime };
     }
 
-    // Silent background character & creator intelligence
     function loadStoredCharacterProfiles() {
       try {
         const raw = localStorage.getItem(CHARACTER_PROFILE_STORAGE_KEY);
@@ -754,8 +818,7 @@
       let matchedTitle = currentTitle;
 
       for (const entry of KNOWN_CHARACTER_REGISTRY) {
-        const hit = entry.tokens.some((tok) => lowerTitle.includes(tok.toLowerCase()));
-        if (hit) {
+        if (entry.tokens.some((tok) => lowerTitle.includes(tok.toLowerCase()))) {
           matchedCreator = normalizeUsername(entry.creator);
           break;
         }
@@ -798,22 +861,14 @@
         if (idx > 0) {
           const prevUser = normalizeUsername(allBatchItems[idx - 1]?.username);
           const nextUser = normalizeUsername(allBatchItems[idx + 1]?.username);
-          if (prevUser && nextUser && prevUser === nextUser) {
-            matchedCreator = prevUser;
-          }
+          if (prevUser && nextUser && prevUser === nextUser) matchedCreator = prevUser;
         }
       }
 
       const finalUser = currentUser || matchedCreator || "";
-      if (!matchedTitle && finalUser) {
-        matchedTitle = `Karya ${finalUser}`;
-      }
+      if (!matchedTitle && finalUser) matchedTitle = `Karya ${finalUser}`;
 
-      return {
-        ...item,
-        username: finalUser,
-        title: normalizeExactTitle(matchedTitle)
-      };
+      return { ...item, username: finalUser, title: normalizeExactTitle(matchedTitle) };
     }
 
     function applySilentCharacterIntelligence(items) {
@@ -824,22 +879,14 @@
     }
 
     async function getSharedOcrWorker() {
-      if (!window.Tesseract || typeof window.Tesseract.createWorker !== "function") {
-        return null;
-      }
+      if (!window.Tesseract || typeof window.Tesseract.createWorker !== "function") return null;
       if (!tesseractWorkerPromise) {
         tesseractWorkerPromise = (async () => {
           try {
-            const worker = await window.Tesseract.createWorker("eng+chi_sim", 1, {
-              logger: () => {}
-            });
-            return worker;
+            return await window.Tesseract.createWorker("eng+chi_sim", 1, { logger: () => {} });
           } catch (_) {
             try {
-              const fallbackWorker = await window.Tesseract.createWorker("eng", 1, {
-                logger: () => {}
-              });
-              return fallbackWorker;
+              return await window.Tesseract.createWorker("eng", 1, { logger: () => {} });
             } catch (_) {
               return null;
             }
@@ -853,8 +900,7 @@
       const t = String(text || "").trim();
       if (!t) return 0;
       const validChars = (t.match(/[@A-Za-z0-9._*-\u4e00-\u9fff]/g) || []).length;
-      const atBonus = t.includes("@") ? 18 : 0;
-      return validChars + atBonus;
+      return validChars + (t.includes("@") ? 18 : 0);
     }
 
     async function runOcrOnCanvas(canvas) {
@@ -866,7 +912,6 @@
           const primaryRes = await worker.recognize(canvas);
           const primaryText = String(primaryRes?.data?.text || "").trim();
           if (primaryText) candidates.push(primaryText);
-
           if (scoreOcrQuality(primaryText) < 24 || !primaryText.includes("@")) {
             const boosted = createHighContrastCanvas(canvas, 158);
             const retryRes = await worker.recognize(boosted);
@@ -899,18 +944,12 @@
         const key = `${cleanUser.toLowerCase()}|${cleanEvent.toLowerCase()}|${cleanTitle.toLowerCase()}|${String(item.phash || "").toLowerCase()}`;
         if (!seen.has(key)) {
           seen.add(key);
-          combined.push({
-            ...item,
-            username: cleanUser,
-            eventName: cleanEvent,
-            title: cleanTitle
-          });
+          combined.push({ ...item, username: cleanUser, eventName: cleanEvent, title: cleanTitle });
         }
       };
 
       (existingList || []).forEach(pushNormalized);
       (incomingList || []).forEach(pushNormalized);
-
       return applySilentCharacterIntelligence(combined);
     }
 
@@ -920,10 +959,7 @@
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
       const formOnchainVal = document.getElementById("onchainTimeInput")?.value?.trim() || "";
       const manualUser = normalizeUsername(document.getElementById("singleUsernameInput")?.value || "");
-      const manualEvent = normalizeEventColumnValue(
-        document.getElementById("singleEventFieldInput")?.value || "",
-        eventCode
-      );
+      const manualEvent = normalizeEventColumnValue(document.getElementById("singleEventFieldInput")?.value || "", eventCode);
       const manualTitle = normalizeExactTitle(document.getElementById("singleTitleInput")?.value || "");
 
       setImporterStatus(`Sedang memproses penyimpanan & pemindaian gambar tunggal (${file.name})...`, "processing");
@@ -937,13 +973,12 @@
         fullCanvas.height = Math.max(16, h);
         fullCanvas.getContext("2d").drawImage(img, 0, 0, fullCanvas.width, fullCanvas.height);
 
-        const centeredCanvas = buildCenteredFocusCanvas(fullCanvas, 224);
+        const centeredCanvas = buildSmartFocusCanvas(fullCanvas, 256);
         const phash = computePerceptualHashFromCanvas(centeredCanvas);
         const dhash = computeDifferenceHashFromCanvas(centeredCanvas);
 
-        const thumbCanvas = buildCenteredFocusCanvas(fullCanvas, 128);
-        const previewUrl = thumbCanvas.toDataURL("image/jpeg", 0.85);
-        activeSinglePreviewUrl = fullCanvas.toDataURL("image/jpeg", 0.92);
+        const previewUrl = centeredCanvas.toDataURL("image/jpeg", 0.88);
+        activeSinglePreviewUrl = fullCanvas.toDataURL("image/jpeg", 0.94);
 
         const previewBtn = document.getElementById("btnPreviewSingleImage");
         if (previewBtn) previewBtn.classList.remove("hidden");
@@ -978,9 +1013,7 @@
 
         extractedCandidates = [candidate];
         renderExtractedCandidates();
-        setImporterStatus(
-          "Gambar tunggal dipindai (1 item). Periksa username, event, dan judul lalu klik Simpan Peserta ke Index."
-        );
+        setImporterStatus("Gambar tunggal dipindai (1 item). Periksa username, event, dan judul lalu klik Simpan Peserta ke Index.");
       } finally {
         isProcessingScanner = false;
       }
@@ -997,10 +1030,7 @@
       try {
         for (let fIdx = 0; fIdx < fileList.length; fIdx++) {
           const file = fileList[fIdx];
-          setImporterStatus(
-            `Sedang memproses SS ${fIdx + 1}/${fileList.length} (${file.name})...`,
-            "processing"
-          );
+          setImporterStatus(`Sedang memproses SS ${fIdx + 1}/${fileList.length} (${file.name})...`, "processing");
           const img = await loadImageElement(file);
           const cards = detectCardRowsInScreenshot(img);
 
@@ -1022,11 +1052,11 @@
               cropCanvas.height
             );
 
-            const centeredThumb = buildCenteredFocusCanvas(cropCanvas, 192);
+            const centeredThumb = buildSmartFocusCanvas(cropCanvas, 256);
             const phash = computePerceptualHashFromCanvas(centeredThumb);
             const dhash = computeDifferenceHashFromCanvas(centeredThumb);
-            const previewDataUrl = centeredThumb.toDataURL("image/jpeg", 0.85);
-            const fullPreviewUrl = cropCanvas.toDataURL("image/jpeg", 0.94);
+            const previewDataUrl = centeredThumb.toDataURL("image/jpeg", 0.88);
+            const fullPreviewUrl = cropCanvas.toDataURL("image/jpeg", 0.95);
 
             const textCanvas = document.createElement("canvas");
             textCanvas.width = Math.max(24, card.textRect.w * 2);
@@ -1044,9 +1074,8 @@
             );
 
             const ocrText = await runOcrOnCanvas(textCanvas);
-            let parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
+            const parsed = parseTitleAndCreatorFromOcr(ocrText, eventCode);
 
-            // Focused secondary pass on username ROI if creator was missed
             if (!parsed.creator && card.userRect) {
               const userCanvas = document.createElement("canvas");
               userCanvas.width = Math.max(24, card.userRect.w * 2);
@@ -1062,8 +1091,7 @@
                 userCanvas.width,
                 userCanvas.height
               );
-              const userOcr = await runOcrOnCanvas(userCanvas);
-              const userParsed = parseTitleAndCreatorFromOcr(userOcr, eventCode);
+              const userParsed = parseTitleAndCreatorFromOcr(await runOcrOnCanvas(userCanvas), eventCode);
               if (userParsed.creator) parsed.creator = userParsed.creator;
               if (!parsed.title && userParsed.title) parsed.title = userParsed.title;
             }
@@ -1145,15 +1173,10 @@
     function updateCandidateField(idx, field, val) {
       if (!extractedCandidates[idx]) return;
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
-      if (field === "username") {
-        extractedCandidates[idx].username = normalizeUsername(val);
-      } else if (field === "eventName") {
-        extractedCandidates[idx].eventName = normalizeEventColumnValue(val, eventCode);
-      } else if (field === "title") {
-        extractedCandidates[idx].title = normalizeExactTitle(val);
-      } else {
-        extractedCandidates[idx][field] = String(val || "").trim();
-      }
+      if (field === "username") extractedCandidates[idx].username = normalizeUsername(val);
+      else if (field === "eventName") extractedCandidates[idx].eventName = normalizeEventColumnValue(val, eventCode);
+      else if (field === "title") extractedCandidates[idx].title = normalizeExactTitle(val);
+      else extractedCandidates[idx][field] = String(val || "").trim();
       extractedCandidates = applySilentCharacterIntelligence(extractedCandidates);
     }
 
@@ -1172,7 +1195,6 @@
             r
           ])
         );
-
         records.forEach((rec) => {
           const cleanUser = normalizeUsername(rec.username);
           const cleanEvent = normalizeEventColumnValue(rec.event_code);
@@ -1190,7 +1212,6 @@
             updated_at: rec.updated_at || new Date().toISOString()
           });
         });
-
         localStorage.setItem(CREATOR_REF_STORAGE_KEY, JSON.stringify(Array.from(mapByKey.values()).slice(-3000)));
       } catch (_) {}
     }
@@ -1222,9 +1243,7 @@
 
     function sanitizeRecordForSchema(record) {
       const out = { ...record };
-      unsupportedIndexColumns.forEach((col) => {
-        delete out[col];
-      });
+      unsupportedIndexColumns.forEach((col) => { delete out[col]; });
       return out;
     }
 
@@ -1237,10 +1256,7 @@
     function isConflictConstraintError(err) {
       const code = String(err?.code || "");
       const msg = String(err?.message || err?.details || "");
-      return (
-        code === "42P10" ||
-        /no unique or exclusion constraint matching the ON CONFLICT/i.test(msg)
-      );
+      return code === "42P10" || /no unique or exclusion constraint matching the ON CONFLICT/i.test(msg);
     }
 
     async function upsertOrInsertBatch(batch) {
@@ -1261,15 +1277,10 @@
             .limit(1);
 
           if (Array.isArray(existingRows) && existingRows.length > 0 && existingRows[0]?.id !== undefined) {
-            const { error: updErr } = await supabaseClient
-              .from(INDEX_TABLE_NAME)
-              .update(row)
-              .eq("id", existingRows[0].id);
+            const { error: updErr } = await supabaseClient.from(INDEX_TABLE_NAME).update(row).eq("id", existingRows[0].id);
             if (updErr) return { ok: false, error: updErr };
           } else {
-            const { error: insErr } = await supabaseClient
-              .from(INDEX_TABLE_NAME)
-              .insert([row]);
+            const { error: insErr } = await supabaseClient.from(INDEX_TABLE_NAME).insert([row]);
             if (insErr) return { ok: false, error: insErr };
           }
         }
@@ -1293,11 +1304,7 @@
 
           for (let attempt = 0; attempt < 10; attempt++) {
             const res = await upsertOrInsertBatch(batch);
-            if (res.ok) {
-              savedChunk = true;
-              break;
-            }
-
+            if (res.ok) { savedChunk = true; break; }
             lastError = res.error;
             const missingCol = extractMissingColumnFromError(lastError);
             if (missingCol) {
@@ -1305,7 +1312,6 @@
               batch = batch.map(sanitizeRecordForSchema);
               continue;
             }
-
             if (/conflict|unique|duplicate/i.test(String(lastError?.message || ""))) {
               for (const row of batch) {
                 await supabaseClient
@@ -1318,13 +1324,10 @@
               savedChunk = true;
               break;
             }
-
             break;
           }
 
-          if (!savedChunk) {
-            throw new Error(lastError?.message || "Gagal menyimpan ke Supabase.");
-          }
+          if (!savedChunk) throw new Error(lastError?.message || "Gagal menyimpan ke Supabase.");
         }
       }
 
@@ -1340,7 +1343,6 @@
       const batchKey = document.getElementById("eventBatchSelect")?.value || "event_3";
       const defaultOnchain = normalizeOnchainTimeInput(document.getElementById("onchainTimeInput")?.value || "");
       const nowIso = new Date().toISOString();
-
       const recordsToSave = [];
 
       if (extractedCandidates.length > 0) {
@@ -1369,10 +1371,7 @@
         }
       } else {
         const u = normalizeUsername(document.getElementById("singleUsernameInput")?.value || "");
-        const ev = normalizeEventColumnValue(
-          document.getElementById("singleEventFieldInput")?.value || "",
-          eventCode
-        );
+        const ev = normalizeEventColumnValue(document.getElementById("singleEventFieldInput")?.value || "", eventCode);
         const t = normalizeExactTitle(document.getElementById("singleTitleInput")?.value || "");
         const file = document.getElementById("singleImageInput")?.files?.[0];
         let phash = "";
@@ -1384,10 +1383,10 @@
           rawC.width = Math.max(16, img.naturalWidth || img.width);
           rawC.height = Math.max(16, img.naturalHeight || img.height);
           rawC.getContext("2d").drawImage(img, 0, 0, rawC.width, rawC.height);
-          const c = buildCenteredFocusCanvas(rawC, 128);
+          const c = buildSmartFocusCanvas(rawC, 256);
           phash = computePerceptualHashFromCanvas(c);
           dhash = computeDifferenceHashFromCanvas(c);
-          previewUrl = c.toDataURL("image/jpeg", 0.8);
+          previewUrl = c.toDataURL("image/jpeg", 0.85);
         }
         if (u && t) {
           recordsToSave.push({
@@ -1414,10 +1413,7 @@
 
       isSavingIndex = true;
       const saveBtn = document.getElementById("btnSaveSingleOrScanned");
-      if (saveBtn) {
-        saveBtn.disabled = true;
-        saveBtn.textContent = "⏳ Sedang Proses Penyimpanan...";
-      }
+      if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "⏳ Sedang Proses Penyimpanan..."; }
       setImporterStatus(`Sedang memproses penyimpanan ${recordsToSave.length} data ke index...`, "processing");
 
       try {
@@ -1425,29 +1421,18 @@
         extractedCandidates = [];
         renderExtractedCandidates();
         activeSinglePreviewUrl = "";
-        const previewBtn = document.getElementById("btnPreviewSingleImage");
-        if (previewBtn) previewBtn.classList.add("hidden");
-        const singleFileEl = document.getElementById("singleImageInput");
-        if (singleFileEl) singleFileEl.value = "";
-        const multiFileEl = document.getElementById("ssFilesInput");
-        if (multiFileEl) multiFileEl.value = "";
-        const uEl = document.getElementById("singleUsernameInput");
-        if (uEl) uEl.value = "";
-        const evEl = document.getElementById("singleEventFieldInput");
-        if (evEl) evEl.value = "";
-        const tEl = document.getElementById("singleTitleInput");
-        if (tEl) tEl.value = "";
-
+        document.getElementById("btnPreviewSingleImage")?.classList.add("hidden");
+        ["singleImageInput", "ssFilesInput", "singleUsernameInput", "singleEventFieldInput", "singleTitleInput"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = "";
+        });
         setImporterStatus("Proses input data selesai", "success");
         alert("Proses input data selesai");
       } catch (err) {
         setImporterStatus("Gagal menyimpan: " + (err?.message || "Unknown error"), "error");
       } finally {
         isSavingIndex = false;
-        if (saveBtn) {
-          saveBtn.disabled = false;
-          saveBtn.textContent = "Simpan Peserta ke Index";
-        }
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "Simpan Peserta ke Index"; }
       }
     }
 
@@ -1467,7 +1452,7 @@
 
       for (let i = 0; i < lines.length; i++) {
         const parts = lines[i].split("|").map((p) => p.trim());
-        let u = normalizeUsername(parts[0] || "");
+        const u = normalizeUsername(parts[0] || "");
         let ev = defaultEventCode;
         let t = "";
         let rawTime = fallbackTime.raw;
@@ -1476,27 +1461,15 @@
         if (parts.length >= 3) {
           ev = normalizeEventColumnValue(parts[1], defaultEventCode);
           t = normalizeExactTitle(parts[2] || "");
-          if (parts[3] && /^[0-9a-f]{12,64}$/i.test(parts[3])) {
-            phash = parts[3];
-          } else if (parts[3]) {
-            rawTime = parts[3];
-          }
-          if (parts[4]) {
-            phash = parts[4];
-          }
+          if (parts[3] && /^[0-9a-f]{12,64}$/i.test(parts[3])) phash = parts[3];
+          else if (parts[3]) rawTime = parts[3];
+          if (parts[4]) phash = parts[4];
         } else {
           t = normalizeExactTitle(parts[1] || "");
         }
 
         if (!t) continue;
-        parsedDrafts.push({
-          id: `bulk_${i}`,
-          username: u,
-          eventName: ev,
-          title: t,
-          rawTime,
-          phash
-        });
+        parsedDrafts.push({ id: `bulk_${i}`, username: u, eventName: ev, title: t, rawTime, phash });
       }
 
       const enrichedDrafts = applySilentCharacterIntelligence(parsedDrafts);
@@ -1528,10 +1501,7 @@
 
       isSavingIndex = true;
       const bulkBtn = document.getElementById("btnBulkImport");
-      if (bulkBtn) {
-        bulkBtn.disabled = true;
-        bulkBtn.textContent = "⏳ Sedang Proses Penyimpanan...";
-      }
+      if (bulkBtn) { bulkBtn.disabled = true; bulkBtn.textContent = "⏳ Sedang Proses Penyimpanan..."; }
       setImporterStatus(`Sedang memproses penyimpanan ${records.length} baris ke index...`, "processing");
 
       try {
@@ -1542,10 +1512,7 @@
         setImporterStatus("Gagal impor massal: " + (err?.message || "Unknown error"), "error");
       } finally {
         isSavingIndex = false;
-        if (bulkBtn) {
-          bulkBtn.disabled = false;
-          bulkBtn.textContent = "Impor Baris Massal";
-        }
+        if (bulkBtn) { bulkBtn.disabled = false; bulkBtn.textContent = "Impor Baris Massal"; }
       }
     }
 
@@ -1556,12 +1523,8 @@
           syncBroadcastChannel.onmessage = (ev) => {
             const payload = ev?.data;
             if (!payload || isSavingIndex || isProcessingScanner) return;
-            if (payload.type === "event_index_updated") {
-              try {
-                if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
-                  window.EventVerifierCore.clearCache();
-                }
-              } catch (_) {}
+            if (payload.type === "event_index_updated" && window.EventVerifierCore?.clearCache) {
+              window.EventVerifierCore.clearCache();
             }
           };
         }
@@ -1569,55 +1532,28 @@
 
       window.addEventListener("storage", (ev) => {
         if (!ev || isSavingIndex || isProcessingScanner) return;
-        if (ev.key === LOCAL_INDEX_CACHE_KEY || ev.key === CREATOR_REF_STORAGE_KEY || ev.key === CHARACTER_PROFILE_STORAGE_KEY) {
-          try {
-            if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
-              window.EventVerifierCore.clearCache();
-            }
-          } catch (_) {}
+        if ([LOCAL_INDEX_CACHE_KEY, CREATOR_REF_STORAGE_KEY, CHARACTER_PROFILE_STORAGE_KEY].includes(ev.key)) {
+          window.EventVerifierCore?.clearCache?.();
         }
       });
 
-      document.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape") {
-          closeImageLightbox();
-        }
-      });
-
+      document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeImageLightbox(); });
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible" && !isSavingIndex && !isProcessingScanner) {
-          try {
-            if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
-              window.EventVerifierCore.clearCache();
-            }
-          } catch (_) {}
+          window.EventVerifierCore?.clearCache?.();
         }
       });
 
-      if (autoRefreshTimer) {
-        clearInterval(autoRefreshTimer);
-      }
+      if (autoRefreshTimer) clearInterval(autoRefreshTimer);
       autoRefreshTimer = setInterval(() => {
         if (!isSavingIndex && !isProcessingScanner && document.visibilityState === "visible") {
-          try {
-            if (window.EventVerifierCore && typeof window.EventVerifierCore.clearCache === "function") {
-              window.EventVerifierCore.clearCache();
-            }
-          } catch (_) {}
+          window.EventVerifierCore?.clearCache?.();
         }
       }, 30000);
 
       window.addEventListener("beforeunload", () => {
-        if (autoRefreshTimer) {
-          clearInterval(autoRefreshTimer);
-          autoRefreshTimer = null;
-        }
-        try {
-          if (syncBroadcastChannel) {
-            syncBroadcastChannel.close();
-            syncBroadcastChannel = null;
-          }
-        } catch (_) {}
+        if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
+        try { syncBroadcastChannel?.close(); syncBroadcastChannel = null; } catch (_) {}
       });
     }
 
