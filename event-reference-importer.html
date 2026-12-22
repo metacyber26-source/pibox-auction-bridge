@@ -105,12 +105,12 @@
   <!-- Saved Index Viewer Modal -->
   <div id="savedIndexModal" onclick="handleSavedIndexBackdropClick(event)" class="fixed inset-0 z-40 hidden bg-black/80 backdrop-blur-xs flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-label="Daftar Data Tersimpan">
     <div class="relative w-full max-w-2xl bg-gray-900 border border-gray-700 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[88vh] flex flex-col">
-      <div class="flex items-start justify-between gap-3 border-b border-gray-800 pb-2.5 shrink-0">
+      <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 border-b border-gray-800 pb-2.5 shrink-0">
         <div class="min-w-0">
           <h2 class="text-sm font-bold text-gray-100">Data Tersimpan di Index</h2>
           <p id="savedIndexSummaryText" class="text-[11px] text-gray-400 mt-0.5">Memuat riwayat indeks...</p>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
           <button type="button" onclick="refreshSavedIndexRecords(true)" class="px-2.5 py-1 rounded-lg bg-gray-800 hover:bg-gray-700 text-emerald-300 text-xs font-semibold cursor-pointer">
             Muat Ulang
           </button>
@@ -123,8 +123,15 @@
         </div>
       </div>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <input id="savedIndexSearchInput" type="text" oninput="renderSavedIndexList()" placeholder="Cari @username, event, atau judul karya..." class="flex-1 bg-gray-950 border border-gray-800 rounded-xl px-3 py-2 text-xs text-gray-100 focus:outline-none focus:border-emerald-500">
+      <!-- Search + Event Filter + Bulk Purge -->
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 shrink-0">
+        <input id="savedIndexSearchInput" type="text" oninput="renderSavedIndexList()" placeholder="Cari @username, event, atau judul karya..." class="sm:col-span-6 bg-gray-950 border border-gray-800 rounded-xl px-3 py-2 text-xs text-gray-100 focus:outline-none focus:border-emerald-500">
+        <select id="savedIndexEventFilter" onchange="renderSavedIndexList()" aria-label="Filter Event" class="sm:col-span-4 bg-gray-950 border border-gray-800 rounded-xl px-2.5 py-2 text-xs text-yellow-300 focus:outline-none focus:border-yellow-500 cursor-pointer">
+          <option value="__ALL__">Semua Event</option>
+        </select>
+        <button id="btnPurgeFilteredIndex" type="button" onclick="purgeFilteredSavedRecords()" class="sm:col-span-2 bg-red-950/70 hover:bg-red-900 border border-red-700/60 text-red-200 text-[11px] font-bold px-2.5 py-2 rounded-xl cursor-pointer transition">
+          Hapus Hasil
+        </button>
       </div>
 
       <div id="savedIndexListContainer" class="flex-1 overflow-y-auto space-y-2 pr-1 text-xs">
@@ -168,9 +175,12 @@
 
     let extractedCandidates = [];
     let savedIndexRecords = [];
+    let visibleFilteredRecords = [];
     let isProcessingScanner = false;
     let isSavingIndex = false;
     let isLoadingSavedIndex = false;
+    let deletingRecordKeys = new Set();
+    let isPurgingFiltered = false;
     let unsupportedIndexColumns = new Set();
     let tesseractWorkerPromise = null;
     let activeSinglePreviewUrl = "";
@@ -270,6 +280,25 @@
       return cleaned;
     }
 
+    function buildRecordIdentityKey(rec) {
+      const user = normalizeUsername(rec?.username || rec?.creator_handle || "").toLowerCase();
+      const ev = String(rec?.event_code || rec?.eventName || "").trim().toLowerCase();
+      const title = normalizeExactTitle(rec?.title || "").toLowerCase();
+      const phash = String(rec?.phash || "").trim().toLowerCase();
+      return `${user}|${ev}|${title}|${phash}`;
+    }
+
+    function computeRecordAnomalyScore(rec) {
+      let score = 0;
+      const user = normalizeUsername(rec?.username || rec?.creator_handle || "");
+      const title = normalizeExactTitle(rec?.title || "");
+      const ev = String(rec?.event_code || "").trim();
+      if (!user) score += 2;
+      if (!title || title === "-") score += 2;
+      if (!ev || /^pi2day\d{4}$/i.test(ev)) score += 1;
+      return score;
+    }
+
     function setDashOnchainTime() {
       const el = document.getElementById("onchainTimeInput");
       if (el) el.value = "-";
@@ -347,12 +376,13 @@
       const pushRow = (row, source) => {
         if (!row || typeof row !== "object") return;
         const user = normalizeUsername(row.username || row.creator_handle || "");
-        const ev = normalizeEventColumnValue(row.event_code || row.eventName || "");
+        const ev = String(row.event_code || row.eventName || "").trim() || "PiDay2026";
         const title = normalizeExactTitle(row.title || "");
-        const key = `${user.toLowerCase()}|${ev.toLowerCase()}|${title.toLowerCase()}|${String(row.phash || "").toLowerCase()}`;
+        const key = buildRecordIdentityKey({ ...row, username: user, event_code: ev, title });
         const existing = map.get(key);
         const candidate = {
-          id: row.id ?? `${source}_${key}`,
+          id: row.id ?? null,
+          identityKey: key,
           username: user,
           creator_handle: row.creator_handle || (user ? `@${user}` : "@-"),
           event_code: ev,
@@ -362,19 +392,40 @@
           phash: row.phash || "",
           image_url: row.image_url || "",
           updated_at: row.updated_at || "",
+          anomalyScore: computeRecordAnomalyScore({ username: user, event_code: ev, title }),
           source
         };
-        if (!existing || (candidate.updated_at && candidate.updated_at > existing.updated_at)) {
+        if (!existing || (candidate.updated_at && candidate.updated_at >= existing.updated_at)) {
+          if (existing?.id != null && candidate.id == null) candidate.id = existing.id;
           map.set(key, candidate);
         }
       };
 
-      remoteRows.forEach((r) => pushRow(r, "supabase"));
       localRows.forEach((r) => pushRow(r, "local"));
+      remoteRows.forEach((r) => pushRow(r, "supabase"));
 
       return Array.from(map.values()).sort((a, b) =>
         String(b.updated_at || "").localeCompare(String(a.updated_at || ""))
       );
+    }
+
+    function populateEventFilterDropdown() {
+      const select = document.getElementById("savedIndexEventFilter");
+      if (!select) return;
+      const previousVal = select.value || "__ALL__";
+      const eventCounts = new Map();
+
+      savedIndexRecords.forEach((rec) => {
+        const ev = String(rec.event_code || "").trim() || "Tanpa Event";
+        eventCounts.set(ev, (eventCounts.get(ev) || 0) + 1);
+      });
+
+      const sortedEvents = Array.from(eventCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      select.innerHTML = `<option value="__ALL__">Semua Event (${savedIndexRecords.length})</option>` +
+        sortedEvents.map(([ev, cnt]) => `<option value="${escapeHtmlAttr(ev)}">${escapeHtmlAttr(ev)} (${cnt})</option>`).join("");
+
+      const hasPrev = Array.from(select.options).some((opt) => opt.value === previousVal);
+      select.value = hasPrev ? previousVal : "__ALL__";
     }
 
     async function refreshSavedIndexRecords(showFeedback = false) {
@@ -393,7 +444,7 @@
             .from(INDEX_TABLE_NAME)
             .select("id,username,creator_handle,event_code,title,batch_key,onchain_time,phash,image_url,updated_at")
             .order("updated_at", { ascending: false })
-            .limit(200);
+            .limit(300);
           if (error) remoteError = error.message || "Gagal memuat dari Supabase";
           else if (Array.isArray(data)) remoteRows = data;
         } catch (err) {
@@ -403,6 +454,7 @@
 
       savedIndexRecords = mergeSavedRecords(remoteRows, localRows);
       updateSavedBadgeCount(savedIndexRecords.length);
+      populateEventFilterDropdown();
 
       if (summaryEl) {
         const statusNote = remoteError ? ` (fallback lokal: ${remoteError})` : "";
@@ -432,7 +484,7 @@
     }
 
     function openSavedRecordLightbox(idx) {
-      const rec = savedIndexRecords[idx];
+      const rec = visibleFilteredRecords[idx] || savedIndexRecords[idx];
       if (!rec || !rec.image_url) return;
       openImageLightbox(rec.image_url, {
         username: rec.username,
@@ -447,30 +499,57 @@
       if (!container) return;
 
       const query = String(document.getElementById("savedIndexSearchInput")?.value || "").trim().toLowerCase();
-      const filtered = savedIndexRecords.filter((rec) => {
+      const selectedEvent = String(document.getElementById("savedIndexEventFilter")?.value || "__ALL__");
+
+      visibleFilteredRecords = savedIndexRecords.filter((rec) => {
+        if (selectedEvent !== "__ALL__" && String(rec.event_code || "") !== selectedEvent) {
+          return false;
+        }
         if (!query) return true;
         const haystack = `${rec.creator_handle} ${rec.event_code} ${rec.title} ${rec.onchain_time}`.toLowerCase();
         return haystack.includes(query);
       });
 
-      if (!filtered.length) {
+      const purgeBtn = document.getElementById("btnPurgeFilteredIndex");
+      if (purgeBtn) {
+        const isFiltered = selectedEvent !== "__ALL__" || Boolean(query);
+        purgeBtn.disabled = isPurgingFiltered || visibleFilteredRecords.length === 0;
+        purgeBtn.textContent = isPurgingFiltered
+          ? "⏳..."
+          : (isFiltered ? `Hapus (${visibleFilteredRecords.length})` : "Hapus Hasil");
+      }
+
+      if (!visibleFilteredRecords.length) {
         container.innerHTML = `<div class="text-gray-400 text-center py-8">Tidak ada data tersimpan yang cocok.</div>`;
         return;
       }
 
-      container.innerHTML = filtered.slice(0, 100).map((rec) => {
-        const realIdx = savedIndexRecords.indexOf(rec);
+      container.innerHTML = visibleFilteredRecords.slice(0, 150).map((rec, idx) => {
+        const isDeleting = deletingRecordKeys.has(rec.identityKey);
         const thumbHtml = rec.image_url
-          ? `<button type="button" onclick="openSavedRecordLightbox(${realIdx})" class="w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 bg-gray-100 shrink-0 cursor-pointer flex items-center justify-center"><img src="${escapeHtmlAttr(rec.image_url)}" alt="Karya" class="w-full h-full object-contain"></button>`
+          ? `<button type="button" onclick="openSavedRecordLightbox(${idx})" class="w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 bg-gray-100 shrink-0 cursor-pointer flex items-center justify-center"><img src="${escapeHtmlAttr(rec.image_url)}" alt="Karya" class="w-full h-full object-contain"></button>`
           : `<div class="w-12 h-12 rounded-lg border border-gray-800 bg-gray-950 text-[10px] text-gray-500 flex items-center justify-center shrink-0">No Img</div>`;
 
+        const anomalyBorder = rec.anomalyScore >= 2 ? "border-red-900/70" : "border-gray-800";
+
         return `
-          <div class="bg-gray-950 border border-gray-800 rounded-xl p-2.5 flex items-start gap-2.5">
+          <div class="bg-gray-950 border ${anomalyBorder} rounded-xl p-2.5 flex items-start gap-2.5">
             ${thumbHtml}
             <div class="min-w-0 flex-1 space-y-0.5">
               <div class="flex items-center justify-between gap-2">
                 <span class="font-mono font-bold text-emerald-300 truncate">${escapeHtmlAttr(rec.creator_handle)}</span>
-                <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-gray-900 text-yellow-300 shrink-0">${escapeHtmlAttr(rec.event_code)}</span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-gray-900 text-yellow-300">${escapeHtmlAttr(rec.event_code)}</span>
+                  <button
+                    type="button"
+                    ${isDeleting ? "disabled" : ""}
+                    onclick="deleteSavedRecordPermanently(${idx})"
+                    title="Hapus permanen dari Supabase &amp; cache lokal"
+                    class="px-2 py-0.5 rounded bg-red-950/80 hover:bg-red-800 border border-red-700/60 text-red-200 text-[10px] font-bold cursor-pointer transition disabled:opacity-50"
+                  >
+                    ${isDeleting ? "Menghapus..." : "Hapus Permanen"}
+                  </button>
+                </div>
               </div>
               <p class="text-gray-100 font-medium break-words">${escapeHtmlAttr(rec.title)}</p>
               <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] font-mono text-gray-400">
@@ -483,9 +562,157 @@
       }).join("");
     }
 
+    function purgeRecordsFromLocalCaches(targetRecords) {
+      const targetKeys = new Set(targetRecords.map((r) => buildRecordIdentityKey(r)));
+      const targetUsers = new Set(
+        targetRecords.map((r) => normalizeUsername(r.username || r.creator_handle || "").toLowerCase()).filter(Boolean)
+      );
+      const targetTitles = new Set(
+        targetRecords.map((r) => normalizeExactTitle(r.title || "").toLowerCase()).filter((t) => t && t !== "-")
+      );
+
+      try {
+        const localRows = readLocalSavedRecords();
+        const remaining = localRows.filter((row) => !targetKeys.has(buildRecordIdentityKey(row)));
+        localStorage.setItem(LOCAL_INDEX_CACHE_KEY, JSON.stringify(remaining));
+      } catch (_) {}
+
+      try {
+        const rawRefs = localStorage.getItem(CREATOR_REF_STORAGE_KEY);
+        const refs = rawRefs ? JSON.parse(rawRefs) : [];
+        if (Array.isArray(refs)) {
+          const filteredRefs = refs.filter((ref) => {
+            const k = `${String(ref.username || "").toLowerCase()}|${String(ref.event_code || "").toLowerCase()}|${String(ref.title || "").toLowerCase()}`;
+            return !targetRecords.some((r) => {
+              const rk = `${normalizeUsername(r.username).toLowerCase()}|${String(r.event_code || "").toLowerCase()}|${normalizeExactTitle(r.title).toLowerCase()}`;
+              return rk === k;
+            });
+          });
+          localStorage.setItem(CREATOR_REF_STORAGE_KEY, JSON.stringify(filteredRefs));
+        }
+      } catch (_) {}
+
+      try {
+        const rawProfiles = localStorage.getItem(CHARACTER_PROFILE_STORAGE_KEY);
+        const profiles = rawProfiles ? JSON.parse(rawProfiles) : [];
+        if (Array.isArray(profiles)) {
+          const filteredProfiles = profiles.filter((prof) => {
+            const pUser = String(prof.username || "").toLowerCase();
+            const pTitle = String(prof.titleKey || "").toLowerCase();
+            return !(targetUsers.has(pUser) && targetTitles.has(pTitle));
+          });
+          localStorage.setItem(CHARACTER_PROFILE_STORAGE_KEY, JSON.stringify(filteredProfiles));
+        }
+      } catch (_) {}
+
+      try {
+        window.EventVerifierCore?.clearCache?.();
+      } catch (_) {}
+
+      try {
+        if (syncBroadcastChannel) {
+          syncBroadcastChannel.postMessage({ type: "event_index_updated", action: "delete", count: targetRecords.length, ts: Date.now() });
+        } else if (typeof BroadcastChannel !== "undefined") {
+          const bc = new BroadcastChannel(AUTH_CHANNEL_NAME);
+          bc.postMessage({ type: "event_index_updated", action: "delete", count: targetRecords.length, ts: Date.now() });
+          bc.close();
+        }
+      } catch (_) {}
+    }
+
+    async function deleteRecordsFromSupabase(records) {
+      if (!supabaseClient || !Array.isArray(records) || records.length === 0) return;
+
+      const ids = records.map((r) => r.id).filter((id) => id !== null && id !== undefined && typeof id !== "string");
+      if (ids.length > 0) {
+        const { error } = await supabaseClient.from(INDEX_TABLE_NAME).delete().in("id", ids);
+        if (error) throw new Error(error.message || "Gagal menghapus ID di Supabase.");
+      }
+
+      for (const rec of records) {
+        if (rec.id !== null && rec.id !== undefined && typeof rec.id !== "string") continue;
+        let query = supabaseClient.from(INDEX_TABLE_NAME).delete();
+        if (rec.username) query = query.eq("username", rec.username);
+        if (rec.event_code) query = query.eq("event_code", rec.event_code);
+        if (rec.title && rec.title !== "-") query = query.eq("title", rec.title);
+        const { error } = await query;
+        if (error) throw new Error(error.message || "Gagal menghapus entri di Supabase.");
+      }
+    }
+
+    async function deleteSavedRecordPermanently(idx) {
+      const rec = visibleFilteredRecords[idx];
+      if (!rec || deletingRecordKeys.has(rec.identityKey)) return;
+
+      const label = `${rec.creator_handle} | ${rec.event_code} | ${rec.title}`;
+      const confirmed = confirm(`Hapus permanen data berikut dari Supabase & cache lokal?\n\n${label}`);
+      if (!confirmed) return;
+
+      deletingRecordKeys.add(rec.identityKey);
+      renderSavedIndexList();
+      setImporterStatus(`Menghapus permanen: ${label}...`, "processing");
+
+      try {
+        await deleteRecordsFromSupabase([rec]);
+        purgeRecordsFromLocalCaches([rec]);
+        savedIndexRecords = savedIndexRecords.filter((item) => item.identityKey !== rec.identityKey);
+        updateSavedBadgeCount(savedIndexRecords.length);
+        populateEventFilterDropdown();
+        renderSavedIndexList();
+
+        const summaryEl = document.getElementById("savedIndexSummaryText");
+        if (summaryEl) summaryEl.textContent = `Total ${savedIndexRecords.length} entri unik tersisa.`;
+        setImporterStatus("Data berhasil dihapus permanen.", "success");
+      } catch (err) {
+        setImporterStatus("Gagal menghapus permanen: " + (err?.message || "Unknown error"), "error");
+      } finally {
+        deletingRecordKeys.delete(rec.identityKey);
+        renderSavedIndexList();
+      }
+    }
+
+    async function purgeFilteredSavedRecords() {
+      if (isPurgingFiltered || !visibleFilteredRecords.length) return;
+      const selectedEvent = String(document.getElementById("savedIndexEventFilter")?.value || "__ALL__");
+      const query = String(document.getElementById("savedIndexSearchInput")?.value || "").trim();
+      const scopeText = selectedEvent !== "__ALL__"
+        ? `event "${selectedEvent}"${query ? ` dengan kata kunci "${query}"` : ""}`
+        : `hasil pencarian "${query}"`;
+
+      const confirmed = confirm(
+        `Hapus permanen ${visibleFilteredRecords.length} data yang tampil pada ${scopeText}?\nTindakan ini tidak dapat dibatalkan.`
+      );
+      if (!confirmed) return;
+
+      isPurgingFiltered = true;
+      renderSavedIndexList();
+      setImporterStatus(`Menghapus permanen ${visibleFilteredRecords.length} data...`, "processing");
+
+      const toDelete = [...visibleFilteredRecords];
+      try {
+        await deleteRecordsFromSupabase(toDelete);
+        purgeRecordsFromLocalCaches(toDelete);
+        const deletedKeys = new Set(toDelete.map((r) => r.identityKey));
+        savedIndexRecords = savedIndexRecords.filter((item) => !deletedKeys.has(item.identityKey));
+        updateSavedBadgeCount(savedIndexRecords.length);
+        populateEventFilterDropdown();
+        renderSavedIndexList();
+
+        const summaryEl = document.getElementById("savedIndexSummaryText");
+        if (summaryEl) summaryEl.textContent = `Total ${savedIndexRecords.length} entri unik tersisa.`;
+        setImporterStatus(`${toDelete.length} data berhasil dihapus permanen.`, "success");
+      } catch (err) {
+        setImporterStatus("Gagal menghapus massal: " + (err?.message || "Unknown error"), "error");
+      } finally {
+        isPurgingFiltered = false;
+        renderSavedIndexList();
+      }
+    }
+
     function exportSavedIndexJson() {
       try {
-        const payload = JSON.stringify(savedIndexRecords, null, 2);
+        const sourceList = visibleFilteredRecords.length > 0 ? visibleFilteredRecords : savedIndexRecords;
+        const payload = JSON.stringify(sourceList, null, 2);
         const blob = new Blob([payload], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -1396,7 +1623,7 @@
       try {
         const existingRaw = localStorage.getItem(LOCAL_INDEX_CACHE_KEY);
         const existing = existingRaw ? JSON.parse(existingRaw) : [];
-        const merged = Array.isArray(existing) ? existing.concat(records) : records;
+        const merged = mergeSavedRecords([], (Array.isArray(existing) ? existing : []).concat(records));
         localStorage.setItem(LOCAL_INDEX_CACHE_KEY, JSON.stringify(merged.slice(-2000)));
       } catch (_) {}
       syncCreatorValidationReferences(records);
@@ -1701,7 +1928,7 @@
           syncBroadcastChannel = new BroadcastChannel(AUTH_CHANNEL_NAME);
           syncBroadcastChannel.onmessage = (ev) => {
             const payload = ev?.data;
-            if (!payload || isSavingIndex || isProcessingScanner) return;
+            if (!payload || isSavingIndex || isProcessingScanner || isPurgingFiltered) return;
             if (payload.type === "event_index_updated") {
               window.EventVerifierCore?.clearCache?.();
               refreshSavedIndexRecords(false);
@@ -1711,7 +1938,7 @@
       } catch (_) {}
 
       window.addEventListener("storage", (ev) => {
-        if (!ev || isSavingIndex || isProcessingScanner) return;
+        if (!ev || isSavingIndex || isProcessingScanner || isPurgingFiltered) return;
         if ([LOCAL_INDEX_CACHE_KEY, CREATOR_REF_STORAGE_KEY, CHARACTER_PROFILE_STORAGE_KEY].includes(ev.key)) {
           window.EventVerifierCore?.clearCache?.();
           refreshSavedIndexRecords(false);
@@ -1725,7 +1952,7 @@
         }
       });
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible" && !isSavingIndex && !isProcessingScanner) {
+        if (document.visibilityState === "visible" && !isSavingIndex && !isProcessingScanner && !isPurgingFiltered) {
           window.EventVerifierCore?.clearCache?.();
           refreshSavedIndexRecords(false);
         }
@@ -1733,7 +1960,7 @@
 
       if (autoRefreshTimer) clearInterval(autoRefreshTimer);
       autoRefreshTimer = setInterval(() => {
-        if (!isSavingIndex && !isProcessingScanner && document.visibilityState === "visible") {
+        if (!isSavingIndex && !isProcessingScanner && !isPurgingFiltered && document.visibilityState === "visible") {
           window.EventVerifierCore?.clearCache?.();
         }
       }, 30000);
