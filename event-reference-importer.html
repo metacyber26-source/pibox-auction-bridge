@@ -152,8 +152,8 @@
           &times; Tutup
         </button>
       </div>
-      <div class="flex items-center justify-center bg-gray-100 border border-gray-800 rounded-xl p-3 max-h-[72vh] overflow-auto">
-        <img id="lightboxImageEl" src="" alt="Gambar diperbesar" class="max-w-full max-h-[66vh] object-contain rounded-xl shadow-md">
+      <div class="flex items-center justify-center bg-gray-950 border border-gray-800 rounded-xl p-3 max-h-[72vh] overflow-auto">
+        <img id="lightboxImageEl" src="" alt="Gambar diperbesar" class="max-w-full max-h-[66vh] w-auto h-auto object-contain rounded-xl shadow-md">
       </div>
     </div>
   </div>
@@ -390,6 +390,7 @@
           batch_key: row.batch_key || "event_3",
           onchain_time: row.onchain_time || "-",
           phash: row.phash || "",
+          aspect_ratio: row.aspect_ratio || "1:1",
           image_url: row.image_url || "",
           updated_at: row.updated_at || "",
           anomalyScore: computeRecordAnomalyScore({ username: user, event_code: ev, title }),
@@ -526,8 +527,10 @@
 
       container.innerHTML = visibleFilteredRecords.slice(0, 150).map((rec, idx) => {
         const isDeleting = deletingRecordKeys.has(rec.identityKey);
+        const isPortraitRatio = String(rec.aspect_ratio || "") === "9:16";
+        const thumbClass = isPortraitRatio ? "w-9 h-14" : "w-12 h-12";
         const thumbHtml = rec.image_url
-          ? `<button type="button" onclick="openSavedRecordLightbox(${idx})" class="w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 bg-gray-100 shrink-0 cursor-pointer flex items-center justify-center"><img src="${escapeHtmlAttr(rec.image_url)}" alt="Karya" class="w-full h-full object-contain"></button>`
+          ? `<button type="button" onclick="openSavedRecordLightbox(${idx})" class="${thumbClass} rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 bg-gray-950 shrink-0 cursor-pointer flex items-center justify-center"><img src="${escapeHtmlAttr(rec.image_url)}" alt="Karya" class="w-full h-full object-contain"></button>`
           : `<div class="w-12 h-12 rounded-lg border border-gray-800 bg-gray-950 text-[10px] text-gray-500 flex items-center justify-center shrink-0">No Img</div>`;
 
         const anomalyBorder = rec.anomalyScore >= 2 ? "border-red-900/70" : "border-gray-800";
@@ -554,6 +557,7 @@
               <p class="text-gray-100 font-medium break-words">${escapeHtmlAttr(rec.title)}</p>
               <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] font-mono text-gray-400">
                 <span>Time: ${escapeHtmlAttr(rec.onchain_time || "-")}</span>
+                ${rec.aspect_ratio ? `<span>Ratio: ${escapeHtmlAttr(rec.aspect_ratio)}</span>` : ""}
                 ${rec.phash ? `<span>pHash: ${escapeHtmlAttr(String(rec.phash).slice(0, 12))}</span>` : ""}
               </div>
             </div>
@@ -623,14 +627,14 @@
     async function deleteRecordsFromSupabase(records) {
       if (!supabaseClient || !Array.isArray(records) || records.length === 0) return;
 
-      const ids = records.map((r) => r.id).filter((id) => id !== null && id !== undefined && typeof id !== "string");
+      const ids = records.map((r) => r.id).filter((id) => id !== null && id !== undefined);
       if (ids.length > 0) {
         const { error } = await supabaseClient.from(INDEX_TABLE_NAME).delete().in("id", ids);
         if (error) throw new Error(error.message || "Gagal menghapus ID di Supabase.");
       }
 
       for (const rec of records) {
-        if (rec.id !== null && rec.id !== undefined && typeof rec.id !== "string") continue;
+        if (rec.id !== null && rec.id !== undefined) continue;
         let query = supabaseClient.from(INDEX_TABLE_NAME).delete();
         if (rec.username) query = query.eq("username", rec.username);
         if (rec.event_code) query = query.eq("event_code", rec.event_code);
@@ -779,7 +783,7 @@
     function openCandidateLightbox(idx) {
       const item = extractedCandidates[idx];
       if (!item) return;
-      const src = item.fullPreviewUrl || item.artworkPreviewUrl || item.previewUrl;
+      const src = item.artworkPreviewUrl || item.previewUrl || item.fullPreviewUrl;
       if (!src) return;
       const eventCode = document.getElementById("eventCodeInput")?.value?.trim() || "PiDay2026";
       openImageLightbox(src, {
@@ -884,136 +888,154 @@
     }
 
     /**
-     * Background content-aware framing detector:
-     * Locates the full visual subject bounds (including circular/ringed emblems,
-     * dark-background artwork, and outer glow) so framing never clips edges.
+     * Background Framing & Aspect Solver:
+     * Detects active subject bounds without clipping, selects 1:1 or 9:16 portrait
+     * based on subject proportions, and centers the full subject inside the frame.
      */
-    function computeSmartContentBounds(sourceCanvas) {
+    function analyzeSubjectBounds(sourceCanvas) {
       const sw = Math.max(1, sourceCanvas.width);
       const sh = Math.max(1, sourceCanvas.height);
       const ctx = sourceCanvas.getContext("2d");
       if (!ctx) return { x: 0, y: 0, w: sw, h: sh };
 
-      const maxDim = 256;
+      const maxDim = 240;
       const scale = Math.min(1, maxDim / Math.max(sw, sh));
-      const cw = Math.max(8, Math.round(sw * scale));
-      const ch = Math.max(8, Math.round(sh * scale));
+      const cw = Math.max(1, Math.round(sw * scale));
+      const ch = Math.max(1, Math.round(sh * scale));
 
       const probe = document.createElement("canvas");
       probe.width = cw;
       probe.height = ch;
-      const pCtx = probe.getContext("2d");
-      if (!pCtx) return { x: 0, y: 0, w: sw, h: sh };
-      pCtx.drawImage(sourceCanvas, 0, 0, cw, ch);
+      const pctx = probe.getContext("2d");
+      if (!pctx) return { x: 0, y: 0, w: sw, h: sh };
+      pctx.drawImage(sourceCanvas, 0, 0, cw, ch);
 
-      const data = pCtx.getImageData(0, 0, cw, ch).data;
+      const data = pctx.getImageData(0, 0, cw, ch).data;
+      const bgR = data[0];
+      const bgG = data[1];
+      const bgB = data[2];
 
-      // Estimate dominant border background RGB from perimeter samples.
-      const borderSamples = [];
-      for (let x = 0; x < cw; x += 2) {
-        borderSamples.push(x, (ch - 1) * cw + x);
-      }
-      for (let y = 0; y < ch; y += 2) {
-        borderSamples.push(y * cw, y * cw + (cw - 1));
-      }
-      let bgR = 0, bgG = 0, bgB = 0, bCount = 0;
-      for (const px of borderSamples) {
-        const i = px * 4;
-        bgR += data[i];
-        bgG += data[i + 1];
-        bgB += data[i + 2];
-        bCount++;
-      }
-      bgR /= Math.max(1, bCount);
-      bgG /= Math.max(1, bCount);
-      bgB /= Math.max(1, bCount);
-
-      const rowMask = new Uint16Array(ch);
-      const colMask = new Uint16Array(cw);
-      let activePixels = 0;
+      const rowHits = new Int32Array(ch);
+      const colHits = new Int32Array(cw);
+      let totalHits = 0;
 
       for (let y = 0; y < ch; y++) {
         for (let x = 0; x < cw; x++) {
-          const i = (y * cw + x) * 4;
-          const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
-          if (a < 18) continue;
-
-          const diffBg = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-          const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-
-          // Also catch dark/bright content inside solid frames.
-          const isContent = diffBg > 28 || chroma > 24 || (lum > 34 && lum < 242 && diffBg > 14);
-          if (isContent) {
-            rowMask[y]++;
-            colMask[x]++;
-            activePixels++;
+          const idx = (y * cw + x) * 4;
+          const r = data[idx];
+          const g = data[idx + 1];
+          const b = data[idx + 2];
+          const diff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+          const sat = Math.max(r, g, b) - Math.min(r, g, b);
+          if (diff > 28 || sat > 34) {
+            rowHits[y]++;
+            colHits[x]++;
+            totalHits++;
           }
         }
       }
 
-      if (activePixels < Math.max(16, (cw * ch) * 0.015)) {
+      if (totalHits < cw * ch * 0.02) {
         return { x: 0, y: 0, w: sw, h: sh };
       }
 
-      const rowThreshold = Math.max(2, Math.round(cw * 0.025));
-      const colThreshold = Math.max(2, Math.round(ch * 0.025));
+      let top = 0;
+      let bottom = ch - 1;
+      let left = 0;
+      let right = cw - 1;
 
-      let minX = 0, maxX = cw - 1, minY = 0, maxY = ch - 1;
-      while (minX < cw - 1 && colMask[minX] < colThreshold) minX++;
-      while (maxX > minX && colMask[maxX] < colThreshold) maxX--;
-      while (minY < ch - 1 && rowMask[minY] < rowThreshold) minY++;
-      while (maxY > minY && rowMask[maxY] < rowThreshold) maxY--;
+      const rowThresh = Math.max(2, Math.round(cw * 0.03));
+      const colThresh = Math.max(2, Math.round(ch * 0.03));
 
-      const boxW = Math.max(1, maxX - minX + 1);
-      const boxH = Math.max(1, maxY - minY + 1);
+      while (top < bottom && rowHits[top] < rowThresh) top++;
+      while (bottom > top && rowHits[bottom] < rowThresh) bottom--;
+      while (left < right && colHits[left] < colThresh) left++;
+      while (right > left && colHits[right] < colThresh) right--;
 
-      // Guard against over-tightening on wide/tall full-bleed art.
-      if (boxW < cw * 0.28 || boxH < ch * 0.28) {
+      const padX = Math.max(2, Math.round((right - left) * 0.05));
+      const padY = Math.max(2, Math.round((bottom - top) * 0.05));
+
+      const x0 = Math.max(0, left - padX);
+      const y0 = Math.max(0, top - padY);
+      const x1 = Math.min(cw, right + padX + 1);
+      const y1 = Math.min(ch, bottom + padY + 1);
+
+      const invScale = 1 / scale;
+      const boxX = Math.max(0, Math.floor(x0 * invScale));
+      const boxY = Math.max(0, Math.floor(y0 * invScale));
+      const boxW = Math.min(sw - boxX, Math.max(1, Math.ceil((x1 - x0) * invScale)));
+      const boxH = Math.min(sh - boxY, Math.max(1, Math.ceil((y1 - y0) * invScale)));
+
+      // Prevent over-tight cropping on low-contrast or full-bleed art
+      if (boxW < sw * 0.35 && boxH < sh * 0.35) {
         return { x: 0, y: 0, w: sw, h: sh };
       }
 
-      const padX = Math.max(2, Math.round(boxW * 0.05));
-      const padY = Math.max(2, Math.round(boxH * 0.05));
-      minX = Math.max(0, minX - padX);
-      maxX = Math.min(cw - 1, maxX + padX);
-      minY = Math.max(0, minY - padY);
-      maxY = Math.min(ch - 1, maxY + padY);
-
-      const x = Math.round(minX / scale);
-      const y = Math.round(minY / scale);
-      const w = Math.min(sw - x, Math.max(1, Math.round((maxX - minX + 1) / scale)));
-      const h = Math.min(sh - y, Math.max(1, Math.round((maxY - minY + 1) / scale)));
-
-      return { x, y, w, h };
+      return { x: boxX, y: boxY, w: boxW, h: boxH };
     }
 
-    function buildArtworkFocusCanvas(sourceCanvas, targetSize = 640, bgHex = "#f3f4f6") {
+    function resolveTargetAspectRatio(width, height) {
+      const safeW = Math.max(1, width);
+      const safeH = Math.max(1, height);
+      const ratio = safeW / safeH;
+      // Use 9:16 portrait only for clearly tall/vertical subjects; otherwise 1:1
+      if (ratio < 0.72) {
+        return { ratio: "9:16", width: 576, height: 1024 };
+      }
+      return { ratio: "1:1", width: 640, height: 640 };
+    }
+
+    function buildArtworkFocusCanvas(sourceCanvas, targetSize = 640, bgHex = "#0b0f19") {
+      const sw = Math.max(1, sourceCanvas.width);
+      const sh = Math.max(1, sourceCanvas.height);
+      const bounds = analyzeSubjectBounds(sourceCanvas);
+      const spec = resolveTargetAspectRatio(bounds.w, bounds.h);
+
+      const scaleFactor = targetSize / 640;
+      const outW = spec.ratio === "9:16"
+        ? Math.max(324, Math.round(576 * scaleFactor))
+        : Math.max(320, Math.round(640 * scaleFactor));
+      const outH = spec.ratio === "9:16"
+        ? Math.max(576, Math.round(1024 * scaleFactor))
+        : Math.max(320, Math.round(640 * scaleFactor));
+
       const out = document.createElement("canvas");
-      out.width = targetSize;
-      out.height = targetSize;
+      out.width = outW;
+      out.height = outH;
       const ctx = out.getContext("2d");
       if (!ctx) return sourceCanvas;
 
+      // Soft ambient backdrop derived from full source without clipping
+      ctx.save();
+      ctx.filter = "blur(24px) brightness(0.45)";
+      const bgScale = Math.max(outW / sw, outH / sh) * 1.12;
+      const bgW = sw * bgScale;
+      const bgH = sh * bgScale;
+      ctx.drawImage(sourceCanvas, (outW - bgW) / 2, (outH - bgH) / 2, bgW, bgH);
+      ctx.restore();
+
       ctx.fillStyle = bgHex;
-      ctx.fillRect(0, 0, targetSize, targetSize);
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.globalAlpha = 1;
 
-      const bounds = computeSmartContentBounds(sourceCanvas);
-      const sw = Math.max(1, bounds.w);
-      const sh = Math.max(1, bounds.h);
+      const marginX = Math.round(outW * 0.06);
+      const marginY = Math.round(outH * 0.06);
+      const availW = Math.max(1, outW - marginX * 2);
+      const availH = Math.max(1, outH - marginY * 2);
 
-      // Generous safe margin (~10%) prevents any edge or ring clipping.
-      const outerMargin = Math.round(targetSize * 0.1);
-      const avail = Math.max(1, targetSize - outerMargin * 2);
-      const scale = Math.min(avail / sw, avail / sh);
-      const dw = Math.max(1, Math.round(sw * scale));
-      const dh = Math.max(1, Math.round(sh * scale));
-      const dx = Math.round((targetSize - dw) / 2);
-      const dy = Math.round((targetSize - dh) / 2);
+      // Fit full subject bounds with zero cropping
+      const fitScale = Math.min(availW / bounds.w, availH / bounds.h);
+      const dw = Math.max(1, Math.round(bounds.w * fitScale));
+      const dh = Math.max(1, Math.round(bounds.h * fitScale));
+      const dx = Math.round((outW - dw) / 2);
+      const dy = Math.round((outH - dh) / 2);
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(sourceCanvas, bounds.x, bounds.y, sw, sh, dx, dy, dw, dh);
+      ctx.drawImage(sourceCanvas, bounds.x, bounds.y, bounds.w, bounds.h, dx, dy, dw, dh);
+
+      out.dataset.aspectRatio = spec.ratio;
       return out;
     }
 
@@ -1042,7 +1064,7 @@
     function detectThumbnailBoundsInBand(imgData, cw, topY, botY, fullW) {
       const bandH = Math.max(16, botY - topY);
       const scaleRatio = fullW / cw;
-      const expectedSquarePx = Math.min(Math.round(fullW * 0.28), Math.round(bandH * scaleRatio * 1.18));
+      const expectedMaxW = Math.min(Math.round(fullW * 0.30), Math.round(bandH * scaleRatio * 1.35));
 
       const scanMaxX = Math.floor(cw * 0.38);
       let left = cw;
@@ -1056,7 +1078,7 @@
           const maxC = Math.max(imgData[idx], imgData[idx + 1], imgData[idx + 2]);
           const minC = Math.min(imgData[idx], imgData[idx + 1], imgData[idx + 2]);
           const lum = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
-          if ((maxC - minC) > 22 || (lum > 36 && lum < 238)) {
+          if ((maxC - minC) > 22 || (lum > 36 && lum < 240)) {
             colEnergy++;
           }
         }
@@ -1068,16 +1090,14 @@
       }
 
       if (activeCols < 6 || right <= left) {
-        return { x: Math.max(0, Math.round(fullW * 0.03)), w: Math.max(44, expectedSquarePx) };
+        return { x: Math.max(0, Math.round(fullW * 0.03)), w: Math.max(40, expectedMaxW) };
       }
 
       const rawX = Math.max(0, Math.round(left * scaleRatio));
-      const rawW = Math.max(44, Math.round((right - left) * scaleRatio));
-      // Allow wider thumbnails without clipping circular/outer frames.
-      const boundedW = Math.min(Math.round(fullW * 0.34), Math.max(rawW, expectedSquarePx));
-      const pad = Math.max(4, Math.round(boundedW * 0.08));
+      const rawW = Math.max(40, Math.round((right - left) * scaleRatio));
+      const pad = Math.max(4, Math.round(rawW * 0.10));
       const x = Math.max(0, rawX - pad);
-      const w = Math.min(fullW - x, boundedW + pad * 2);
+      const w = Math.min(fullW - x, Math.max(rawW + pad * 2, Math.min(expectedMaxW, rawW + pad * 2)));
       return { x, w };
     }
 
@@ -1096,7 +1116,7 @@
       const imgData = ctx.getImageData(0, 0, cw, ch).data;
 
       const xStart = Math.floor(cw * 0.02);
-      const xEnd = Math.floor(cw * 0.38);
+      const xEnd = Math.floor(cw * 0.36);
       const rowScores = new Float32Array(ch);
 
       for (let y = 1; y < ch - 1; y++) {
@@ -1194,9 +1214,9 @@
         const stepH = Math.floor(usableH / approxRows);
         const fallbackCards = [];
         for (let r = 0; r < approxRows; r++) {
-          const y0 = Math.max(0, topOffset + r * stepH - 8);
-          const h0 = Math.max(58, stepH + 10);
-          const thumbW = Math.min(Math.round(w * 0.28), Math.round(h0 * 1.15));
+          const y0 = Math.max(0, topOffset + r * stepH - 6);
+          const h0 = Math.max(54, stepH + 4);
+          const thumbW = Math.min(Math.round(w * 0.25), Math.round(h0 * 1.15));
           const thumbX = Math.round(w * 0.03);
           const textX = thumbX + thumbW + Math.round(w * 0.018);
           const textW = w - textX - Math.round(w * 0.02);
@@ -1482,11 +1502,12 @@
         fullCanvas.getContext("2d").drawImage(img, 0, 0, fullCanvas.width, fullCanvas.height);
 
         const centeredArtwork = buildArtworkFocusCanvas(fullCanvas, 640);
+        const aspectRatio = centeredArtwork.dataset?.aspectRatio || "1:1";
         const phash = computePerceptualHashFromCanvas(centeredArtwork);
         const dhash = computeDifferenceHashFromCanvas(centeredArtwork);
 
-        const artworkPreviewUrl = centeredArtwork.toDataURL("image/jpeg", 0.94);
-        const previewUrl = centeredArtwork.toDataURL("image/jpeg", 0.88);
+        const artworkPreviewUrl = centeredArtwork.toDataURL("image/jpeg", 0.92);
+        const previewUrl = centeredArtwork.toDataURL("image/jpeg", 0.86);
         activeSinglePreviewUrl = artworkPreviewUrl;
 
         const previewBtn = document.getElementById("btnPreviewSingleImage");
@@ -1503,6 +1524,7 @@
             eventName: manualEvent || parsed.eventName || eventCode,
             title: manualTitle || parsed.title || "",
             onchainTime: formOnchainVal || parsed.onchainTime || "-",
+            aspectRatio,
             phash,
             dhash,
             previewUrl,
@@ -1523,7 +1545,7 @@
 
         extractedCandidates = [candidate];
         renderExtractedCandidates();
-        setImporterStatus("Gambar tunggal dipindai (1 item). Periksa username, event, dan judul lalu klik Simpan Peserta ke Index.");
+        setImporterStatus(`Gambar tunggal dipindai (${aspectRatio}, tanpa terpotong). Periksa data lalu klik Simpan Peserta ke Index.`);
       } finally {
         isProcessingScanner = false;
       }
@@ -1563,9 +1585,10 @@
             );
 
             const centeredArtwork = buildArtworkFocusCanvas(cropCanvas, 640);
+            const aspectRatio = centeredArtwork.dataset?.aspectRatio || "1:1";
             const phash = computePerceptualHashFromCanvas(centeredArtwork);
             const dhash = computeDifferenceHashFromCanvas(centeredArtwork);
-            const previewDataUrl = centeredArtwork.toDataURL("image/jpeg", 0.88);
+            const previewDataUrl = centeredArtwork.toDataURL("image/jpeg", 0.86);
             const artworkPreviewUrl = centeredArtwork.toDataURL("image/jpeg", 0.94);
 
             const textCanvas = document.createElement("canvas");
@@ -1613,6 +1636,7 @@
               eventName: normalizeEventColumnValue(parsed.eventName, eventCode),
               title: parsed.title,
               onchainTime: formOnchainVal || parsed.onchainTime || "-",
+              aspectRatio,
               phash,
               dhash,
               previewUrl: previewDataUrl,
@@ -1626,7 +1650,7 @@
         extractedCandidates = mergeUniqueCandidates(extractedCandidates, enrichedBatch);
         renderExtractedCandidates();
         setImporterStatus(
-          `Selesai memindai ${fileList.length} SS (${enrichedBatch.length} data tunggal terpisah). Klik gambar untuk memperbesar, lalu klik Simpan Peserta ke Index.`
+          `Selesai memindai ${fileList.length} SS (${enrichedBatch.length} data tunggal terpisah, rasio 1:1 / 9:16 tanpa terpotong). Klik Simpan Peserta ke Index.`
         );
       } finally {
         isProcessingScanner = false;
@@ -1650,9 +1674,11 @@
           const creatorFormatted = formatCreatorColumnValue(item.username);
           const eventFormatted = normalizeEventColumnValue(item.eventName, eventCode);
           const titleExact = normalizeExactTitle(item.title);
+          const isPortraitRatio = item.aspectRatio === "9:16";
+          const thumbClass = isPortraitRatio ? "w-9 h-14" : "w-12 h-12";
           return `
             <div class="bg-gray-900 border border-gray-800 rounded-xl p-2 flex items-start gap-2">
-              <button type="button" onclick="openCandidateLightbox(${idx})" title="Klik untuk memperbesar gambar" class="group relative w-12 h-12 rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 shrink-0 cursor-pointer transition bg-gray-100 flex items-center justify-center">
+              <button type="button" onclick="openCandidateLightbox(${idx})" title="Klik untuk memperbesar gambar" class="group relative ${thumbClass} rounded-lg overflow-hidden border border-gray-700 hover:border-yellow-400 shrink-0 cursor-pointer transition bg-gray-950 flex items-center justify-center">
                 <img src="${escapeHtmlAttr(item.previewUrl)}" alt="Kartu ${idx + 1}" class="w-full h-full object-contain">
                 <span class="sr-only">Perbesar gambar</span>
               </button>
@@ -1875,9 +1901,10 @@
             batch_key: batchKey,
             onchain_time: timeInfo.raw,
             onchain_time_iso: timeInfo.iso,
+            aspect_ratio: c.aspectRatio || "1:1",
             phash: c.phash || "",
             dhash: c.dhash || "",
-            image_url: c.fullPreviewUrl || c.artworkPreviewUrl || c.previewUrl || null,
+            image_url: c.artworkPreviewUrl || c.previewUrl || null,
             updated_at: nowIso
           });
         }
@@ -1889,6 +1916,7 @@
         let phash = "";
         let dhash = "";
         let previewUrl = null;
+        let aspectRatio = "1:1";
         if (file) {
           const img = await loadImageElement(file);
           const rawC = document.createElement("canvas");
@@ -1896,9 +1924,10 @@
           rawC.height = Math.max(16, img.naturalHeight || img.height);
           rawC.getContext("2d").drawImage(img, 0, 0, rawC.width, rawC.height);
           const c = buildArtworkFocusCanvas(rawC, 640);
+          aspectRatio = c.dataset?.aspectRatio || "1:1";
           phash = computePerceptualHashFromCanvas(c);
           dhash = computeDifferenceHashFromCanvas(c);
-          previewUrl = c.toDataURL("image/jpeg", 0.92);
+          previewUrl = c.toDataURL("image/jpeg", 0.90);
         }
         if (u && t) {
           recordsToSave.push({
@@ -1910,6 +1939,7 @@
             batch_key: batchKey,
             onchain_time: defaultOnchain.raw,
             onchain_time_iso: defaultOnchain.iso,
+            aspect_ratio: aspectRatio,
             phash,
             dhash,
             image_url: previewUrl,
